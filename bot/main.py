@@ -457,6 +457,7 @@ async def page(d, u, key):
         text = "Выберите, какие сообщения получать. Нажмите на строку, чтобы изменить настройку.\n\nНапоминания помогут продлить доступ вовремя. Рассылки включают новости и предложения. Сообщения о заказах и ответы поддержки приходят отдельно."
         for k, title in [("alerts", "О сроке действия"), ("marketing", "Рассылки")]:
             row(button(title + (" · Вкл" if u[k] else " · Выкл"), "toggle:" + k))
+        row(button("Получить код входа", "login"))
     elif p == "toggle":
         require(args[0] in ("alerts", "marketing"))
         await edit(d, users, u.id, **{args[0]: not u[args[0]]})
@@ -489,6 +490,11 @@ async def display(m, u, key, editing):
             await m.answer(
                 f"Код на 2 минуты для {env('DOMAIN')}:\n{code}\nНикому не сообщайте код.",
                 protect_content=True,
+                reply_markup=K(
+                    inline_keyboard=[
+                        [B(text="Скопировать код", copy_text=CopyTextButton(text=code))]
+                    ]
+                ),
             )
             return
         if key != "input":
