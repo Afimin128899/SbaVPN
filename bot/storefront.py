@@ -1,5 +1,6 @@
 from datetime import UTC, datetime
 from decimal import Decimal
+from html import escape
 
 from aiogram.types import InlineKeyboardButton as B
 from aiogram.types import WebAppInfo
@@ -8,7 +9,23 @@ from backend.core import env, now, reveal
 
 
 def period(days):
-    return f"{days} дн." if days else "Навсегда"
+    return {0: "Навсегда", 30: "1 месяц", 90: "3 месяца", 180: "6 месяцев"}.get(
+        days, f"{days} дн."
+    )
+
+
+def shop_caption(text):
+    """Emphasize section and plan names without treating catalog text as HTML."""
+    output = []
+    for line in text[:960].splitlines():
+        if line.startswith("• "):
+            name, sep, rest = line[2:].partition(" · ")
+            output.append(f"• <b>{escape(name)}</b>{sep}{escape(rest)}")
+        elif line in ("На срок", "Навсегда") or line.startswith("Пробный доступ · "):
+            output.append(f"<b>{escape(line)}</b>")
+        else:
+            output.append(escape(line))
+    return "\n".join(output)
 
 
 def traffic(n):
@@ -45,11 +62,11 @@ def shop(plans, days=None):
                 )
         if terms:
             text.append(
-                "На срок\nВыберите срок, затем сравните пакеты по числу устройств и трафику. Продлить доступ можно в «Моих подписках»."
+                "На срок\nВыберите срок и количество устройств. Продлить доступ можно в разделе «Мои подписки»."
             )
         if forever:
             text.append(
-                "Навсегда\nОдин платёж без продления. Пакет лимитного трафика не сгорает со временем."
+                "Навсегда\nОплатите один раз. Подписка и пакет лимитного трафика действуют без ограничения по времени."
             )
         if terms or forever:
             actions = []
@@ -69,8 +86,8 @@ def shop(plans, days=None):
         ]
         return (
             "На какой срок подключить VPN?",
-            "Цены указаны за весь период. На следующем шаге выберите количество устройств.",
-            [choices[i : i + 2] for i in range(0, len(choices), 2)],
+            "Стоимость указана за весь срок. Выберите период, чтобы сравнить тарифы.",
+            [[choice] for choice in choices],
             "buy",
         )
     options = sorted(
@@ -78,20 +95,21 @@ def shop(plans, days=None):
     )
     lines = []
     for t in options:
-        name = t["name"][:26]
+        name = " ".join(t["name"].split())[:36]
         lines.append(
             f"• {name} · {t['devices']} устр. · {traffic(t['traffic'])} · {price(t)} ⭐"
         )
         featured = "премиум" in name.lower()
+        short = name if len(name) <= 16 else name[:15] + "…"
         label = (
-            "Оформить"
+            f"Оформить · {price(t)} ⭐"
             if not days and len(options) == 1
-            else f"{name} · {t['devices']} устр."
+            else f"{short} · {price(t)} ⭐ · {t['devices']} устр."
         )
         rows.append(
             [
                 B(
-                    text=f"{label} · {price(t)} ⭐",
+                    text=label,
                     callback_data=f"plan:{t['id']}",
                     style="primary" if featured or not days else None,
                 )
@@ -107,7 +125,7 @@ def shop(plans, days=None):
         )
     return (
         f"Тарифы · {period(days)}",
-        "Выберите вариант\n\n"
+        (f"Срок действия · {days} дн.\n\n" if days else "Выберите тариф\n\n")
         + "\n".join(lines)
         + "\n\nГБ — пакет для лимитных серверов. На обычных серверах трафик безлимитный.",
         rows,
@@ -142,7 +160,9 @@ def activation(s, t, renew):
             [
                 B(
                     text="Устройства",
-                    web_app=WebAppInfo(url=env("MINI_APP_URL") + "?page=connect"),
+                    web_app=WebAppInfo(
+                        url=env("MINI_APP_URL") + f"?page=connect&sid={s.id}"
+                    ),
                 )
             ],
             [B(text="К подпискам", callback_data="subscriptions")],

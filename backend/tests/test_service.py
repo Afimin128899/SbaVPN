@@ -1503,6 +1503,9 @@ async def test_storefront_term(monkeypatch):
 
 
 async def test_trial_card(monkeypatch):
+    from sqlalchemy import literal, select
+
+    from backend.api import profile
     from scripts.tariffs import setup as publish
 
     monkeypatch.setenv("ADMIN_IDS", "42")
@@ -1516,12 +1519,25 @@ async def test_trial_card(monkeypatch):
     )
     await publish(markup=30, include_trial=True)
     async with db.begin() as d:
+        u = (
+            (
+                await d.execute(
+                    select(users, literal("mini").label("channel")).where(
+                        users.c.id == u.id
+                    )
+                )
+            )
+            .mappings()
+            .one()
+        )
         _, text, buttons = await page(d, u, "buy")
         assert "Пробный доступ" in text
+        assert (await profile(d, u))["used_trials"] == []
         _, _, preview = await page(d, u, buttons[0][0].callback_data)
         await page(d, u, preview[0][0].callback_data)
         o = await one(d, orders)
         assert not o.amount
+        assert (await profile(d, u))["used_trials"] == [o.tid]
         monkeypatch.setattr(
             hexapi,
             "issue",
@@ -1536,6 +1552,7 @@ async def test_trial_card(monkeypatch):
             ),
         )
         await fulfill(d, o)
+        assert (await profile(d, u))["subscriptions"][0]["traffic"] == 2**30
         section, caption, rows = await page(d, u, "order:" + o.ref)
         assert (
             section == "active"
@@ -1544,3 +1561,33 @@ async def test_trial_card(monkeypatch):
         )
         assert rows[0][0].url and rows[2][0].web_app
         assert "Пробный доступ" not in (await page(d, u, "buy"))[1]
+
+
+async def test_mini_links_keep_silver_icons_and_catalog(monkeypatch):
+    from bot import icons
+
+    monkeypatch.setattr(icons, "ids", {"layers": "120", "devices": "121"})
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+        await edit(d, tariffs, 1, name="Про <test> &", days=90)
+        _, caption, rows = await page(d, u, "term:90")
+        assert "3 месяца" in caption and "<b>Про &lt;test&gt; &amp;</b>" in caption
+        button = next(b for row in icons.decorate(rows) for b in row if b.web_app)
+        assert button.web_app.url.endswith("?page=plans&days=90")
+        assert button.icon_custom_emoji_id == "120"
+        assert rows[0][0].callback_data == "plan:1"
+        assert rows[0][0].text.endswith("устр.")
+        await add(
+            d,
+            subs,
+            uid=u.id,
+            tid=1,
+            remote="sub",
+            status="active",
+            end=now() + 3600,
+            devices=2,
+        )
+        _, _, rows = await page(d, u, "sub:1")
+        button = next(b for row in icons.decorate(rows) for b in row if b.web_app)
+        assert button.web_app.url.endswith("?page=connect&sid=1")
+        assert button.icon_custom_emoji_id == "121"

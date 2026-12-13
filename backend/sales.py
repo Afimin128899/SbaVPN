@@ -61,6 +61,24 @@ async def catalog(d, channel):
     return plans
 
 
+async def used_trials(d, uid):
+    """Match checkout even while a free order is waiting for provisioning."""
+    claimed = (
+        select(subs.c.tid)
+        .where(subs.c.uid == uid)
+        .union(
+            select(orders.c.tid).where(
+                orders.c.uid == uid, orders.c.status.in_(["paid", "issued"])
+            )
+        )
+    )
+    return list(
+        await d.scalars(
+            select(tariffs.c.id).where(tariffs.c.trial, tariffs.c.id.in_(claimed))
+        )
+    )
+
+
 async def owned(d, uid, sid, lock=False):
     s = await one(d, subs, subs.c.uid == uid, subs.c.id == sid, lock=lock)
     require(s, "Подписка не найдена", 404)
@@ -178,20 +196,7 @@ async def checkout(
                 extra=previous.snapshot["extra"],
             )
     if t.trial:
-        require(
-            not await count(d, subs, subs.c.uid == uid, subs.c.tid == tid),
-            "Пробный период уже использован",
-        )
-        require(
-            not await count(
-                d,
-                orders,
-                orders.c.tid == tid,
-                orders.c.uid == uid,
-                orders.c.status.in_(["paid", "issued"]),
-            ),
-            "Пробный период уже использован",
-        )
+        require(tid not in await used_trials(d, uid), "Пробный период уже использован")
     if t.trial or manual:
         method = "free"
     else:

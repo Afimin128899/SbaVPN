@@ -35,6 +35,7 @@ from backend.sales import (
     reconcile,
     restore_subscriptions,
     subvalues,
+    used_trials,
 )
 from backend.schema import (
     devices,
@@ -156,6 +157,7 @@ async def profile(d, u):
             tariffs.c.name,
             tariffs.c.trial,
             tariffs.c.days,
+            tariffs.c.traffic,
         )
         .join(tariffs)
         .where(subs.c.uid == u.id)
@@ -191,6 +193,7 @@ async def profile(d, u):
         else "",
         topups=requests,
         subscriptions=plans,
+        used_trials=await used_trials(d, u.id),
         minimum=(await setting(d, "referral")).get("minimum", 0),
         invited=await count(d, refs, refs.c.parent == u.id),
         ref="https://t.me/" + env("BOT_USERNAME") + "?start=ref_" + u.invite,
@@ -291,6 +294,7 @@ async def status(ref: str, d=D, u=U):
         name=o.snapshot.get("name", ""),
         expires=o.expires,
         number=o.id,
+        issued=o.issued if o.status == "issued" else None,
         method=o.method,
         url=o.url
         if o.status == "pending"

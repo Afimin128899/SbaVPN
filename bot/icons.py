@@ -94,7 +94,7 @@ def decorate(rows, custom=True):
         action = (b.callback_data or "").split(":")[0]
         key = actions.get(action)
         if b.web_app:
-            key = apps.get(b.web_app.url.split("?page=")[-1])
+            key = apps.get(b.web_app.url.split("?page=")[-1].split("&", 1)[0])
         if b.copy_text:
             key = "layers"
         if b.url:

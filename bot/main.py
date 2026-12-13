@@ -13,6 +13,7 @@ from aiogram.types import (
     CopyTextButton,
     FSInputFile,
     InputMediaPhoto,
+    MenuButtonWebApp,
     Message,
     PreCheckoutQuery,
     WebAppInfo,
@@ -46,11 +47,12 @@ from backend.sales import (
     restore_subscriptions,
     stars,
     subvalues,
+    used_trials,
 )
 from backend.schema import orders, refs, subs, tariffs, users
 from backend.wallet import summary
 from bot import icons
-from bot.storefront import activation, details, period, shop, traffic
+from bot.storefront import activation, details, period, shop, shop_caption, traffic
 
 dp = Dispatcher()
 commands = dict(
@@ -96,6 +98,7 @@ async def page(d, u, key):
     args = parts[1:]
     buttons = []
     text = "SbaVPN"
+    storefront = p in ("buy", "terms", "term")
     back = {
         "settings": "profile",
         "news": "profile",
@@ -236,31 +239,24 @@ async def page(d, u, key):
         if s.link and not s.transition and s.status == "active" and s.end > now():
             text += "\n\nУже установили клиент? Нажмите «Подключиться» или импортируйте ссылку вручную. Не пересылайте её другим людям."
             link = reveal(s.link)
-            row(B(text="Подключиться", url=link))
+            row(B(text="Подключиться", url=link, style="primary"))
             if len(link) <= 256:
                 row(B(text="Скопировать ссылку", copy_text=CopyTextButton(text=link)))
         if t.days and not t.trial and not s.transition and s.status != "frozen":
             row(button("Продлить", f"plan:{t.id}:{s.id}"))
-        row(
-            mini("QR, устройства и инструкция", "connect"),
-            button("Обновить", "sync:" + args[0]),
-        )
+        if t.trial:
+            row(button("Выбрать тариф", "buy"))
+        row(mini("QR-код и устройства", f"connect&sid={s.id}"))
+        row(button("Обновить данные", "sync:" + args[0]))
         p = "subscriptions"
     elif p == "sync":
         s = await owned(d, u.id, int(args[0]), True)
         await edit(d, subs, s.id, **subvalues(await hexapi.info(s.remote)))
         return await page(d, u, "sub:" + args[0])
-    elif p in ("buy", "terms", "term"):
+    elif storefront:
         plans = await catalog(d, "mini")
         if any(t["trial"] for t in plans):
-            used = set(await d.scalars(select(subs.c.tid).where(subs.c.uid == u.id)))
-            used.update(
-                await d.scalars(
-                    select(orders.c.tid).where(
-                        orders.c.uid == u.id, orders.c.status.in_(["paid", "issued"])
-                    )
-                )
-            )
+            used = await used_trials(d, u.id)
             plans = [t for t in plans if not t["trial"] or t["id"] not in used]
         if key == "term:0":
             icon = "infinity"
@@ -275,7 +271,8 @@ async def page(d, u, key):
         elif await cache.get("promo:" + str(u.id)):
             text += "\n\nКод сохранён. Проверим его для выбранного тарифа и покажем итог до оплаты."
             row(button("Убрать промокод", "clear"))
-        row(mini("Тарифы и промокоды", "plans"))
+        path = f"plans&days={choice}" if isinstance(choice, int) else "plans"
+        row(mini("Открыть в приложении", path))
     elif p in ("plan", "pay"):
         tid = int(args[0])
         renew = (int(args[1]) or None) if len(args) > 1 else None
@@ -311,9 +308,10 @@ async def page(d, u, key):
             text += f"\nДополнительных дней · {v['extra']}"
         text += f"\n\nИтого · {v['amount']} ⭐" if v["amount"] else "\n\nБесплатно"
         row(
-            button(
-                "Оплатить Stars" if v["amount"] else "Активировать",
-                f"pay:{tid}:{renew or 0}:{v['quote']}",
+            B(
+                text=f"Оплатить · {v['amount']} ⭐" if v["amount"] else "Активировать",
+                callback_data=f"pay:{tid}:{renew or 0}:{v['quote']}",
+                style="primary",
             )
         )
         if renew:
@@ -443,9 +441,10 @@ async def page(d, u, key):
     if back:
         row(button("Назад", back))
     row(button("Главное меню", "menu"))
+    caption = shop_caption(text) if storefront else escape(text[:960])
     return (
         p,
-        f"{icons.glyph(icon)} <b>{escape(title)}</b>\n\n{escape(text[:960])}",
+        f"{icons.glyph(icon)} <b>{escape(title)}</b>\n\n{caption}",
         buttons,
     )
 
@@ -668,6 +667,21 @@ async def main():
         await bot.set_my_commands(
             [BotCommand(command=k, description=v) for k, v in commands.items()]
         )
+        url = env("MINI_APP_URL")
+        if url.startswith("https://"):
+            try:
+                current = await bot.get_chat_menu_button()
+                if not isinstance(current, MenuButtonWebApp):
+                    await bot.set_chat_menu_button(
+                        menu_button=MenuButtonWebApp(
+                            text="Открыть", web_app=WebAppInfo(url=url)
+                        )
+                    )
+            except TelegramAPIError:
+                print(
+                    "Не удалось настроить кнопку Mini App. Откройте приложение через /menu.",
+                    flush=True,
+                )
         await dp.start_polling(bot, handle_as_tasks=False)
 
 
