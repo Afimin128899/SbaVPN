@@ -958,3 +958,49 @@ async def test_emoji_denied(monkeypatch):
         second.kwargs["reply_markup"].inline_keyboard[0][0].icon_custom_emoji_id is None
     )
     assert "0.00 ₽" in second.kwargs["caption"]
+
+
+async def test_inner_buttons_and_text(monkeypatch):
+    from backend.assets import images
+    from bot import icons
+    from bot.main import B
+
+    monkeypatch.setattr(
+        icons, "ids", {k: str(i + 1) for i, k in enumerate(icons.symbols)}
+    )
+    assert images["settings"] == "24_settings.png"
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+        await edit(d, tariffs, 1, description="<test> & description")
+        for key in [
+            "menu",
+            "profile",
+            "buy",
+            "plan:1",
+            "subscriptions",
+            "settings",
+            "help",
+            "paysupport",
+            "balance",
+            "news",
+            "referral",
+            "support",
+            "connect",
+            "promo",
+        ]:
+            section, caption, rows = await page(d, u, key)
+            assert section in images and "<tg-emoji" in caption and "<b>" in caption
+            assert all(
+                b.icon_custom_emoji_id for row in icons.decorate(rows) for b in row
+            )
+            if key == "plan:1":
+                assert "&lt;test&gt; &amp;" in caption
+                assert rows[-2][0].callback_data == "buy"
+        await cache.set("promo:" + str(u.id), "invalid", ex=30)
+        section, caption, rows = await page(d, u, "plan:1")
+        assert section == "promo" and "не подходит" in caption
+        assert (await page(d, u, rows[0][0].callback_data))[0] == "plans"
+        await cache.delete("input:" + str(u.id))
+    for label in ["Подключиться", "Оплатить 50 ⭐", "Канал", "Анонс"]:
+        b = B(text=label, url="https://example.com")
+        assert icons.decorate([[b]])[0][0].icon_custom_emoji_id

@@ -214,3 +214,13 @@ npm run build
 git pull --ff-only && docker compose build migrate && docker compose up -d --no-deps --force-recreate bot
 ```
 Команда build migrate собирает общий образ Python. Она не запускает миграции и не перезапускает Nginx.
+
+### Иконки во внутренних разделах и уведомлениях
+
+Для обновления оформления с версии 0.5 выполните в каталоге проекта
+
+```bash
+git pull --ff-only && docker compose build migrate && docker compose up -d --no-deps --force-recreate bot worker
+```
+
+Команда /icons в личном чате администратора показывает количество сопоставленных иконок, образец заголовка и клавиатуру. Ожидается 22 из 22. После подключения отправьте /start. Бот передаёт ID обработчику уведомлений через Redis. Если Redis очищен, повторите /icons. Telegram управляет видом системных кнопок, включая встроенные элементы оплаты.

@@ -1,4 +1,5 @@
 import asyncio
+import json
 import sys
 
 from aiogram import Bot
@@ -52,6 +53,7 @@ from backend.schema import (
     users,
 )
 from backend.wallet import refresh_rate
+from bot import icons
 
 
 async def deliver(d, bot, j):
@@ -90,13 +92,24 @@ async def deliver(d, bot, j):
     if not await cache.set(f"send:{u.id}", 1, nx=True, ex=1):
         raise ProviderError("telegram_limit", 2)
     state = "sent"
-    try:
+
+    async def send(rows, custom):
+        markup = InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
         if ads and b.image:
             await bot.send_photo(
-                u.tg, FSInputFile(root / b.image), caption=b.body, reply_markup=kb
+                u.tg, FSInputFile(root / b.image), caption=b.body, reply_markup=markup
             )
         else:
-            await bot.send_message(u.tg, b.body if ads else obj.body, reply_markup=kb)
+            await bot.send_message(
+                u.tg, b.body if ads else obj.body, reply_markup=markup
+            )
+
+    try:
+        if kb:
+            icons.ids = json.loads(await cache.get(f"icons:{bot.id}") or "{}")
+            await icons.with_icons(kb.inline_keyboard, send)
+        else:
+            await send([], False)
     except TelegramRetryAfter as e:
         raise ProviderError("telegram_limit", e.retry_after + 1)
     except (TelegramForbiddenError, TelegramBadRequest):

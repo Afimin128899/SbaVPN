@@ -1,5 +1,8 @@
 import asyncio
+import json
+import re
 from datetime import UTC, datetime
+from html import escape
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
@@ -84,6 +87,33 @@ async def page(d, u, key):
     args = parts[1:]
     buttons = []
     text = "SbaVPN"
+    back = {
+        "settings": "profile",
+        "news": "profile",
+        "plan": "buy",
+        "sub": "subscriptions",
+        "connect": "subscriptions",
+        "paysupport": "support",
+        "help": "support",
+    }.get(p)
+    title = dict(
+        balance="Баланс и оплата",
+        profile="Личный кабинет",
+        subscriptions="Мои подписки",
+        connect="Как подключить VPN",
+        sub="Ваша подписка",
+        buy="Выберите тариф",
+        plan="Проверьте заказ",
+        order="Статус заказа",
+        promo="Применить промокод",
+        referral="Пригласить друзей",
+        support="Чем помочь?",
+        help="Первое подключение",
+        paysupport="Вопрос об оплате",
+        news="Новости SbaVPN",
+        settings="Настройки уведомлений",
+    ).get(p, "SbaVPN")
+    icon = icons.actions.get(p, "logo")
 
     def row(*bs):
         buttons.append(list(bs))
@@ -93,12 +123,12 @@ async def page(d, u, key):
         return (
             "home",
             (
-                "<b>Добро пожаловать в SbaVPN</b>\n\n"
+                f"{icons.glyph('logo')} <b>Добро пожаловать в SbaVPN</b>\n\n"
                 "Подключите VPN за три шага\n"
                 "▸ Выберите тариф\n"
                 "▸ Установите приложение для своего устройства\n"
                 "▸ Добавьте ссылку из раздела «Мои подписки»\n\n"
-                f"<b>Баланс</b>  {w['text']}"
+                f"{icons.glyph('wallet')} <b>Баланс</b>  {w['text']}"
             ),
             menu(),
         )
@@ -120,11 +150,19 @@ async def page(d, u, key):
                 else ""
             )
         )
+        active = await count(
+            d, subs, subs.c.uid == u.id, subs.c.status == "active", subs.c.end > now()
+        )
+        text += f"\nАктивных подписок: {active}\n\nДля входа на сайт получите одноразовый код. Он действует две минуты. Никому его не передавайте."
         row(button("Подписки", "subscriptions"), mini("Платежи", "history"))
         row(button("Настройки", "settings"), button("Новости", "news"))
         row(button("Код для входа на сайт", "login"))
     elif p in ("subscriptions", "connect"):
-        text = "Выберите подписку"
+        text = (
+            "Выберите подписку, чтобы посмотреть срок действия, скопировать ссылку или продлить доступ. Даты указаны по UTC."
+            if p == "subscriptions"
+            else "1. Откройте инструкцию для своего устройства.\n2. Установите указанный VPN-клиент.\n3. Выберите активную подписку и импортируйте ссылку в клиент.\n\nХраните ссылку в секрете."
+        )
         for s in await rows(
             d,
             select(subs, tariffs.c.name)
@@ -133,23 +171,44 @@ async def page(d, u, key):
             .order_by(subs.c.id.desc())
             .limit(30),
         ):
+            if p == "connect" and (s["status"] != "active" or s["end"] <= now()):
+                continue
+            status = {
+                "active": "Активна",
+                "expired": "Истекла",
+                "frozen": "Приостановлена",
+            }.get(s["status"], "Проверить")
             row(
                 button(
-                    f"{s['name']} · {date(s['end'])} · {s['status']}",
+                    f"{s['name']} · {date(s['end'])} · {status}",
                     "sub:" + str(s["id"]),
                 )
             )
         if not buttons:
-            text = "У вас пока нет подписок."
+            text = (
+                "У вас пока нет подписок.\n\nВыберите тариф по сроку и числу устройств. После активации здесь появятся ссылка для подключения, QR-код и дата окончания."
+                if p == "subscriptions"
+                else "Сейчас нет активной подписки. Выберите тариф или вернитесь к списку подписок для продления. Инструкцию для устройства можно посмотреть заранее."
+            )
             row(button("Выбрать тариф", "buy"))
         row(mini("Инструкции и устройства", "connect"))
-        if p == "subscriptions":
+        if (
+            p == "subscriptions"
+            and len(buttons) > 1
+            and buttons[0][0].callback_data.startswith("sub:")
+        ):
             row(button("Подключиться", "connect"))
     elif p == "sub":
         s = await owned(d, u.id, int(args[0]))
         t = await one(d, tariffs, tariffs.c.id == s.tid)
-        text = f"{t.name} · {s.status}\n{date(s.created)} — {date(s.end)} · {max(0, (s.end - now() + 86399) // 86400)} дн.\nУстройств: {s.devices} · Расход: {s.used} Б"
+        status = {
+            "active": "Активна",
+            "expired": "Истекла",
+            "frozen": "Приостановлена",
+        }.get(s.status, "Уточните статус в поддержке")
+        text = f"{t.name} · {status}\n{date(s.created)} — {date(s.end)} · {max(0, (s.end - now() + 86399) // 86400)} дн.\nУстройств: {s.devices} · Расход: {s.used} Б"
         if s.link and s.status == "active" and s.end > now():
+            text += "\n\nУже установили клиент? Нажмите «Подключиться» или импортируйте ссылку вручную. Не пересылайте её другим людям."
             link = reveal(s.link)
             row(B(text="Подключиться", url=link))
             if len(link) <= 256:
@@ -182,7 +241,11 @@ async def page(d, u, key):
                     )
                 )
         if not buttons:
-            text = "Продажи пока недоступны."
+            text = "Сейчас нет доступных тарифов для Telegram. Если вы уже оплатили подписку, проверьте историю платежей или напишите в поддержку."
+            row(button("Помощь с оплатой", "paysupport"))
+        elif await cache.get("promo:" + str(u.id)):
+            text += "\n\nКод сохранён. Проверим его для выбранного тарифа и покажем итог до оплаты."
+            row(button("Убрать промокод", "clear"))
         row(mini("Тарифы и промокоды", "plans"))
     elif p in ("plan", "pay"):
         tid = int(args[0])
@@ -190,17 +253,22 @@ async def page(d, u, key):
         if p == "pay":
             require(len(args) == 3, "Выберите тариф заново")
         code = await cache.get("promo:" + str(u.id)) or ""
-        v = await checkout(
-            d,
-            u.id,
-            tid,
-            "stars",
-            "mini",
-            code,
-            renew,
-            preview=p == "plan",
-            quote=args[2] if p == "pay" else None,
-        )
+        try:
+            v = await checkout(
+                d,
+                u.id,
+                tid,
+                "stars",
+                "mini",
+                code,
+                renew,
+                preview=p == "plan",
+                quote=args[2] if p == "pay" else None,
+            )
+        except HTTPException as exc:
+            if not code or "промокод" not in str(exc.detail).lower():
+                raise
+            return await page(d, u, f"promo:{tid}:{renew or 0}:error")
         if p == "pay":
             await cache.delete("promo:" + str(u.id))
             return await page(d, u, "order:" + v["ref"])
@@ -212,15 +280,31 @@ async def page(d, u, key):
                 f"pay:{tid}:{renew or 0}:{v['quote']}",
             )
         )
-        row(button("Промокод", "promo"))
-        p = "payment"
+        if renew:
+            title = "Продление подписки"
+            back = f"sub:{renew}"
+        if code:
+            text += "\n\nПромокод применён. Итог уже учитывает его условия."
+        text += (
+            "\n\nСледующим шагом откроется заказ. Дождитесь счёта и подтвердите оплату в Telegram."
+            if v["amount"]
+            else "\n\nОплата не требуется. Нажмите «Активировать», чтобы оформить подписку."
+        )
+        row(
+            button(
+                "Изменить промокод" if code else "Промокод", f"promo:{tid}:{renew or 0}"
+            )
+        )
+        if code:
+            row(button("Убрать промокод", f"clear:{tid}:{renew or 0}"))
+        p = "renew" if renew else "plans"
     elif p == "order":
         o = await one(d, orders, orders.c.ref == args[0], orders.c.uid == u.id)
         require(o)
         text = {
             "pending": "Готовим счёт. Обновите статус через несколько секунд.",
-            "issued": "Подписка выдана",
-            "paid": "Выполняется выдача",
+            "issued": "Подписка активирована. Откройте «Подписки», выберите тариф и скопируйте личную ссылку для подключения.",
+            "paid": "Заказ подтверждён. Готовим подписку. Повторно платить не нужно. Через минуту обновите статус.",
             "expired": "Срок оплаты истёк",
             "cancelled": "Платёж отменён",
         }.get(o.status, "Проверьте историю")
@@ -230,8 +314,13 @@ async def page(d, u, key):
             and o.url
             and o.expires > now()
         ):
-            text = "Счёт готов"
+            text = "Счёт готов. Подтвердите оплату в Telegram, затем обновите статус. Если звёзды уже списаны, не платите повторно."
             row(B(text=f"Оплатить {o.amount} ⭐", url=o.url))
+        title = f"Заказ №{o.id}"
+        if o.status in ("expired", "cancelled"):
+            text += "\n\nЕсли списания не было, выберите тариф заново. Если звёзды списаны, сообщите поддержке номер заказа."
+            row(button("Выбрать тариф", "buy"))
+        row(button("Помощь с оплатой", "paysupport"))
         if o.status in ("pending", "paid"):
             row(button("Обновить статус", key))
         row(button("Подписки", "subscriptions"))
@@ -241,35 +330,75 @@ async def page(d, u, key):
             "expired": "error",
             "cancelled": "error",
         }.get(o.status, "waiting")
-    elif p == "promo":
-        await cache.set("input:" + str(u.id), "promo", ex=180)
-        text = "Отправьте промокод следующим сообщением и выберите тариф. Для сброса отправьте «-»."
+    elif p in ("promo", "clear"):
+        target = f"plan:{int(args[0])}:{int(args[1])}" if len(args) >= 2 else "buy"
+        if p == "clear":
+            await cache.delete("promo:" + str(u.id))
+            return await page(d, u, target)
+        await cache.set("input:" + str(u.id), target, ex=180)
+        text = "Отправьте код одним сообщением в течение трёх минут. Проверим срок действия и условия для вашего тарифа. Скидку или дополнительные дни вы увидите до оплаты."
+        if len(args) > 2:
+            text = (
+                "Код не подходит для этого заказа или лимит активаций исчерпан. Проверьте написание и условия акции.\n\n"
+                + text
+            )
+        row(
+            button(
+                "Продолжить без кода",
+                "clear" + target[4:] if target.startswith("plan:") else "clear",
+            )
+        )
     elif p == "referral":
         link = f"https://t.me/{env('BOT_USERNAME')}?start=ref_{u.invite}"
         row(B(text="Скопировать ссылку", copy_text=CopyTextButton(text=link)))
         text = f"Отправьте другу личную ссылку\n\nhttps://t.me/{env('BOT_USERNAME')}?start=ref_{u.invite}\nПриглашено: {await count(d, refs, refs.c.parent == u.id)} · Бонусы: {u.bonus}"
+        cfg = await setting(d, "referral")
+        text += "\n\nДругу нужно впервые запустить бота по вашей ссылке. "
+        if cfg:
+            text += f"Бонусы начисляются за подходящие оплаченные заказы. Срок ожидания в днях: {cfg.get('hold', 0)}."
+            if cfg.get("percent"):
+                text += f"\nВознаграждение: {cfg['percent']}% для платежей в {cfg.get('currency', '')}."
+        else:
+            text += "Сейчас начисление новых бонусов не настроено."
     elif p in ("paysupport", "support", "help"):
-        text = "Для подключения импортируйте ссылку в совместимый VPN-клиент. Не передавайте ссылку другим людям."
-        row(mini("Создать обращение", "support"), mini("Инструкции", "connect"))
-        p = "support"
+        if p == "support":
+            text = "Выберите тему или создайте обращение. В обращении укажите устройство, что вы пытались сделать и на каком шаге возникла ошибка.\n\nНе отправляйте коды входа и ссылки подписки."
+            row(button("Подключение", "help"), button("Оплата", "paysupport"))
+        elif p == "help":
+            text = "Откройте инструкцию для своей системы и установите указанный клиент. В разделе «Мои подписки» скопируйте ссылку и добавьте её в клиент.\n\nЕсли соединение не устанавливается, проверьте срок подписки и обновите её данные."
+            row(
+                mini("Инструкции по устройствам", "connect"),
+                button("Мои подписки", "subscriptions"),
+            )
+        else:
+            text = "Откройте историю платежей и проверьте статус заказа. Если звёзды списаны, а доступ не появился, не оплачивайте повторно.\n\nВ обращении укажите номер заказа, сумму и время списания."
+            row(mini("История платежей", "history"))
+        row(mini("Создать обращение", "support"))
+        p = {"help": "faq", "paysupport": "payment"}.get(p, "support")
     elif p == "news":
-        text = (await setting(d, "content")).get("news", "Новых публикаций пока нет.")[
-            :900
-        ]
+        text = (await setting(d, "content")).get("news", "")[:900]
+        if not text.strip():
+            text = "Новых публикаций пока нет. Здесь появятся объявления об изменениях тарифов, обновлениях сервиса и технических работах."
         if env("NEWS_CHANNEL"):
             row(B(text="Канал", url="https://t.me/" + env("NEWS_CHANNEL")))
     elif p == "settings":
-        text = "Уведомления"
+        text = "Выберите, какие сообщения получать. Нажмите на строку, чтобы изменить настройку.\n\nНапоминания помогут продлить доступ вовремя. Рассылки включают новости и предложения. Сообщения о заказах и ответы поддержки приходят отдельно."
         for k, title in [("alerts", "О сроке действия"), ("marketing", "Рассылки")]:
-            row(button(title + (" ✓" if u[k] else " —"), "toggle:" + k))
+            row(button(title + (" · Вкл" if u[k] else " · Выкл"), "toggle:" + k))
     elif p == "toggle":
         require(args[0] in ("alerts", "marketing"))
         await edit(d, users, u.id, **{args[0]: not u[args[0]]})
         return await page(d, await one(d, users, users.c.id == u.id), "settings")
     else:
         return await page(d, u, "menu")
-    row(button("← Главное меню", "menu"))
-    return p, text, buttons
+    if back:
+        row(button("Назад", back))
+    row(button("Главное меню", "menu"))
+    return (
+        p,
+        f"{icons.glyph(icon)} <b>{escape(title)}</b>\n\n{escape(text[:960])}",
+        buttons,
+    )
 
 
 async def display(m, u, key, editing):
@@ -291,29 +420,30 @@ async def display(m, u, key, editing):
             return
         if key != "input":
             await cache.delete("input:" + str(user.id))
-        if key == "input" and await cache.getdel("input:" + str(user.id)):
+        if key == "input" and (target := await cache.getdel("input:" + str(user.id))):
             if m.text == "-":
                 await cache.delete("promo:" + str(user.id))
             else:
                 await cache.set("promo:" + str(user.id), m.text.strip()[:64], ex=900)
-            key = "buy"
+            key = target if target.startswith("plan:") else "buy"
         section, text, buttons = await page(d, user, key)
         file = root / (await manifest(d))[section]
     ck = f"photo:{m.bot.id}:{file.name}:{file.stat().st_mtime_ns}"
     cached = await cache.get(ck)
-    mode = "HTML" if section == "home" else None
+    mode = "HTML"
 
-    async def send(custom):
-        kb = K(inline_keyboard=icons.decorate(buttons, custom))
+    async def send(rows, custom):
+        kb = K(inline_keyboard=rows)
+        caption = text if custom else re.sub(r"</?tg-emoji[^>]*>", "", text)
         for photo in ([cached] if cached else []) + [FSInputFile(file)]:
             try:
                 if editing:
                     return await m.edit_media(
-                        InputMediaPhoto(media=photo, caption=text, parse_mode=mode),
+                        InputMediaPhoto(media=photo, caption=caption, parse_mode=mode),
                         reply_markup=kb,
                     )
                 return await m.answer_photo(
-                    photo, caption=text, parse_mode=mode, reply_markup=kb
+                    photo, caption=caption, parse_mode=mode, reply_markup=kb
                 )
             except TelegramBadRequest as exc:
                 error = exc.message.lower()
@@ -324,7 +454,7 @@ async def display(m, u, key, editing):
                     or "message can't be edited" in error
                 ):
                     return await m.answer_photo(
-                        photo, caption=text, parse_mode=mode, reply_markup=kb
+                        photo, caption=caption, parse_mode=mode, reply_markup=kb
                     )
                 if isinstance(photo, str) and (
                     "file" in error or "identifier" in error
@@ -332,12 +462,7 @@ async def display(m, u, key, editing):
                     continue
                 raise
 
-    try:
-        r = await send(True)
-    except TelegramBadRequest:
-        if not icons.ids:
-            raise
-        r = await send(False)
+    r = await icons.with_icons(buttons, send)
     if isinstance(r, Message) and r.photo:
         await cache.set(ck, r.photo[-1].file_id)
 
@@ -350,11 +475,17 @@ async def route(m, u, key, editing=False):
     try:
         await display(m, u, key, editing)
     except (HTTPException, ProviderError) as e:
-        await m.answer(
-            e.detail if isinstance(e, HTTPException) else "Сервис временно недоступен",
-            reply_markup=K(
-                inline_keyboard=[[button("Промокод", "promo"), button("Меню", "menu")]]
-            ),
+
+        async def error(rows, custom):
+            await m.answer(detail, reply_markup=K(inline_keyboard=rows))
+
+        detail = (
+            e.detail
+            if isinstance(e, HTTPException)
+            else "Сервис временно недоступен. Попробуйте позже или напишите в поддержку."
+        )
+        await icons.with_icons(
+            [[button("Помощь", "support"), button("Меню", "menu")]], error
         )
 
 
@@ -405,12 +536,14 @@ async def publish_icons(m: Message):
             + exc.message[:160]
         )
         return
+    await cache.set(f"icons:{m.bot.id}", json.dumps(icons.ids))
     if not icons.ids:
         await m.answer("Telegram не вернул ID эмодзи. Проверьте набор " + link)
         return
     try:
         await m.answer(
-            f"Набор SbaVPN · {len(icons.ids)} иконок\n{link}\nОткройте /start для обновления меню.",
+            f"{icons.glyph('logo')} Набор SbaVPN · {len(icons.ids)} из {len(icons.files)} иконок\n{link}\nОткройте /start для обновления меню.",
+            parse_mode="HTML",
             reply_markup=K(inline_keyboard=icons.decorate(menu())),
         )
     except TelegramBadRequest:
@@ -434,6 +567,7 @@ async def main():
     async with Bot(env("BOT_TOKEN")) as bot:
         try:
             await icons.load_icons(bot)
+            await cache.set(f"icons:{bot.id}", json.dumps(icons.ids))
         except TelegramAPIError:
             pass  # No set until the owner runs /icons.
         await bot.set_my_commands(

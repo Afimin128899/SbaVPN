@@ -69,7 +69,9 @@ actions = dict(
     order="clock",
     sub="key",
     toggle="settings",
-    help="support",
+    help="devices",
+    paysupport="card",
+    clear="cross",
 )
 apps = dict(
     home="logo", plans="layers", connect="devices", support="support", history="card"
@@ -84,10 +86,40 @@ def decorate(rows, custom=True):
             key = apps.get(b.web_app.url.split("?page=")[-1])
         if b.copy_text:
             key = "layers"
-        if not key:
-            return b
+        if b.url:
+            key = (
+                "card"
+                if b.text.startswith("Оплатить")
+                else "signal"
+                if b.text == "Подключиться"
+                else "bell"
+            )
+        if b.text == "Продлить":
+            key = "arrows"
+        if b.text == "Активировать":
+            key = "check"
+        if b.text.startswith("Назад"):
+            key = "arrows"
+        key = key or "bolt"
         if custom and ids.get(key):
             return b.model_copy(update={"icon_custom_emoji_id": ids[key]})
         return b.model_copy(update={"text": symbols[key] + " " + b.text})
 
     return [[icon(b) for b in row] for row in rows]
+
+
+def glyph(key):
+    symbol = symbols[key]
+    if ids.get(key):
+        return f'<tg-emoji emoji-id="{ids[key]}">{symbol}</tg-emoji>'
+    return symbol
+
+
+async def with_icons(rows, send):
+    """Retry only rejected requests, never ambiguous network failures."""
+    try:
+        return await send(decorate(rows), True)
+    except TelegramBadRequest:
+        if not ids:
+            raise
+        return await send(decorate(rows, False), False)
