@@ -28,7 +28,21 @@ import {
   file,
 } from "./shared";
 import { Panel } from "./panel";
+import {
+  MiniFrame,
+  MiniHome,
+  MiniPlans,
+  MiniCheckout,
+  MiniProfile,
+  Silver,
+  eligiblePlans,
+  daysText,
+  devicesText,
+  trafficText,
+} from "./mini";
+import "@fontsource-variable/manrope";
 import "./style.css";
+import "./mini.css";
 const titles = {
   home: "Главная",
   about: "Возможности",
@@ -63,36 +77,15 @@ const go = (path: string) => {
   location.hash = path;
   tg()?.HapticFeedback?.selectionChanged();
 };
-const silver: Record<string, string> = {
-  home: "33_home",
-  subscriptions: "46_key",
-  connect: "31_signal",
-  profile: "35_profile",
-  plans: "41_crown",
-  history: "38_card",
-  promo: "49_promo",
-  referral: "40_gift",
-  support: "42_support",
-  settings: "36_settings",
-  news: "48_bell",
+const miniParam = (key: string) => {
+  const value = new URLSearchParams(location.search).get(key);
+  return mini && value && /^\d+$/.test(value) ? Number(value) : null;
 };
-function Silver({ name }: { name: string }) {
-  return (
-    <img
-      className="silverIcon"
-      src={"/assets/" + silver[name] + ".png"}
-      alt=""
-      width={32}
-      height={32}
-    />
-  );
-}
 function Links({ items }: { items: string[] }) {
   return (
     <>
       {items.map((k) => (
         <a key={k} href={"#" + k}>
-          {mini && silver[k] && <Silver name={k} />}
           {titles[k]}
         </a>
       ))}
@@ -368,7 +361,10 @@ function Wallet({ me, reload }) {
 }
 function App() {
   const [duration, Duration] = useState(0),
-    [seats, Seats] = useState(0);
+    [seats, Seats] = useState(0),
+    [term, setTerm] = useState(() => miniParam("days")),
+    [selectedSub, selectSub] = useState(() => miniParam("sid")),
+    [sending, setSending] = useState(false);
   const [page, setPage] = useState(hash()),
     [pub, P] = useState<any>(),
     [me, M] = useState<any>(),
@@ -403,13 +399,23 @@ function App() {
               usdt: "crypto",
             }[method] || "payment"
           : page;
-  const reload = async () => M(await api("me"));
+  const lastLoad = React.useRef(0);
+  const reload = async () => {
+    const id = ++lastLoad.current;
+    const profile = await api("me");
+    if (id === lastLoad.current) M(profile);
+  };
+  const signedIn = React.useRef(false);
   async function init() {
     B(true);
+    E("");
     try {
       P(await api("public"));
       if (mini) {
-        await api("login", { data: tg()?.initData || "" });
+        if (!signedIn.current) {
+          await api("login", { data: tg()?.initData || "" });
+          signedIn.current = true;
+        }
         await reload();
       } else {
         try {
@@ -431,6 +437,7 @@ function App() {
       E("");
       window.scrollTo(0, 0);
       if (me && !admin) reload();
+      if (mini && hash() === "plans") api("public").then(P);
     };
     const error = (e: PromiseRejectionEvent) => {
       E(e.reason.message || "Ошибка соединения");
@@ -446,6 +453,10 @@ function App() {
   useEffect(() => {
     tg()?.ready();
     tg()?.expand();
+    if (mini && tg()?.isVersionAtLeast?.("6.9")) {
+      tg().setHeaderColor("#080808");
+      tg().setBackgroundColor("#080808");
+    }
     init();
   }, []);
   useEffect(() => {
@@ -485,6 +496,56 @@ function App() {
       clearTimeout(timer);
     };
   }, [page, order?.ref]);
+  const checkoutData = () => ({
+    quote: quote?.quote || "",
+    tid: choice.id,
+    method,
+    code: choice.trial ? "" : code.trim(),
+    renew: choice.renew,
+  });
+  // Only preview the terms when opening checkout. A separate tap creates the order.
+  useEffect(() => {
+    if (!mini || page !== "buy" || !choice || quote) return;
+    let active = true;
+    setSending(true);
+    api("order?preview=true", checkoutData())
+      .then((result) => {
+        if (active) Q(result);
+      })
+      .catch((error) => {
+        if (active) E(error.message);
+      })
+      .finally(() => {
+        if (active) setSending(false);
+      });
+    return () => {
+      active = false;
+      setSending(false);
+    };
+  }, [page, choice]);
+  if (mini && (busy || !pub || !me)) {
+    return (
+      <div className="mini">
+        <main className="mini-loading">
+          <img src="/assets/28_logo.png" alt="" />
+          <h2>SbaVPN</h2>
+          {busy ? (
+            <p role="status">Загрузка…</p>
+          ) : (
+            <>
+              <p>{err || "Откройте приложение через Telegram заново."}</p>
+              <button onClick={init}>Повторить</button>
+              {pub?.bot && (
+                <a href={"https://t.me/" + pub.bot}>
+                  Открыть бота <ArrowUpRight />
+                </a>
+              )}
+            </>
+          )}
+        </main>
+      </div>
+    );
+  }
   if (!pub || busy)
     return (
       <main>
@@ -502,6 +563,7 @@ function App() {
     img = (k: string) => "/assets/" + pub.images[k];
   const logout = async () => {
     await api("logout", {});
+    lastLoad.current++;
     M(null);
     go("home");
   };
@@ -525,13 +587,6 @@ function App() {
       {err} <X />
     </aside>
   );
-  if (mini && !me)
-    return (
-      <main>
-        <h2>SbaVPN</h2>
-        <p>{err || "Откройте приложение через Telegram заново."}</p>
-      </main>
-    );
   if (admin)
     return (
       <main>
@@ -544,13 +599,21 @@ function App() {
       </main>
     );
   const pick = (t, renew = null) => {
-    if (!t) return E("Тариф временно недоступен");
+    if (!t || (mini && !t.trial && !t.prices.stars))
+      return E("Тариф временно недоступен");
     C({ ...t, renew });
     Q(null);
-    F(t.trial ? "free" : Object.keys(t.prices)[0]);
+    F(t.trial ? "free" : mini ? "stars" : Object.keys(t.prices)[0]);
     go("buy");
   };
-  const cards = (
+  const available = mini ? eligiblePlans(plans, me) : [];
+  const connect = (sid: number) => {
+    selectSub(sid);
+    go("connect");
+  };
+  const cards = mini ? (
+    <MiniPlans plans={available} pick={pick} selected={term} change={setTerm} />
+  ) : (
     <>
       {plans.length > 1 && (
         <div className="row">
@@ -677,7 +740,7 @@ function App() {
       "Установите Happ на телевизор и телефон. Подключите их к одной локальной сети. Импортируйте подписку на телефоне. Отсканируйте в мобильном Happ QR-код с экрана телевизора и передайте подписку.",
   };
   const instruction = (
-    <article>
+    <article className="mini-guide">
       <h2>Как подключиться</h2>
       <div className="row">
         {devices.map((k) => (
@@ -692,7 +755,7 @@ function App() {
       </div>
       <p>{content[device] || steps[device]}</p>
       <a href="https://www.happ.su/" rel="noreferrer" target="_blank">
-        Скачать Happ ↗
+        Скачать Happ <ArrowUpRight />
       </a>
       <p>
         Храните ссылку и QR-код в секрете. Для автоматического импорта в
@@ -702,29 +765,84 @@ function App() {
       <a href="#support">Помощь с настройкой →</a>
     </article>
   );
+  const connecting = mini && page === "connect";
+  const target = selectedSub
+    ? active.find((s) => s.id === selectedSub)
+    : active[0];
+  const restore = (
+    <button
+      onClick={async () => {
+        const result = await api("subscriptions/restore", {});
+        await reload();
+        alert(
+          "Добавлено подписок: " +
+            result.imported +
+            ". Пропущено: " +
+            result.skipped +
+            (result.more ? ". Повторите поиск через 30 секунд." : ""),
+        );
+      }}
+    >
+      Найти прежние подписки
+    </button>
+  );
   const subscriptions = (
     <>
-      {!subs.length && (
-        <article>
-          Подписок пока нет. <a href="#plans">Выбрать тариф →</a>
+      {mini && !connecting && (
+        <a className="primary" href="#plans">
+          <Silver name="plans" />
+          Выбрать тариф
+          <ArrowRight />
+        </a>
+      )}
+      {(connecting ? !target : !subs.length) && (
+        <article className="mini-empty">
+          {mini ? (
+            <>
+              <Silver name="subscriptions" />
+              <h2>
+                {connecting
+                  ? selectedSub
+                    ? "Подписка недоступна"
+                    : "Нет активной подписки"
+                  : "Здесь появятся подписки"}
+              </h2>
+              <p>
+                После активации вы сможете скопировать ссылку, открыть QR-код и
+                управлять устройствами.
+              </p>
+              {connecting && (
+                <a
+                  className="primary"
+                  href={subs.length ? "#subscriptions" : "#plans"}
+                >
+                  {subs.length ? "Мои подписки" : "Выбрать тариф"}
+                  <ArrowRight />
+                </a>
+              )}
+            </>
+          ) : (
+            <>
+              Подписок пока нет. <a href="#plans">Выбрать тариф →</a>
+            </>
+          )}
         </article>
       )}
-      <button
-        onClick={async () => {
-          const result = await api("subscriptions/restore", {});
-          await reload();
-          alert(
-            "Добавлено подписок: " +
-              result.imported +
-              ". Пропущено: " +
-              result.skipped +
-              (result.more ? ". Повторите поиск через 30 секунд." : ""),
-          );
-        }}
-      >
-        Найти прежние подписки
-      </button>
-      {subs.map((s) => {
+      {!mini && restore}
+      {connecting && (active.length > 1 || (!target && active.length > 0)) && (
+        <div className="mini-terms" role="group" aria-label="Подписка">
+          {active.map((s) => (
+            <button
+              key={s.id}
+              aria-pressed={target?.id === s.id}
+              onClick={() => selectSub(s.id)}
+            >
+              {s.name} №{s.id}
+            </button>
+          ))}
+        </div>
+      )}
+      {(connecting ? (target ? [target] : []) : subs).map((s) => {
         const run = async (action, device = 0) => {
           const v = await api(
             "sub/" + s.id + "/" + action + "?device=" + device,
@@ -745,34 +863,52 @@ function App() {
           }
         };
         return (
-          <article key={s.id}>
+          <article className="mini-sub" key={s.id}>
             <small>
-              {labels[s.status]} · #{s.id}
+              {s.status === "active" && s.end <= Date.now() / 1000
+                ? labels.expired
+                : labels[s.status] || s.status}{" "}
+              · №{s.id}
             </small>
             <h2>{s.name}</h2>
             <p>
-              {!s.days ? (
-                "Без срока окончания"
-              ) : (
-                <>
-                  {dt(s.created)} — {dt(s.end)} ·{" "}
-                  {Math.max(0, Math.ceil((s.end - Date.now() / 1000) / 86400))}{" "}
-                  дн.
-                </>
-              )}
+              {!s.days
+                ? "Без срока окончания"
+                : dt(s.created) +
+                  " — " +
+                  dt(s.end) +
+                  " · " +
+                  daysText(
+                    Math.max(0, Math.ceil((s.end - Date.now() / 1000) / 86400)),
+                  )}
             </p>
             <p>
-              Устройства: {s.devices} · Трафик: {(s.used / 2 ** 30).toFixed(2)}{" "}
-              ГБ
+              {devicesText(s.devices)} · Использовано {trafficText(s.used)}
+              {s.traffic > 0 && " · Пакет " + trafficText(s.traffic)}
             </p>
+            {mini &&
+              !connecting &&
+              (s.link || s.transition) &&
+              s.status === "active" &&
+              s.end > Date.now() / 1000 && (
+                <button className="primary" onClick={() => connect(s.id)}>
+                  <Silver name="connect" />
+                  {s.transition ? "Завершить переход" : "Подключить VPN"}
+                  <ArrowRight />
+                </button>
+              )}
             {s.link && (
               <>
-                <details>
+                <details className="mini-qr">
                   <summary>QR-код и ссылка</summary>
                   <QRCodeSVG value={s.link} size={210} marginSize={4} />
                   <p>{s.link}</p>
                 </details>
-                <a href={"v2raytun://import/" + s.link}>Открыть в v2RayTun ↗</a>
+                {(!mini || connecting) && (
+                  <a href={"v2raytun://import/" + s.link}>
+                    Открыть в v2RayTun <ArrowUpRight />
+                  </a>
+                )}
                 <button onClick={() => copy(s.link)}>
                   <Copy /> Скопировать ссылку
                 </button>
@@ -780,6 +916,7 @@ function App() {
             )}
             <div className="row">
               {!!s.days &&
+                (!mini || available.some((t) => t.id === s.tid)) &&
                 !s.trial &&
                 !s.transition &&
                 s.status !== "frozen" && (
@@ -796,7 +933,7 @@ function App() {
                 )}
               <button onClick={() => run("sync")}>Обновить</button>
               <button onClick={() => run("devices")}>Устройства</button>
-              <a href="#connect">Инструкция</a>
+              {!mini && <a href="#connect">Инструкция</a>}
             </div>
             {s.transition && (
               <p>
@@ -827,6 +964,7 @@ function App() {
           </article>
         );
       })}
+      {mini && !connecting && <div className="mini-restore">{restore}</div>}
     </>
   );
   const body = () => {
@@ -848,65 +986,47 @@ function App() {
       return login;
     switch (page) {
       case "home":
+        if (mini)
+          return (
+            <MiniHome
+              active={active}
+              me={me}
+              plans={available}
+              pick={pick}
+              connect={connect}
+            />
+          );
         return (
           <>
-            {mini ? (
-              <>
-                <img className="banner" src={img("home")} />
-                <article>
-                  <small>ЛИЧНЫЙ КАБИНЕТ</small>
-                  <h2>{me?.user.name}</h2>
-                  <p>Активных подписок: {active.length}</p>
+            <section className="hero">
+              <div>
+                <small>SBAVPN &nbsp; / &nbsp; VPN-СЕРВИС</small>
+                <h1>
+                  Ваш VPN.
+                  <br />
+                  <span>Ваши правила.</span>
+                </h1>
+                <p>
+                  Выберите срок и количество устройств. Управляйте подпиской на
+                  сайте и в Telegram с одного аккаунта.
+                </p>
+                <div className="row">
                   <a className="primary" href="#plans">
-                    <Silver name="plans" /> Выбрать тариф <ArrowRight />
+                    Выбрать тариф <ArrowUpRight />
                   </a>
-                </article>
-                <div className="gridLinks">
-                  <Links
-                    items={[
-                      "history",
-                      "promo",
-                      "referral",
-                      "support",
-                      "news",
-                      "settings",
-                    ]}
-                  />
+                  <a href="#connect">
+                    Как подключиться <ArrowRight />
+                  </a>
                 </div>
-              </>
-            ) : (
-              <>
-                <section className="hero">
-                  <div>
-                    <small>SBAVPN &nbsp; / &nbsp; VPN-СЕРВИС</small>
-                    <h1>
-                      Ваш VPN.
-                      <br />
-                      <span>Ваши правила.</span>
-                    </h1>
-                    <p>
-                      Выберите срок и количество устройств. Управляйте подпиской
-                      на сайте и в Telegram с одного аккаунта.
-                    </p>
-                    <div className="row">
-                      <a className="primary" href="#plans">
-                        Выбрать тариф <ArrowUpRight />
-                      </a>
-                      <a href="#connect">
-                        Как подключиться <ArrowRight />
-                      </a>
-                    </div>
-                  </div>
-                  <div className="metal">
-                    <img src={img("orbit")} />
-                    <img src={img("logo")} />
-                  </div>
-                </section>
-                {features}
-                <h2>Тарифы</h2>
-                {cards}
-              </>
-            )}
+              </div>
+              <div className="metal">
+                <img src={img("orbit")} />
+                <img src={img("logo")} />
+              </div>
+            </section>
+            {features}
+            <h2>Тарифы</h2>
+            {cards}
           </>
         );
       case "plans":
@@ -917,78 +1037,96 @@ function App() {
         if (!choice) return cards;
         return (
           <form
+            className={mini ? "mini-checkout" : undefined}
             onSubmit={async (e) => {
               e.preventDefault();
-              B(true);
+              if (sending) return;
+              setSending(true);
+              E("");
               try {
-                const result = await api("order?preview=" + !quote, {
-                  quote: quote?.quote || "",
-                  tid: choice.id,
-                  method,
-                  code,
-                  renew: choice.renew,
-                });
+                const result = await api(
+                  "order?preview=" + !quote,
+                  checkoutData(),
+                );
                 if (!quote) Q(result);
                 else {
                   S(result);
                   go("order");
-                  K("");
+                  if (!choice.trial) K("");
                   Q(null);
+                  C(undefined);
                 }
               } catch (e) {
                 Q(null);
                 E(e.message);
               } finally {
-                B(false);
+                setSending(false);
               }
             }}
           >
-            <h2>
-              {choice.name} · {choice.days ? choice.days + " дн." : "Навсегда"}
-            </h2>
-            <p>Устройств: {choice.devices}</p>
-            {!choice.trial && (
+            {mini ? (
+              <MiniCheckout
+                choice={choice}
+                quote={quote}
+                code={code}
+                sending={sending}
+                setCode={(value) => {
+                  K(value);
+                  Q(null);
+                  E("");
+                }}
+              />
+            ) : (
               <>
-                <select
-                  value={method}
-                  required
-                  onChange={(e) => {
-                    F(e.target.value);
-                    Q(null);
-                  }}
-                >
-                  {Object.keys(choice.prices).map((m) => (
-                    <option key={m} value={m}>
-                      {labels[m]}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  placeholder="Промокод"
-                  value={code}
-                  onChange={(e) => {
-                    K(e.target.value);
-                    Q(null);
-                  }}
-                />
+                <h2>
+                  {choice.name} ·{" "}
+                  {choice.days ? choice.days + " дн." : "Навсегда"}
+                </h2>
+                <p>Устройств: {choice.devices}</p>
+                {!choice.trial && (
+                  <>
+                    <select
+                      value={method}
+                      required
+                      onChange={(e) => {
+                        F(e.target.value);
+                        Q(null);
+                      }}
+                    >
+                      {Object.keys(choice.prices).map((m) => (
+                        <option key={m} value={m}>
+                          {labels[m]}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      placeholder="Промокод"
+                      value={code}
+                      onChange={(e) => {
+                        K(e.target.value);
+                        Q(null);
+                      }}
+                    />
+                  </>
+                )}
+                {method === "wallet" && (
+                  <p>
+                    Доступно: {me.wallet.text} ·{" "}
+                    <a href="#profile">Пополнить баланс</a>
+                  </p>
+                )}
+                {quote && (
+                  <h3>
+                    Итого: {money(quote.amount, quote.currency)} · +
+                    {quote.extra} дн.
+                  </h3>
+                )}
+                <button className="primary" disabled={sending}>
+                  {quote ? "Оформить заказ" : "Рассчитать стоимость"}
+                </button>
+                <a href="#terms">Условия использования</a>
               </>
             )}
-            {method === "wallet" && (
-              <p>
-                Доступно: {me.wallet.text} ·{" "}
-                <a href="#profile">Пополнить баланс</a>
-              </p>
-            )}
-            {quote && (
-              <h3>
-                Итого: {money(quote.amount, quote.currency)} · +{quote.extra}{" "}
-                дн.
-              </h3>
-            )}
-            <button className="primary">
-              {quote ? "Оформить заказ" : "Рассчитать стоимость"}
-            </button>
-            <a href="#terms">Условия использования</a>
           </form>
         );
       case "order":
@@ -997,7 +1135,11 @@ function App() {
         return (
           <article>
             {order?.number && <small>ЗАКАЗ № {order.number}</small>}
-            <h2>{labels[order?.status] || "Проверяем заказ…"}</h2>
+            <h2>
+              {order?.status === "issued"
+                ? "Подписка активирована"
+                : labels[order?.status] || "Проверяем заказ…"}
+            </h2>
             {order?.name && (
               <h3>
                 {order.name} · {money(order.amount, order.currency)}
@@ -1020,12 +1162,10 @@ function App() {
               </p>
             )}
             {order?.status === "issued" && (
-              <a className="primary" href="#connect">
+              <button className="primary" onClick={() => connect(order.issued)}>
                 Подключить устройство
-              </a>
-            )}
-            {order?.status && order.status !== "issued" && (
-              <a href="#support">Помощь с заказом →</a>
+                <ArrowRight />
+              </button>
             )}
             {order?.url && (
               <button
@@ -1039,10 +1179,23 @@ function App() {
                 Перейти к оплате
               </button>
             )}
-            <a href="#subscriptions">Мои подписки →</a>
+            {order?.status && order.status !== "issued" && (
+              <a href="#support">
+                Помощь с заказом <ChevronRight />
+              </a>
+            )}
+            <a href="#subscriptions">
+              Мои подписки <ChevronRight />
+            </a>
           </article>
         );
       case "profile":
+        if (mini)
+          return (
+            <MiniProfile me={me}>
+              <Wallet me={me} reload={reload} />
+            </MiniProfile>
+          );
         return (
           <article>
             <small>
@@ -1074,6 +1227,7 @@ function App() {
         return me.orders.length ? (
           me.orders.map((o) => (
             <button
+              className="mini-order"
               key={o.id}
               onClick={() => {
                 S(o);
@@ -1085,7 +1239,13 @@ function App() {
             </button>
           ))
         ) : (
-          <p>Покупок пока нет</p>
+          <article className="mini-empty">
+            <h2>Покупок пока нет</h2>
+            <a href="#plans" className="primary">
+              Выбрать тариф
+              <ArrowRight />
+            </a>
+          </article>
         );
       case "subscriptions":
         return subscriptions;
@@ -1144,8 +1304,27 @@ function App() {
       case "promo":
         return (
           <article>
-            <p>{me.codes.join(" · ") || "Введите код при оформлении заказа"}</p>
+            <p>
+              Введите промокод и выберите тариф. До подтверждения заказа вы
+              увидите итоговую стоимость.
+            </p>
+            {!!me.codes.length && (
+              <div className="row">
+                {me.codes.map((item) => (
+                  <button
+                    key={item}
+                    onClick={() => {
+                      K(item);
+                      Q(null);
+                    }}
+                  >
+                    {item}
+                  </button>
+                ))}
+              </div>
+            )}
             <input
+              maxLength={64}
               placeholder="Промокод"
               value={code}
               onChange={(e) => {
@@ -1153,7 +1332,9 @@ function App() {
                 Q(null);
               }}
             />
-            <a href="#plans">Выбрать тариф →</a>
+            <a className="primary" href="#plans">
+              Выбрать тариф <ArrowRight />
+            </a>
           </article>
         );
       case "settings":
@@ -1236,24 +1417,48 @@ function App() {
         );
     }
   };
+  if (mini) {
+    const title =
+      page === "buy"
+        ? choice
+          ? choice.renew
+            ? "Продление"
+            : "Оформление"
+          : titles.plans
+        : titles[page];
+    const art =
+      page === "buy" && !choice?.renew ? (choice ? "buy" : "plans") : banner;
+    return (
+      <div className="mini">
+        {toast}
+        <MiniFrame
+          page={page}
+          title={title}
+          banner={pub.images[art] ? img(art) : undefined}
+          me={me}
+          go={go}
+        >
+          {body()}
+        </MiniFrame>
+      </div>
+    );
+  }
   return (
-    <div className={mini ? "mini" : ""}>
+    <div>
       {toast}
       <main>
-        {!mini && (
-          <header>
-            {brand}
-            <nav className={open ? "show" : ""}>
-              <Links items={["about", "plans", "connect", "faq", "support"]} />
-            </nav>
-            <a className="pill" href="#profile">
-              <User /> Кабинет
-            </a>
-            <button className="hamb" onClick={() => O(!open)}>
-              {open ? <X /> : <Menu />}
-            </button>
-          </header>
-        )}
+        <header>
+          {brand}
+          <nav className={open ? "show" : ""}>
+            <Links items={["about", "plans", "connect", "faq", "support"]} />
+          </nav>
+          <a className="pill" href="#profile">
+            <User /> Кабинет
+          </a>
+          <button className="hamb" onClick={() => O(!open)}>
+            {open ? <X /> : <Menu />}
+          </button>
+        </header>
         <div key={page} className="enter">
           {page !== "home" && (
             <>
@@ -1265,29 +1470,11 @@ function App() {
           )}
           {body()}
         </div>
-        {!mini && (
-          <footer>
-            {brand}
-            <Links items={["contacts", "privacy", "terms", "refund", "news"]} />
-          </footer>
-        )}
+        <footer>
+          {brand}
+          <Links items={["contacts", "privacy", "terms", "refund", "news"]} />
+        </footer>
       </main>
-      {mini && (
-        <nav className="bottom">
-          {["home", "subscriptions", "connect", "profile"].map((k, i) => {
-            return (
-              <button
-                key={k}
-                className={page === k ? "on" : ""}
-                onClick={() => go(k)}
-              >
-                <Silver name={k} />
-                {i === 3 ? "Профиль" : titles[k]}
-              </button>
-            );
-          })}
-        </nav>
-      )}
     </div>
   );
 }

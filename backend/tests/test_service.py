@@ -1533,11 +1533,13 @@ async def test_trial_card(monkeypatch):
         _, text, buttons = await page(d, u, "buy")
         assert "Пробный доступ" in text
         assert (await profile(d, u))["used_trials"] == []
+        await cache.set("promo:" + str(u.id), "SAVED", ex=60)
         _, _, preview = await page(d, u, buttons[0][0].callback_data)
         await page(d, u, preview[0][0].callback_data)
         o = await one(d, orders)
         assert not o.amount
         assert (await profile(d, u))["used_trials"] == [o.tid]
+        assert await cache.get("promo:" + str(u.id)) == "SAVED"
         monkeypatch.setattr(
             hexapi,
             "issue",

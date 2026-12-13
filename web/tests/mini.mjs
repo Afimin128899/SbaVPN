@@ -1,0 +1,367 @@
+/** Run against the built app. All browser traffic terminates in this fixture. */
+import assert from "node:assert/strict";
+import { mkdir, readdir } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { chromium } from "playwright";
+
+const output = process.env.SBA_SCREENSHOTS;
+if (output) await mkdir(output, { recursive: true });
+const images = {};
+for (const name of (await readdir("../assets")).sort()) {
+  if (name.endsWith(".png") && !(parseInt(name) >= 28 && parseInt(name) <= 49))
+    images[name.replace(/^\d+_/, "").slice(0, -4)] = name;
+}
+images.logo = "28_logo.png";
+const plan = (id, name, days, devices, gb, stars, discount = 0) => ({
+  id,
+  name,
+  days,
+  devices,
+  traffic: gb * 2 ** 30,
+  prices: stars ? { stars } : {},
+  trial: !stars,
+  discount,
+  description: "",
+});
+const tariffs = [
+  plan(1, "Пробный период", 3, 1, 1, 0),
+  ...[14, 30, 90, 180, 360].flatMap((days, i) => [
+    plan(days, "Стандарт", days, 2, 15 * (i + 1), [59, 87, 197, 330, 605][i]),
+    plan(days + 1, "Про", days, 5, 25 * (i + 1), [75, 117, 320, 562, 949][i]),
+    plan(
+      days + 2,
+      "Премиум",
+      days,
+      15,
+      30 * (i + 1),
+      [100, 203, 488, 811, 1385][i],
+      i === 1 ? 10 : 0,
+    ),
+  ]),
+  plan(1000, "Навсегда", 0, 15, 75, 2100),
+];
+const account = {
+  user: { tg: 123456, name: "Александр", bonus: 0, created: 1709000000 },
+  subscriptions: [],
+  orders: [],
+  codes: [],
+  tickets: [],
+  topups: [],
+  invited: 0,
+  used_trials: [],
+  wallet: { text: "100 ₽", kopecks: 10000 },
+};
+const subscription = (id, tariff) => ({
+  ...tariff,
+  id,
+  tid: tariff.id,
+  created: Math.floor(Date.now() / 1000) - 86400,
+  end: Math.floor(Date.now() / 1000) + 86400 * 29,
+  used: 536870912,
+  status: "active",
+  link: "https://example.invalid/test-only/" + id,
+});
+const browser = await chromium.launch({
+  executablePath: process.env.CHROMIUM || undefined,
+});
+const problems = [];
+try {
+  const page = await browser.newPage({
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+    locale: "ru-RU",
+    reducedMotion: "reduce",
+  });
+  page.setDefaultTimeout(5000);
+  page.on("pageerror", (error) => problems.push(error.message));
+  const orders = [];
+  let plans = tariffs;
+  let me = account;
+  let failLogin = false;
+  await page.route("**/*", async (route) => {
+    const url = new URL(route.request().url()),
+      path = url.pathname;
+    const json = (data) => route.fulfill({ json: data });
+    if (url.hostname === "telegram.org" && path === "/js/telegram-web-app.js")
+      return route.fulfill({
+        contentType: "application/javascript",
+        body: `window.Telegram={WebApp:{ready(){},expand(){},initData:"signed-test-fixture",BackButton:{
+      show(){},hide(){},onClick(fn){window.back=fn},offClick(){delete window.back}},
+      HapticFeedback:{selectionChanged(){}},openInvoice(url){window.invoice=url}}}`,
+      });
+    if (url.origin === "https://app.test") {
+      if (path === "/mini/" || path === "/" || path === "/admin/")
+        return route.fulfill({ path: resolve("dist/index.html") });
+      if (path.startsWith("/static/"))
+        return route.fulfill({ path: resolve("dist" + path) });
+      if (path.startsWith("/assets/"))
+        return route.fulfill({ path: resolve(".." + path) });
+      if (path === "/api/public")
+        return json({ bot: "SbaTestBot", tariffs: plans, content: {}, images });
+      if (path === "/api/login") {
+        assert.equal(
+          route.request().postDataJSON().data,
+          "signed-test-fixture",
+        );
+        return failLogin
+          ? route.fulfill({ status: 401, json: { detail: "Ошибка входа" } })
+          : json({});
+      }
+      if (path === "/api/me")
+        return route.request().headers()["x-sba"] === "mini"
+          ? json(me)
+          : route.fulfill({ status: 401, json: {} });
+
+      if (path === "/api/sessions") return json([]);
+      if (path === "/api/order") {
+        const body = route.request().postDataJSON();
+        orders.push(body);
+        assert.equal(route.request().headers()["x-sba"], "mini");
+        if (url.searchParams.get("preview") === "true") {
+          if (body.code === "BAD")
+            return route.fulfill({
+              status: 400,
+              json: { detail: "Промокод не подходит" },
+            });
+          const t = plans.find((t) => t.id === body.tid);
+          const amount = Math.floor(
+            ((t.prices.stars || 0) * (100 - t.discount)) / 100,
+          );
+          return json({
+            quote: "review-" + body.tid,
+            amount: body.code === "SALE" ? amount - 10 : amount,
+            currency: t.trial ? "FREE" : "XTR",
+            extra: 0,
+          });
+        }
+        assert.equal(body.quote, "review-" + body.tid);
+        return json({ ref: "fixture" });
+      }
+      if (path === "/api/order/fixture")
+        return json({
+          number: 10,
+          name: "Про",
+          status: "pending",
+          amount: 310,
+          currency: "XTR",
+          expires: Math.floor(Date.now() / 1000) + 3600,
+          url: "https://example.invalid/invoice",
+        });
+    }
+    problems.push("Unexpected request " + url);
+    return route.abort();
+  });
+  const button = (name) =>
+    page.getByRole("button", { name, exact: typeof name === "string" });
+  const visit = async (path = "") => {
+    await page.goto("https://app.test/mini/" + path);
+    await page.locator(".mini-bar").waitFor();
+  };
+  async function check(name) {
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+      await Promise.all([...document.images].map((img) => img.decode()));
+    });
+    const report = await page.evaluate(() => {
+      const broken = [
+        ...document.querySelectorAll("button,a,main article,main form"),
+      ]
+        .filter((el) => {
+          const r = el.getBoundingClientRect();
+          return (
+            r.left < -0.5 ||
+            r.right > innerWidth + 0.5 ||
+            el.scrollWidth > el.clientWidth + 1
+          );
+        })
+        .map((el) => el.innerText);
+      if (document.documentElement.scrollWidth > innerWidth)
+        broken.push("page");
+      return broken;
+    });
+    assert.deepEqual(report, [], name + " overflows: " + report);
+    if (output) await page.screenshot({ path: join(output, name + ".png") });
+    assert.deepEqual(problems, []);
+  }
+  await visit();
+  await check("home");
+  await page.getByText("Все тарифы").click();
+  await button("1 мес.").waitFor();
+  await check("plans");
+  assert.equal(await page.locator(".mini-options button").count(), 3);
+  assert.match(await button(/Премиум/).innerText(), /182 ★/);
+  await button("3 мес.").click();
+  await button(/Про.*320/).click();
+  await button("Оформить заказ").waitFor();
+  assert.equal(orders.length, 1);
+  assert.deepEqual(orders[0], {
+    tid: 91,
+    method: "stars",
+    quote: "",
+    code: "",
+    renew: null,
+  });
+  await check("checkout");
+  await page.evaluate(() => window.back());
+  await page.locator(".mini-options").waitFor();
+  assert.equal(await button("3 мес.").getAttribute("aria-pressed"), "true");
+  await button("Навсегда").click();
+  await button(/Навсегда.*75/).waitFor();
+  await check("forever");
+  await button("На срок").click();
+  await button(/Про.*320/).click();
+  await button("Оформить заказ").waitFor();
+  const promo = page.getByRole("textbox", { name: "Промокод" });
+  await promo.fill("BAD");
+  await button("Применить промокод").click();
+  await page.getByText("Промокод не подходит").waitFor();
+  await promo.fill("SALE");
+  await button("Применить промокод").click();
+  await page.getByText("310 ★").waitFor();
+  await button("Оформить заказ").click();
+  await button("Перейти к оплате").click();
+  assert.equal(
+    await page.evaluate(() => window.invoice),
+    "https://example.invalid/invoice",
+  );
+  assert.equal(orders.filter((o) => o.quote).length, 1);
+  await check("order");
+  await visit("?page=plans&days=0");
+  await button(/Навсегда.*75/).waitFor();
+  await visit("?page=plans&days=90");
+  await button(/Про.*320/).waitFor();
+  await button(/Попробовать бесплатно/).click();
+  await button("Активировать").waitFor();
+  assert.equal(orders.at(-1).method, "free");
+  await check("trial");
+  me = {
+    ...account,
+    used_trials: [1],
+    subscriptions: [
+      subscription(
+        8,
+        tariffs.find((t) => t.id === 31),
+      ),
+      subscription(7, tariffs.at(-1)),
+    ],
+  };
+  await visit();
+  await check("active");
+  await button("Подключить VPN").click();
+  await button("Скопировать ссылку").waitFor();
+  await check("connect");
+  await button("Android TV").click();
+  await page.getByText(/Установите Happ на телевизор/).waitFor();
+  await check("guide");
+
+  await button("Подписки").click();
+  await button("Продлить").waitFor();
+  assert.equal(await button("Продлить").count(), 1);
+  await check("subscriptions");
+  await button("Продлить").click();
+  await button("Оформить заказ").waitFor();
+  assert.equal(orders.at(-1).renew, 8);
+  await visit("?page=connect&sid=7");
+  await page.getByText("Без срока окончания").waitFor();
+  assert.equal(await button("Продлить").count(), 0);
+  await page.locator("summary").first().click();
+  await page.locator(".mini-qr svg").waitFor();
+  await check("qr");
+  await visit("?page=connect&sid=12345678");
+  await page.getByText("Подписка недоступна").waitFor();
+  assert.equal(await button("Скопировать ссылку").count(), 0);
+
+  await button("Профиль").click();
+  await page.locator(".wallet").waitFor();
+  await check("profile");
+  await page.locator("a[href='#plans']").click();
+  await button("1 мес.").waitFor();
+  assert.equal(await button(/Попробовать бесплатно/).count(), 0);
+  for (const [width, height] of [
+    [320, 568],
+    [375, 667],
+    [430, 932],
+    [768, 1024],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await check("plans-" + width);
+    await button("360 дн.").click();
+    await button(/Премиум.*1\s?385/).click();
+    await button("Оформить заказ").waitFor();
+    await check("checkout-" + width);
+    await button("Назад").click();
+    await button("1 мес.").click();
+  }
+  await page.setViewportSize({ width: 320, height: 640 });
+  me = {
+    ...account,
+    user: { ...account.user, name: "Александр Константинопольский" },
+  };
+  plans = [
+    plan(222, "Мой собственный тариф", 28, 3, 200, 270),
+    plan(200, "Сайт", 30, 3, 20, 0),
+  ];
+  plans[1].trial = false;
+  await visit("?page=plans&days=999");
+  await page.getByText("Мой собственный тариф").waitFor();
+  assert.equal(await page.locator(".mini-options button").count(), 1);
+  assert.equal(await button("Навсегда").count(), 0);
+  await page.evaluate(() => {
+    document.documentElement.style.setProperty(
+      "--tg-safe-area-inset-bottom",
+      "32px",
+    );
+    document.documentElement.style.setProperty(
+      "--tg-content-safe-area-inset-top",
+      "52px",
+    );
+    window.scrollTo(0, document.documentElement.scrollHeight);
+  });
+  const bottom = await page.locator(".bottom").boundingBox();
+  const last = await page.locator(".mini-foot-link").boundingBox();
+  assert.ok(
+    last.y + last.height < bottom.y,
+    "Bottom links must remain reachable",
+  );
+  await check("safe-areas");
+  plans = [];
+  await visit("?page=plans");
+  await page.getByText("Пока нет доступных тарифов").waitFor();
+  await check("empty");
+  for (const route of [
+    "home",
+    "subscriptions",
+    "profile",
+    "support",
+    "promo",
+    "referral",
+    "settings",
+    "history",
+    "connect",
+  ]) {
+    await visit("?page=" + route);
+    await check(route + "-320");
+  }
+  failLogin = true;
+  await page.goto("https://app.test/mini/");
+  await page.getByText("Ошибка входа").waitFor();
+  failLogin = false;
+  await button("Повторить").click();
+  await page.locator(".mini-bar").waitFor();
+  await check("retry");
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("https://app.test/");
+  await page.locator(".hero").waitFor();
+  assert.equal(await page.locator(".mini").count(), 0);
+  await page.goto("https://app.test/admin/");
+  await page.getByText("Администрирование").waitFor();
+  assert.equal(await page.locator(".mini").count(), 0);
+
+  assert.deepEqual(problems, []);
+  console.log(
+    "Mini App OK: 5 viewports, plans, lifetime, trial, renewal, promo, invoice, SDK Back, activation links, account, errors",
+  );
+} finally {
+  await browser.close();
+}

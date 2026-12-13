@@ -278,7 +278,9 @@ async def page(d, u, key):
         renew = (int(args[1]) or None) if len(args) > 1 else None
         if p == "pay":
             require(len(args) == 3, "Выберите тариф заново")
-        code = await cache.get("promo:" + str(u.id)) or ""
+        t = await one(d, tariffs, tariffs.c.id == tid)
+        require(t, "Тариф недоступен")
+        code = "" if t.trial else await cache.get("promo:" + str(u.id)) or ""
         try:
             v = await checkout(
                 d,
@@ -296,9 +298,9 @@ async def page(d, u, key):
                 raise
             return await page(d, u, f"promo:{tid}:{renew or 0}:error")
         if p == "pay":
-            await cache.delete("promo:" + str(u.id))
+            if code:
+                await cache.delete("promo:" + str(u.id))
             return await page(d, u, "order:" + v["ref"])
-        t = await one(d, tariffs, tariffs.c.id == tid)
         if not t.trial:
             back = f"term:{t.days}"
         text = f"{t.name} · {period(t.days)}\n{details(t)}"
@@ -566,7 +568,7 @@ async def click(q: CallbackQuery):
         await route(q.message, q.from_user, q.data or "menu", True)
 
 
-VERSION = "0.8.0"
+VERSION = "0.9.0"
 
 
 def is_admin(m):
