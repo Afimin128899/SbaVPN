@@ -1,5 +1,6 @@
 """Interactive setup from a trusted VPS console. Never issue subscriptions."""
 
+import argparse
 import asyncio
 
 from fastapi import HTTPException
@@ -10,7 +11,16 @@ from backend.integrations.hexpartners import ProviderError
 from backend.schema import audit, tariffs, users
 
 
-async def setup(ask=input):
+def stars_price(cents, markup):
+    # Telegram developer reward = 13 thousandths of a dollar per Star.
+    # cents * (100 + markup) / 10000 USD, rounded up to whole Stars.
+    require(cents > 0 and 0 <= markup <= 1000, "Проверьте себестоимость и наценку.")
+    price = (cents * (100 + markup) + 129) // 130
+    require(price <= 10000, "Цена превышает лимит мастера в 10000 Stars.")
+    return price
+
+
+async def setup(ask=input, *, markup=None):
     owner = env("ADMIN_IDS", "").split(",")[0].strip()
     require(owner.isdigit(), "Укажите Telegram ID владельца первым в ADMIN_IDS.")
     async with db.begin() as d:
@@ -21,16 +31,31 @@ async def setup(ask=input):
         plans = await import_catalog(d)
         await add(d, audit, uid=u.id, action="cli_import", target=str(len(plans)))
     print("Подходящих предложений HexPartners:", len(plans))
-    print(
-        "Новые тарифы сохранены выключенными. Enter пропускает тариф. Для завершения выбора введите q."
-    )
+    if markup is None:
+        print(
+            "Новые тарифы сохранены выключенными. Enter пропускает тариф. Для завершения выбора введите q."
+        )
+    else:
+        print(
+            f"Публикация платных тарифов с наценкой {markup}% при вознаграждении $0.013 за Star."
+        )
     selected = []
     for t in sorted(plans, key=lambda t: (not t["trial"], t["days"], t["devices"])):
-        if t["enabled"] or t["prices"] or t["discount"]:
+        if markup is not None:
+            if t["trial"] or t["discount"] or (not t["enabled"] and t["prices"]):
+                print(
+                    "Пропуск пробного, скидочного или ранее отключённого тарифа:",
+                    t["id"],
+                )
+                continue
+        elif t["enabled"] or t["prices"] or t["discount"]:
             print("Уже настроен, пропускаем:", t["id"], t["name"])
             continue
         label = f"#{t['id']} {t['name']} · {t['days']} дн. · {t['devices']} устр."
         print(label, f"· себестоимость ${t['cost'] // 100}.{t['cost'] % 100:02d}")
+        if markup is not None:
+            selected.append((t, label, stars_price(t["cost"], markup)))
+            continue
         while True:
             value = (
                 ask(
@@ -69,7 +94,10 @@ async def setup(ask=input):
     if paid:
         require(env("BOT_TOKEN"), "Не задан BOT_TOKEN.")
         print("Включится метод Stars для всех активных тарифов с ценой в Stars.")
-    if ask("Опубликовать выбранные тарифы? [да/Enter] ").strip().lower() != "да":
+    if (
+        markup is None
+        and ask("Опубликовать выбранные тарифы? [да/Enter] ").strip().lower() != "да"
+    ):
         print("Публикация отменена. Черновики сохранены.")
         return
     async with db.begin() as d:
@@ -78,7 +106,9 @@ async def setup(ask=input):
             require(
                 current and dict(current) == t, "Тариф изменился. Повторите настройку."
             )
-            data = dict(t, enabled=True, prices={"stars": price} if price else {})
+            data = dict(
+                t, enabled=True, prices={**t["prices"], "stars": price} if price else {}
+            )
             await act("tariffs", Action(id=t["id"], data=data), d, u)
         if paid:
             await act("provider", Action(data={"name": "stars", "enabled": True}), d, u)
@@ -87,7 +117,14 @@ async def setup(ask=input):
 
 if __name__ == "__main__":
     try:
-        asyncio.run(setup())
+        parser = argparse.ArgumentParser()
+        parser.add_argument(
+            "--markup",
+            type=int,
+            help="Сразу опубликовать платные тарифы Stars с указанной наценкой в процентах",
+        )
+        args = parser.parse_args()
+        asyncio.run(setup(markup=args.markup))
     except ProviderError as e:
         raise SystemExit("HexPartners: " + e.code)
     except HTTPException as e:

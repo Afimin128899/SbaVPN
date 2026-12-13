@@ -1114,3 +1114,41 @@ async def test_catalog_cli(monkeypatch):
             )
             == 2
         )
+
+
+async def test_auto_stars_markup(monkeypatch):
+    from scripts.tariffs import setup as configure
+    from scripts.tariffs import stars_price
+
+    assert stars_price(87, 30) == 87
+    assert stars_price(1385, 30) == 1385
+    assert stars_price(87, 31) == 88
+    monkeypatch.setenv("ADMIN_IDS", "42")
+    async with db.begin() as d:
+        await register(d, 42, "Owner")
+    paid = dict(
+        plan_uuid="p",
+        name="Стандарт",
+        days=30,
+        devices=2,
+        price_minor=87,
+        managed_devices_available=True,
+    )
+    trial = dict(plan_uuid="t", days=1, devices=1, available=True)
+    monkeypatch.setattr(
+        hexapi, "plans", AsyncMock(return_value=dict(plans=[paid], trial=trial))
+    )
+    await configure(markup=30)
+    async with db.begin() as d:
+        t = await one(d, tariffs, tariffs.c.plan == "p")
+        assert t.enabled and t.prices == {"stars": 87}
+        assert not (await one(d, tariffs, tariffs.c.trial)).enabled
+        await edit(d, tariffs, t.id, prices={"wallet": 12000, "stars": 88})
+    await configure(markup=30)
+    async with db.begin() as d:
+        assert (await one(d, tariffs, tariffs.c.plan == "p")).prices == {
+            "wallet": 12000,
+            "stars": 87,
+        }
+        assert await count(d, providers, providers.c.enabled) == 1
+        assert not await count(d, orders)
