@@ -1,4 +1,4 @@
-"""Publish the bundled artwork only on an administrator's explicit command."""
+"""Publish the bundled artwork on an administrator's first start or explicit command."""
 
 from pathlib import Path
 
@@ -22,7 +22,15 @@ async def load_icons(bot, owner=None):
     try:
         pack = await bot.get_sticker_set(name)
     except TelegramBadRequest as exc:
-        if not owner or "stickerset_invalid" not in exc.message.lower():
+        if not owner or not any(
+            msg in exc.message.lower()
+            for msg in (
+                "stickerset_invalid",
+                "sticker set not found",
+                "sticker set name is invalid",
+                "sticker set invalid",
+            )
+        ):
             raise
         await bot.create_new_sticker_set(
             user_id=owner,

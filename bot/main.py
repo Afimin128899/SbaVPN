@@ -47,6 +47,7 @@ from bot import icons
 dp = Dispatcher()
 commands = dict(
     start="Начать",
+    version="Версия и статус иконок",
     menu="Главное меню",
     profile="Профиль",
     buy="Купить подписку",
@@ -522,38 +523,85 @@ async def click(q: CallbackQuery):
         await route(q.message, q.from_user, q.data or "menu", True)
 
 
+VERSION = "0.6.1"
+
+
+def is_admin(m):
+    return m.chat.type == "private" and str(m.from_user.id) in env(
+        "ADMIN_IDS", ""
+    ).replace(" ", "").split(",")
+
+
+@dp.message(Command("version"))
+async def version(m: Message):
+    if m.chat.type == "private":
+        await m.answer(
+            f"SbaVPN {VERSION} · Загружено иконок: {len(icons.ids)}/{len(icons.files)}"
+        )
+
+
 @dp.message(Command("icons"))
 async def publish_icons(m: Message):
-    if m.chat.type != "private" or str(m.from_user.id) not in env(
-        "ADMIN_IDS", ""
-    ).replace(" ", "").split(","):
+    if m.chat.type != "private":
+        return
+    if not is_admin(m):
+        await m.answer(
+            f"Команда доступна администратору. Ваш Telegram ID {m.from_user.id}. Проверьте ADMIN_IDS в .env и пересоздайте контейнер бота."
+        )
         return
     try:
         link = await icons.load_icons(m.bot, m.from_user.id)
     except TelegramAPIError as exc:
         await m.answer(
-            "Telegram не подключил набор. Проверьте права и повторите /icons. "
+            f"SbaVPN {VERSION} · Не удалось загрузить набор. Ответ Telegram: "
             + exc.message[:160]
+            + "\nПовторите /icons после устранения ошибки."
         )
         return
     await cache.set(f"icons:{m.bot.id}", json.dumps(icons.ids))
     if not icons.ids:
         await m.answer("Telegram не вернул ID эмодзи. Проверьте набор " + link)
         return
+    # Test a callback alone. Errors from WebApp URLs and caption markup must
+    # not be misdiagnosed as a missing Premium subscription.
+    sample = icons.decorate([[button("Главное меню", "menu")]])[0][0]
+    if not sample.icon_custom_emoji_id:
+        await m.answer("В наборе отсутствует иконка меню. " + link)
+        return
     try:
-        await m.answer(
-            f"{icons.glyph('logo')} Набор SbaVPN · {len(icons.ids)} из {len(icons.files)} иконок\n{link}\nОткройте /start для обновления меню.",
-            parse_mode="HTML",
-            reply_markup=K(inline_keyboard=icons.decorate(menu())),
+        probe = await m.answer(
+            f"SbaVPN {VERSION} · Загружено {len(icons.ids)} из {len(icons.files)}\n{link}",
+            reply_markup=K(inline_keyboard=[[sample]]),
         )
-    except TelegramBadRequest:
+    except TelegramBadRequest as exc:
         await m.answer(
-            f"Набор создан, но Telegram отклонил кнопки. Проверьте Premium владельца бота или дополнительное имя на Fragment и MINI_APP_URL.\n{link}"
+            "Telegram отклонил тестовую кнопку. "
+            + exc.message[:160]
+            + "\nПроверьте Premium владельца бота или дополнительное имя на Fragment.\n"
+            + link
+        )
+        return
+    if isinstance(probe, Message):
+        accepted = probe.reply_markup and any(
+            b.icon_custom_emoji_id == sample.icon_custom_emoji_id
+            for row in probe.reply_markup.inline_keyboard
+            for b in row
+        )
+        await m.answer(
+            "Telegram вернул кнопку с ID иконки. Откройте /start для нового меню."
+            if accepted
+            else "Telegram вернул кнопку без ID иконки. Проверьте Premium именно у владельца бота или дополнительное имя на Fragment. Обычные эмодзи останутся доступны."
         )
 
 
 @dp.message(F.text)
 async def msg(m: Message):
+    if (
+        is_admin(m)
+        and not icons.ids
+        and m.text.partition(" ")[0].partition("@")[0] == "/start"
+    ):
+        await publish_icons(m)
     await route(
         m,
         m.from_user,
@@ -569,7 +617,10 @@ async def main():
             await icons.load_icons(bot)
             await cache.set(f"icons:{bot.id}", json.dumps(icons.ids))
         except TelegramAPIError:
-            pass  # No set until the owner runs /icons.
+            icons.ids.update(json.loads(await cache.get(f"icons:{bot.id}") or "{}"))
+        print(
+            f"SbaVPN {VERSION} · icons={len(icons.ids)}/{len(icons.files)}", flush=True
+        )
         await bot.set_my_commands(
             [BotCommand(command=k, description=v) for k, v in commands.items()]
         )

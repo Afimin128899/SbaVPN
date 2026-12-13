@@ -47,7 +47,7 @@ from backend.schema import (
     uses,
 )
 
-from .assets import files, images
+from .assets import files, valid
 from .auth import A, D
 from .backup import KIND, allowed, request_export
 from .schema import topups, wallet_entries
@@ -358,7 +358,10 @@ async def act(op: str, b: Action, d=D, u=A):
         else:
             await add(d, providers, name=v["name"], enabled=bool(v["enabled"]))
     elif op == "image":
-        require(v["section"] in images and v["file"] in files)
+        require(
+            valid(v["section"], v["file"]),
+            "Для раздела выберите широкоформатный баннер",
+        )
         a = await one(d, assets, assets.c.section == v["section"])
         if a:
             await edit(d, assets, a.id, file=v["file"])

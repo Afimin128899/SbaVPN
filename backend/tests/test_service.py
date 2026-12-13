@@ -1004,3 +1004,67 @@ async def test_inner_buttons_and_text(monkeypatch):
     for label in ["Подключиться", "Оплатить 50 ⭐", "Канал", "Анонс"]:
         b = B(text=label, url="https://example.com")
         assert icons.decorate([[b]])[0][0].icon_custom_emoji_id
+
+
+async def test_screen_artwork():
+    from backend.assets import banners, images, valid
+
+    for key, prefix in dict(
+        support="22",
+        settings="24",
+        promo="21",
+        server="19",
+        profile="profile",
+        home="home",
+    ).items():
+        assert images[key].startswith(prefix) and images[key] in banners
+        assert not valid(key, "42_support.png")
+    assert images["icon_support"] == "42_support.png"
+
+
+@pytest.mark.parametrize("accepted", [True, False])
+async def test_icon_probe(monkeypatch, accepted):
+    from types import SimpleNamespace
+
+    from aiogram.types import Message
+
+    from bot import icons
+    from bot.main import msg
+
+    monkeypatch.setenv("ADMIN_IDS", "42")
+    monkeypatch.setattr(icons, "ids", {})
+    bot = AsyncMock()
+    bot.id = 888
+    bot.me.return_value = SimpleNamespace(username="TestBot")
+    bot.get_sticker_set.return_value = SimpleNamespace(
+        stickers=[SimpleNamespace(emoji="🏠", custom_emoji_id="999")]
+    )
+    probe = Message.model_validate(
+        dict(
+            message_id=3,
+            date=1,
+            chat=dict(id=42, type="private"),
+            reply_markup={
+                "inline_keyboard": [
+                    [
+                        dict(
+                            text="Главное меню",
+                            callback_data="menu",
+                            icon_custom_emoji_id="999" if accepted else None,
+                        )
+                    ]
+                ]
+            },
+        )
+    )
+    m = SimpleNamespace(
+        chat=probe.chat,
+        from_user=SimpleNamespace(id=42),
+        bot=bot,
+        answer=AsyncMock(side_effect=[probe, None]),
+        text="/start",
+    )
+    monkeypatch.setattr("bot.main.route", AsyncMock())
+    await msg(m)
+    assert ("без ID" in m.answer.call_args.args[0]) is not accepted
+    assert json.loads(await cache.get("icons:888")) == {"home": "999"}

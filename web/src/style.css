@@ -462,3 +462,30 @@ th {
   padding: 10px;
   font-size: 13px;
 }
+.mini .silverIcon {
+  width: 32px;
+  height: 32px;
+  object-fit: contain;
+  flex: none;
+  filter: drop-shadow(0 3px 4px #0006);
+}
+.mini .gridLinks a {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  background: linear-gradient(145deg, #222, #101010 85%);
+  border-radius: 16px;
+}
+.mini .bottom .silverIcon {
+  width: 26px;
+  height: 26px;
+  opacity: 0.72;
+}
+.mini .bottom .on .silverIcon {
+  opacity: 1;
+}
+.mini .primary .silverIcon {
+  width: 24px;
+  height: 24px;
+}

@@ -3,9 +3,6 @@ import { createRoot } from "react-dom/client";
 import {
   ArrowUpRight,
   ArrowRight,
-  House,
-  Layers,
-  Power,
   User,
   Check,
   Copy,
@@ -66,11 +63,36 @@ const go = (path: string) => {
   location.hash = path;
   tg()?.HapticFeedback?.selectionChanged();
 };
+const silver: Record<string, string> = {
+  home: "33_home",
+  subscriptions: "46_key",
+  connect: "31_signal",
+  profile: "35_profile",
+  plans: "41_crown",
+  history: "38_card",
+  promo: "49_promo",
+  referral: "40_gift",
+  support: "42_support",
+  settings: "36_settings",
+  news: "48_bell",
+};
+function Silver({ name }: { name: string }) {
+  return (
+    <img
+      className="silverIcon"
+      src={"/assets/" + silver[name] + ".png"}
+      alt=""
+      width={32}
+      height={32}
+    />
+  );
+}
 function Links({ items }: { items: string[] }) {
   return (
     <>
       {items.map((k) => (
         <a key={k} href={"#" + k}>
+          {mini && silver[k] && <Silver name={k} />}
           {titles[k]}
         </a>
       ))}
@@ -798,7 +820,7 @@ function App() {
                   <h2>{me?.user.name}</h2>
                   <p>Активных подписок: {active.length}</p>
                   <a className="primary" href="#plans">
-                    Выбрать тариф <ArrowRight />
+                    <Silver name="plans" /> Выбрать тариф <ArrowRight />
                   </a>
                 </article>
                 <div className="gridLinks">
@@ -1214,15 +1236,14 @@ function App() {
       </main>
       {mini && (
         <nav className="bottom">
-          {[House, Layers, Power, User].map((Icon, i) => {
-            const k = ["home", "subscriptions", "connect", "profile"][i];
+          {["home", "subscriptions", "connect", "profile"].map((k, i) => {
             return (
               <button
                 key={k}
                 className={page === k ? "on" : ""}
                 onClick={() => go(k)}
               >
-                <Icon />
+                <Silver name={k} />
                 {i === 3 ? "Профиль" : titles[k]}
               </button>
             );
