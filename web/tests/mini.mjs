@@ -93,6 +93,16 @@ try {
   const orders = [];
   let plans = tariffs;
   let me = account;
+  let registeredDevices = [
+    {
+      id: 21,
+      name: "Pixel 8",
+      os: "Android",
+      model: "Pixel 8",
+      last_seen: "2026-12-13T20:10:00Z",
+    },
+  ];
+  let devicesUnavailable = false;
   let failLogin = false;
   let signedSite = false;
   await page.route("**/*", async (route) => {
@@ -129,6 +139,27 @@ try {
           ? json(me)
           : route.fulfill({ status: 401, json: {} });
 
+      if (path === "/api/sub/8/devices") {
+        assert.equal(route.request().method(), "POST");
+        return devicesUnavailable
+          ? route.fulfill({
+              status: 503,
+              json: { detail: "Поставщик временно недоступен" },
+            })
+          : json(registeredDevices);
+      }
+      if (path === "/api/sub/8/remove") {
+        assert.equal(url.searchParams.get("device"), "21");
+        registeredDevices = [];
+        return json({});
+      }
+      if (path === "/api/sub/7/devices")
+        return route.fulfill({
+          status: 409,
+          json: {
+            detail: "Поставщик не показывает устройства для этой подписки",
+          },
+        });
       if (path === "/api/payout") {
         assert.deepEqual(route.request().postDataJSON(), {
           method: "crypto",
@@ -352,6 +383,28 @@ try {
   await check("active");
   await button("Подключить VPN").click();
   await button("Скопировать ссылку").waitFor();
+  await page.getByText("Pixel 8", { exact: true }).waitFor();
+  await page.getByText(/Профиль обновлялся/).waitFor();
+  await button(/INCY Альтернатива/).click();
+  assert.equal(
+    await page
+      .getByRole("link", { name: /Открыть в INCY/ })
+      .getAttribute("href"),
+    "incy://import/https://example.invalid/test-only/8",
+  );
+  devicesUnavailable = true;
+  await button("Обновить список").click();
+  await page
+    .getByRole("alert")
+    .getByText(/Поставщик временно недоступен/)
+    .waitFor();
+  assert.equal(await button("Отключить Pixel 8").isDisabled(), true);
+  devicesUnavailable = false;
+  await button("Обновить список").click();
+  await button("Отключить Pixel 8").waitFor();
+  page.once("dialog", async (dialog) => dialog.accept());
+  await button("Отключить Pixel 8").click();
+  await page.getByText(/Пока нет привязанных устройств/).waitFor();
   await check("connect");
   await button("Android TV").click();
   await page.getByText(/Установите Happ на телевизор/).waitFor();
@@ -366,6 +419,9 @@ try {
   assert.equal(orders.at(-1).renew, 8);
   await visit("?page=connect&sid=7");
   await page.getByText("Без срока окончания").waitFor();
+  await page
+    .getByText("Поставщик не показывает устройства для этой подписки")
+    .waitFor();
   assert.equal(await button("Продлить").count(), 0);
   await page.locator("summary").first().click();
   await page.locator(".mini-qr svg").waitFor();

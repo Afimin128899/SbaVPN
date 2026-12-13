@@ -1468,7 +1468,8 @@ async def test_storefront_lifetime(monkeypatch):
         )
         s = await one(d, subs)
         text, buttons = activation(s, await one(d, tariffs), False)
-        assert "2100" not in text and buttons[0][0].url
+        assert "2100" not in text and buttons[0][0].web_app.url.endswith("?page=connect&sid=1")
+        assert buttons[1][0].copy_text.text == "https://example.invalid/s"
         _, text, rows = await page(d, u, "sub:1")
         assert "2100" not in text and not any(
             b.text == "Продлить" for row in rows for b in row

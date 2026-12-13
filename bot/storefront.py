@@ -2,8 +2,8 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from html import escape
 
+from aiogram.types import CopyTextButton, WebAppInfo
 from aiogram.types import InlineKeyboardButton as B
-from aiogram.types import WebAppInfo
 
 from backend.connect import connect_url
 from backend.core import env, now, reveal
@@ -222,31 +222,28 @@ def activation(s, t, renew):
     if s.transition:
         lead = "Завершите переход на новую сеть в разделе устройств."
     elif s.link and s.status == "active" and s.end > now():
-        lead = "Доступ готов. Подключите устройство по личной ссылке."
+        lead = "Выберите Happ или INCY на экране подключения. Там же вы увидите привязанные устройства."
+    if s.transition or (s.link and s.status == "active" and s.end > now()):
         rows.append(
             [
                 B(
-                    text="Подключить VPN",
-                    url=connect_url(s.id, s.link) or reveal(s.link),
+                    text="Подключение и устройства",
+                    web_app=WebAppInfo(
+                        url=env("MINI_APP_URL") + f"?page=connect&sid={s.id}"
+                    ),
                     style="primary",
                 )
             ]
         )
+    if s.link and not s.transition and s.status == "active" and s.end > now():
+        link = connect_url(s.id, s.link) or reveal(s.link)
+        if len(link) <= 256:
+            rows.append(
+                [B(text="Скопировать ссылку", copy_text=CopyTextButton(text=link))]
+            )
     if t.trial:
         rows.append([B(text="Выбрать тариф", callback_data="buy")])
-    rows.extend(
-        [
-            [
-                B(
-                    text="Устройства",
-                    web_app=WebAppInfo(
-                        url=env("MINI_APP_URL") + f"?page=connect&sid={s.id}"
-                    ),
-                )
-            ],
-            [B(text="К подпискам", callback_data="subscriptions")],
-        ]
-    )
+    rows.append([B(text="К подпискам", callback_data="subscriptions")])
     return (
         f"{title}\n\n{lead}\n\n• Тариф · {t.name}\n• Устройств · {s.devices}\n• Лимитный трафик · {traffic(t.traffic)}\n• Срок · {until}",
         rows,

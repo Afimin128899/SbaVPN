@@ -64,6 +64,7 @@ commands = dict(
     version="Версия и статус иконок",
     menu="Главное меню",
     profile="Профиль",
+    balance="Баланс и оплата",
     buy="Купить подписку",
     trial="Пробный период",
     subscriptions="Подписки",
@@ -170,7 +171,7 @@ async def page(d, u, key):
         p = "buy"
     elif p == "balance":
         w = await summary(d, u.id)
-        text = f"Баланс SbaVPN · {wallet_amount(w['kopecks'], None)}\n\nВ Telegram подписки оплачиваются звёздами. Выберите тариф и откройте счёт. Если звёзд не хватает, Telegram предложит пополнить их при оплате.\n\nЗвёзды и рублёвый баланс учитываются отдельно."
+        text = f"Баланс SbaVPN · {wallet_amount(w['kopecks'], None)}\n\nВ Telegram подписки оплачиваются звёздами. Выберите тариф и откройте счёт. Если звёзд не хватает, Telegram предложит пополнить их при оплате.\n\nРублёвый баланс общий с личным кабинетом на сайте. Звёзды учитываются отдельно и используются для покупки подписки в Telegram."
         row(button("Выбрать тариф", "buy"))
         row(mini("История платежей", "history"), button("Помощь", "support"))
         p = "payment"
@@ -253,16 +254,15 @@ async def page(d, u, key):
         if s.transition:
             text += "\n\nЗавершите переход на новую сеть. В разделе устройств получите приглашение, импортируйте ссылку в VPN-клиент, обновите профиль и нажмите «Проверить переход»."
         if s.link and not s.transition and s.status == "active" and s.end > now():
-            text += "\n\nУже установили клиент? Нажмите «Подключиться» или импортируйте ссылку вручную. Не пересылайте её другим людям."
+            text += "\n\nОткройте настройки подключения, выберите Happ или INCY и добавьте подписку. После импорта там же можно посмотреть устройства."
             link = connect_url(s.id, s.link) or reveal(s.link)
-            row(B(text="Подключиться", url=link, style="primary"))
             if len(link) <= 256:
                 row(B(text="Скопировать ссылку", copy_text=CopyTextButton(text=link)))
         if t.days and not t.trial and not s.transition and s.status != "frozen":
             row(button("Продлить", f"plan:{t.id}:{s.id}"))
         if t.trial:
             row(button("Выбрать тариф", "buy"))
-        row(mini("QR-код и устройства", f"connect&sid={s.id}"))
+        row(mini("Подключение и устройства", f"connect&sid={s.id}"))
         row(button("Обновить данные", "sync:" + args[0]))
         p = "subscriptions"
     elif p == "sync":
@@ -635,7 +635,7 @@ async def click(q: CallbackQuery):
         await route(q.message, q.from_user, q.data or "menu", True)
 
 
-VERSION = "0.9.3"
+VERSION = "0.9.4"
 
 
 def is_admin(m):

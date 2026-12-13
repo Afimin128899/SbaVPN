@@ -789,3 +789,96 @@
     gap: 7px;
   }
 }
+
+/* Device list and one-place setup for mobile and browser. */
+.device-panel, .connect-apps {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+  padding: clamp(14px, 3.8vw, 22px);
+  border: 1px solid rgba(146, 174, 211, .24);
+  border-radius: 20px;
+  background: #121b28;
+  color: #eef4ff;
+}
+.connect-apps {
+  background: linear-gradient(140deg, #162a43, #121b28 73%);
+}
+.device-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.device-heading h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 1.1rem;
+}
+.device-heading svg, .device-panel > button svg, .connect-apps button svg,
+.connect-apps a svg {
+  flex: none;
+  width: 18px;
+  height: 18px;
+}
+.device-counter {
+  border-radius: 999px;
+  padding: 5px 10px;
+  background: #263d58;
+  color: #c9e6ff;
+  font-size: .79rem;
+  font-variant-numeric: tabular-nums;
+}
+.device-panel p, .connect-apps p, .connect-apps ol { margin: 0; }
+.device-panel .device-error { color: #ffc0ae; }
+.device-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: 8px;
+}
+.device-list li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  background: #1d2b3c;
+  border-radius: 14px;
+  padding: 8px;
+}
+.device-list strong, .device-list small { overflow-wrap: anywhere; }
+.device-list small { display: block; color: #b0c2d8; }
+.device-icon {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  color: #9dcaff;
+  background: #28415d;
+}
+.device-icon svg { width: 17px; height: 17px; }
+.device-panel button, .connect-apps a, .connect-apps button {
+  min-height: 44px;
+  justify-content: center;
+}
+.connect-app-choice {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.connect-app-choice button { display: grid; justify-items: center; gap: 2px; }
+.connect-app-choice button[aria-pressed="true"] { border-color: #9dcaff; background: #294766; }
+.connect-app-choice small { font-size: .72rem; color: #cfdef2; }
+.connect-apps ol { padding-left: 1.25rem; }
+.connect-apps li { padding-block: 4px; }
+.connect-apps .connect-install { color: #b8dfff; }
+.connect-apps .mini-qr p { overflow-wrap: anywhere; }
+@media (max-width: 360px) {
+  .device-list li { grid-template-columns: auto minmax(0, 1fr); }
+  .device-list li > button { grid-column: 2; justify-self: start; }
+}

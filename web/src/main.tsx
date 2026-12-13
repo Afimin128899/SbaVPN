@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   ArrowUpRight,
@@ -13,6 +13,9 @@ import {
   Clock,
   Headphones,
   Plus,
+  Smartphone,
+  RefreshCw,
+  Link2,
 } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import {
@@ -355,6 +358,246 @@ function Wallet({ me, reload }) {
     </section>
   );
 }
+type LinkedDevice = {
+  id: number;
+  name: string;
+  os?: string | null;
+  model?: string | null;
+  last_seen?: string | null;
+};
+
+function SubscriptionDevices({ sid, capacity, auto, transition, refreshKey }) {
+  const [linked, setLinked] = useState<LinkedDevice[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const request = useRef(0);
+
+  const refresh = useCallback(async () => {
+    const next = ++request.current;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await api(`sub/${sid}/devices`, {});
+      if (request.current !== next) return;
+      if (!Array.isArray(result))
+        throw new Error("Поставщик не вернул список устройств.");
+      setLinked(result);
+    } catch (e) {
+      if (request.current === next) setError(e.message);
+    } finally {
+      if (request.current === next) setBusy(false);
+    }
+  }, [sid]);
+
+  useEffect(() => {
+    if (auto || refreshKey) void refresh();
+    return () => {
+      request.current++;
+    };
+  }, [auto, refreshKey, refresh]);
+
+  async function remove(d: LinkedDevice) {
+    if (
+      busy ||
+      !confirm(
+        `Отключить «${d.name}» и освободить место для другого устройства?`,
+      )
+    )
+      return;
+    const next = ++request.current;
+    setBusy(true);
+    setError("");
+    try {
+      await api(`sub/${sid}/remove?device=${d.id}`, {});
+      if (request.current !== next) return;
+      setLinked((items) => items?.filter((item) => item.id !== d.id) || []);
+      await refresh();
+    } catch (e) {
+      if (request.current !== next) return;
+      setError(e.message);
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="device-panel" aria-label="Подключённые устройства">
+      <div className="device-heading">
+        <h3>
+          <Smartphone /> Устройства
+        </h3>
+        <span className="device-counter">
+          {linked === null
+            ? `Лимит: ${capacity}`
+            : `${linked.length} из ${capacity}`}
+        </span>
+      </div>
+      {transition && (
+        <p>
+          Если подписка переходит на новую сеть, сначала примите приглашение и
+          обновите профиль в приложении.
+        </p>
+      )}
+      {busy && <p role="status">Обновляем список устройств…</p>}
+      {error && (
+        <p role="alert" className="device-error">
+          {error}
+          {linked !== null && " Ниже последний загруженный список."}
+        </p>
+      )}
+      {!busy && !error && linked?.length === 0 && (
+        <p>
+          Пока нет привязанных устройств. Добавьте подписку в Happ или INCY,
+          загрузите список серверов и нажмите «Обновить список». Открытие
+          страницы в браузере не добавляет устройство.
+        </p>
+      )}
+      {!busy && !error && linked === null && (
+        <p>Загрузите список, чтобы увидеть привязанные устройства.</p>
+      )}
+      {linked?.length > 0 && (
+        <ul className="device-list">
+          {linked.map((d) => {
+            const last = d.last_seen ? new Date(d.last_seen) : null;
+            return (
+              <li key={d.id}>
+                <span className="device-icon">
+                  <Smartphone aria-hidden />
+                </span>
+                <div>
+                  <strong>{d.name}</strong>
+                  {(d.os || (d.model && d.model !== d.name)) && (
+                    <small>
+                      {[d.os, d.model !== d.name ? d.model : null]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </small>
+                  )}
+                  {last && !Number.isNaN(last.getTime()) && (
+                    <small>
+                      Профиль обновлялся:{" "}
+                      {last.toLocaleString("ru", {
+                        dateStyle: "short",
+                        timeStyle: "short",
+                      })}
+                    </small>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  disabled={busy || !!error}
+                  onClick={() => remove(d)}
+                  aria-label={`Отключить ${d.name}`}
+                >
+                  Отключить
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <button type="button" disabled={busy} onClick={refresh}>
+        <RefreshCw />{" "}
+        {linked === null && !auto ? "Показать устройства" : "Обновить список"}
+      </button>
+    </section>
+  );
+}
+
+function ConnectApps({ link }) {
+  const [app, choose] = useState<"Happ" | "INCY">("Happ");
+  const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState(false);
+  return (
+    <section className="connect-apps" aria-label="Подключение в приложении">
+      <div className="device-heading">
+        <h3>
+          <Link2 /> Подключение
+        </h3>
+        <span className="device-counter">Happ / INCY</span>
+      </div>
+      <p>
+        Выберите приложение. Для одной подписки достаточно одного клиента на
+        устройстве.
+      </p>
+      <div
+        className="connect-app-choice"
+        role="group"
+        aria-label="VPN-приложение"
+      >
+        <button
+          type="button"
+          aria-pressed={app === "Happ"}
+          onClick={() => choose("Happ")}
+        >
+          Happ <small>Рекомендуем</small>
+        </button>
+        <button
+          type="button"
+          aria-pressed={app === "INCY"}
+          onClick={() => choose("INCY")}
+        >
+          INCY <small>Альтернатива</small>
+        </button>
+      </div>
+      <ol>
+        <li>Установите {app}, если его ещё нет.</li>
+        <li>
+          Скопируйте ссылку. В {app} нажмите «+» и добавьте подписку из буфера
+          обмена.
+        </li>
+        <li>Дождитесь списка серверов, выберите сервер и включите VPN.</li>
+      </ol>
+      <div className="row">
+        <button
+          type="button"
+          className="primary"
+          onClick={async () => {
+            try {
+              await navigator.clipboard.writeText(link);
+              setCopied(true);
+              setCopyError(false);
+            } catch {
+              setCopyError(true);
+              setCopied(false);
+            }
+          }}
+        >
+          <Copy /> Скопировать ссылку
+        </button>
+        {app === "INCY" && (
+          <a className="connect-install" href={`incy://import/${link}`}>
+            Открыть в INCY <ArrowUpRight />
+          </a>
+        )}
+        <a
+          className="connect-install"
+          href={
+            app === "Happ"
+              ? "https://www.happ.su/"
+              : "https://github.com/INCY-DEV/incy-platforms"
+          }
+          rel="noreferrer"
+          target="_blank"
+        >
+          Скачать {app} <ArrowUpRight />
+        </a>
+      </div>
+      {copied && <p role="status">Ссылка скопирована.</p>}
+      {copyError && (
+        <p role="alert">
+          Не удалось скопировать. Откройте QR-код и скопируйте адрес вручную.
+        </p>
+      )}
+      <details className="mini-qr" open={copyError || undefined}>
+        <summary>QR-код и ссылка</summary>
+        <QRCodeSVG value={link} size={210} marginSize={4} />
+        <p>{link}</p>
+      </details>
+      <small>Не пересылайте личную ссылку и QR-код.</small>
+    </section>
+  );
+}
+
 function Referral({ me, reload, go, copy }) {
   const [method, selectMethod] = useState<"sbp" | "crypto">("sbp");
   const [sending, setSending] = useState(false);
@@ -462,7 +705,7 @@ function App() {
     [order, S] = useState<any>(),
     [device, V] = useState(devices[0]),
     [network, N] = useState<any>(),
-    [list, L] = useState<any>({}),
+    [deviceRefresh, setDeviceRefresh] = useState<Record<number, number>>({}),
     [method, F] = useState("");
   const banner =
     page === "order"
@@ -860,14 +1103,14 @@ function App() {
         Скачать Happ <ArrowUpRight />
       </a>
       <p>
-        Храните ссылку и QR-код в секрете. Для автоматического импорта в
-        v2RayTun нужен установленный клиент. Если система не открывает его,
-        используйте копирование.
+        Happ рекомендуем по умолчанию. INCY тоже поддерживает импорт подписки:
+        выберите «Добавить подписку» и вставьте ссылку. Затем откройте
+        «Устройства» и обновите список.
       </p>
       <a href="#support">Помощь с настройкой →</a>
     </article>
   );
-  const connecting = mini && page === "connect";
+  const connecting = page === "connect";
   const target = selectedSub
     ? active.find((s) => s.id === selectedSub)
     : active[0];
@@ -945,23 +1188,26 @@ function App() {
         </div>
       )}
       {(connecting ? (target ? [target] : []) : subs).map((s) => {
-        const run = async (action, device = 0) => {
-          const v = await api(
-            "sub/" + s.id + "/" + action + "?device=" + device,
-            {},
-          );
-          if (action === "confirm" && v.activated === false) {
-            alert(
-              "Подключение пока не подтверждено. Обновите профиль в VPN-клиенте и повторите проверку позже.",
-            );
-            return;
-          }
-          if (action === "devices") L({ ...list, [s.id]: v });
-          else if (action === "invite")
-            prompt("Одноразовое приглашение", v.url);
-          else {
-            L({});
+        const run = async (action: string) => {
+          try {
+            const v = await api("sub/" + s.id + "/" + action, {});
+            if (action === "confirm" && v.activated === false) {
+              E(
+                "Подключение пока не подтверждено. Обновите профиль в VPN-клиенте и повторите проверку позже.",
+              );
+              return;
+            }
+            if (action === "invite") {
+              prompt("Одноразовое приглашение", v.url);
+              return;
+            }
             await reload();
+            setDeviceRefresh((cur) => ({
+              ...cur,
+              [s.id]: (cur[s.id] || 0) + 1,
+            }));
+          } catch (e) {
+            E(e.message);
           }
         };
         return (
@@ -999,22 +1245,11 @@ function App() {
                   <ArrowRight />
                 </button>
               )}
-            {s.link && (
-              <>
-                <details className="mini-qr">
-                  <summary>QR-код и ссылка</summary>
-                  <QRCodeSVG value={s.link} size={210} marginSize={4} />
-                  <p>{s.link}</p>
-                </details>
-                {(!mini || connecting) && (
-                  <a href={"v2raytun://import/" + s.link}>
-                    Открыть в v2RayTun <ArrowUpRight />
-                  </a>
-                )}
-                <button onClick={() => copy(s.link)}>
-                  <Copy /> Скопировать ссылку
-                </button>
-              </>
+            {s.link && connecting && <ConnectApps key={s.id} link={s.link} />}
+            {s.link && !mini && !connecting && (
+              <button className="primary" onClick={() => connect(s.id)}>
+                <Silver name="connect" /> Подключить VPN <ArrowRight />
+              </button>
             )}
             <div className="row">
               {!!s.days &&
@@ -1034,7 +1269,6 @@ function App() {
                   </button>
                 )}
               <button onClick={() => run("sync")}>Обновить</button>
-              <button onClick={() => run("devices")}>Устройства</button>
               {!mini && <a href="#connect">Инструкция</a>}
             </div>
             {s.transition && (
@@ -1052,17 +1286,13 @@ function App() {
                 </button>
               </div>
             )}
-            {list[s.id]?.map((d) => (
-              <button
-                key={d.id}
-                onClick={() =>
-                  confirm("Отключить устройство?") && run("remove", d.id)
-                }
-              >
-                {d.name} ×
-              </button>
-            ))}
-            {list[s.id]?.length === 0 && <p>Нет устройств</p>}
+            <SubscriptionDevices
+              sid={s.id}
+              capacity={s.devices}
+              transition={s.transition}
+              auto={connecting}
+              refreshKey={deviceRefresh[s.id] || 0}
+            />
           </article>
         );
       })}

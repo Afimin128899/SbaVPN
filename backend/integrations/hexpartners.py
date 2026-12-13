@@ -272,7 +272,10 @@ class HexPartnersClient:
         )
 
     async def devices(self, sid):
-        return (await self.call(f"subscriptions/{sid}/devices"))["devices"]
+        items = (await self.call(f"subscriptions/{sid}/devices")).get("devices")
+        if not isinstance(items, list):
+            raise ProviderError("invalid_response")
+        return items
 
     async def remove(self, sid, i):
         return await self.call(f"subscriptions/{sid}/devices/{int(i)}", "DELETE")

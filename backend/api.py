@@ -7,7 +7,7 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from PIL import Image
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, insert, select
+from sqlalchemy import select
 
 from backend.core import (
     add,
@@ -25,6 +25,7 @@ from backend.core import (
     rows,
     setting,
 )
+from backend.devices import list_devices, remove_device
 from backend.integrations.hexpartners import ProviderError, hexapi, sandbox
 from backend.integrations.payments import adapters, verify_callback
 from backend.referrals import referral_info, request_payout
@@ -38,7 +39,6 @@ from backend.sales import (
     used_trials,
 )
 from backend.schema import (
-    devices,
     logs,
     messages,
     orders,
@@ -381,26 +381,10 @@ async def restore(d=D, u=U):
 async def manage(sid: int, action: str, device: int = 0, d=D, u=U):
     s = await owned(d, u.id, sid, True)
     if action == "devices":
-        result = [
-            dict(id=x["id"], name=x.get("name") or x.get("os") or str(x["id"]))
-            for x in await hexapi.devices(s.remote)
-        ]
-        await d.execute(delete(devices).where(devices.c.sid == s.id))
-        if result:
-            await d.execute(
-                insert(devices),
-                [
-                    dict(sid=s.id, remote=x["id"], name=x["name"], created=now())
-                    for x in result
-                ],
-            )
-        return result
+        return await list_devices(d, s)
     if action == "remove":
-        await hexapi.remove(s.remote, device)
-        await d.execute(
-            delete(devices).where(devices.c.sid == s.id, devices.c.remote == device)
-        )
-    elif action == "invite":
+        return await remove_device(d, s, device)
+    if action == "invite":
         return {"url": (await hexapi.change(s.remote, "device-enrollment"))["url"]}
     elif action == "confirm":
         result = await hexapi.change(s.remote, "device-enrollment/confirm")
