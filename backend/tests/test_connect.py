@@ -1,0 +1,165 @@
+from unittest.mock import AsyncMock
+from urllib.parse import urlsplit
+
+import httpx
+import pytest
+from sqlalchemy import insert, update
+from sqlalchemy.ext.asyncio import create_async_engine
+
+from backend.api import app
+from backend.auth import connection
+from backend.connect import connect_url
+from backend.core import cache, now, seal
+from backend.schema import subs, tariffs, users
+
+ORIGIN = "https://connect.example.invalid"
+UPSTREAM = "https://provider.example.invalid/private/fixture"
+REPLACEMENT = "https://provider.example.invalid/private/replacement"
+
+
+@pytest.mark.asyncio
+async def test_connect_flow(monkeypatch):
+    monkeypatch.setenv("SUBSCRIPTION_CONNECT_PAGE", "1")
+    monkeypatch.setenv("DOMAIN", urlsplit(ORIGIN).netloc)
+    monkeypatch.setenv("SUBSCRIPTION_UPSTREAM_HOSTS", "provider.example.invalid")
+    monkeypatch.setattr(cache, "incr", AsyncMock(return_value=1))
+    monkeypatch.setattr(cache, "expire", AsyncMock())
+    monkeypatch.setattr(cache, "get", AsyncMock(return_value=1))
+
+    db = create_async_engine("sqlite+aiosqlite://")
+    original = seal(UPSTREAM)
+    expiry = now() + 3600
+    async with db.begin() as d:
+        await d.run_sync(users.create)
+        await d.run_sync(tariffs.create)
+        await d.run_sync(subs.create)
+        await d.execute(insert(users).values(id=1, created=now(), tg=17, invite="test"))
+        await d.execute(
+            insert(tariffs).values(id=1, created=now(), name="Test", plan="test")
+        )
+        await d.execute(
+            insert(subs).values(
+                id=1,
+                created=now(),
+                uid=1,
+                tid=1,
+                remote="test",
+                status="active",
+                end=expiry,
+                link=original,
+            )
+        )
+
+    async def get_db():
+        async with db.begin() as d:
+            yield d
+
+    async def update_sub(**values):
+        async with db.begin() as d:
+            await d.execute(update(subs).where(subs.c.id == 1).values(**values))
+
+    app.dependency_overrides[connection] = get_db
+    try:
+        # Same provider URL, including after a renewal or storage re-encryption.
+        url = connect_url(1, original)
+        assert url == connect_url(1, seal(UPSTREAM))
+        assert UPSTREAM not in url
+
+        upstream_calls = []
+        upstream_status = 200
+
+        async def mock_upstream(transport, request):
+            upstream_calls.append(request)
+            assert request.headers["x-hwid"] == "test-device"
+            assert request.headers["x-device-os"] == "Android"
+            assert request.headers["user-agent"] == "Happ test"
+            assert (
+                "authorization" not in request.headers
+                and "cookie" not in request.headers
+            )
+            return httpx.Response(
+                upstream_status,
+                content=b"fixture-provider-response",
+                headers={
+                    "profile-title": "Fixture",
+                    "location": "https://never-follow.invalid",
+                    "set-cookie": "upstream=not-ours",
+                },
+            )
+
+        monkeypatch.setattr(
+            httpx.AsyncHTTPTransport, "handle_async_request", mock_upstream
+        )
+        device = {
+            "user-agent": "Happ test",
+            "x-hwid": "test-device",
+            "x-device-os": "Android",
+            "cookie": "private=session",
+            "authorization": "Bearer not-for-upstream",
+        }
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url=ORIGIN
+        ) as client:
+            response = await client.get(url, headers={"user-agent": "TelegramBot"})
+            assert response.status_code == 200 and UPSTREAM not in response.text
+            assert "Личная ссылка подписки" in response.text
+            assert not upstream_calls and "location" not in response.headers
+            assert response.headers["cache-control"] == "no-store"
+            assert "noindex" in response.headers["x-robots-tag"]
+            assert (await client.head(url, headers=device)).status_code == 200
+            assert not upstream_calls
+            opened = await client.get(url, headers=device)
+            assert (
+                opened.status_code == 200
+                and opened.content == b"fixture-provider-response"
+            )
+            assert opened.headers["profile-title"] == "Fixture"
+            assert opened.headers["content-type"].startswith("text/plain")
+            assert (
+                "location" not in opened.headers and "set-cookie" not in opened.headers
+            )
+            assert len(upstream_calls) == 1 and str(upstream_calls[0].url) == UPSTREAM
+            upstream_status = 403
+            assert (await client.get(url, headers=device)).status_code == 403
+            upstream_status = 302
+            assert (await client.get(url, headers=device)).status_code == 502
+            assert len(upstream_calls) == 3
+            assert (
+                await client.get(url[:-1] + ("f" if url[-1] != "f" else "0"))
+            ).status_code == 404
+
+            await update_sub(end=expiry + 3600, link=seal(UPSTREAM))
+            assert (await client.get(url)).status_code == 200
+            await update_sub(end=now() - 1)
+            assert (await client.get(url)).status_code == 404
+            await update_sub(end=expiry, transition=True)
+            assert (await client.get(url)).status_code == 404
+            await update_sub(transition=False, status="frozen")
+            assert (await client.get(url)).status_code == 404
+            await update_sub(status="active")
+            async with db.begin() as d:
+                await d.execute(
+                    update(users).where(users.c.id == 1).values(blocked=True)
+                )
+            assert (await client.get(url, headers=device)).status_code == 404
+            async with db.begin() as d:
+                await d.execute(
+                    update(users).where(users.c.id == 1).values(blocked=False)
+                )
+            replacement = seal(REPLACEMENT)
+            await update_sub(link=replacement)
+            assert (await client.get(url)).status_code == 404
+            assert (await client.get(connect_url(1, replacement))).status_code == 200
+
+            assert len(upstream_calls) == 3
+            monkeypatch.setenv(
+                "SUBSCRIPTION_UPSTREAM_HOSTS", "different.example.invalid"
+            )
+            assert connect_url(1, replacement) == ""
+            assert (await client.get(url, headers=device)).status_code == 404
+            monkeypatch.setenv("SUBSCRIPTION_CONNECT_PAGE", "0")
+            assert connect_url(1, replacement) == ""
+            assert (await client.get(url)).status_code == 404
+    finally:
+        app.dependency_overrides.pop(connection, None)
+        await db.dispose()

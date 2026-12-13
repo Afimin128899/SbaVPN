@@ -5,6 +5,7 @@ from html import escape
 from aiogram.types import InlineKeyboardButton as B
 from aiogram.types import WebAppInfo
 
+from backend.connect import connect_url
 from backend.core import env, now, reveal
 
 
@@ -222,7 +223,15 @@ def activation(s, t, renew):
         lead = "Завершите переход на новую сеть в разделе устройств."
     elif s.link and s.status == "active" and s.end > now():
         lead = "Доступ готов. Подключите устройство по личной ссылке."
-        rows.append([B(text="Подключить VPN", url=reveal(s.link), style="primary")])
+        rows.append(
+            [
+                B(
+                    text="Подключить VPN",
+                    url=connect_url(s.id, s.link) or reveal(s.link),
+                    style="primary",
+                )
+            ]
+        )
     if t.trial:
         rows.append([B(text="Выбрать тариф", callback_data="buy")])
     rows.extend(

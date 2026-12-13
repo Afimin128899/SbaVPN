@@ -56,16 +56,19 @@ from backend.wallet import request_topup, summary
 from .admin import panel
 from .assets import manifest
 from .auth import A, D, U, router
+from .connect import connect_url
+from .connect import router as connect_router
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(router, prefix="/api")
+app.include_router(connect_router)
 app.include_router(panel, prefix="/api/admin")
 
 
 @app.middleware("http")
 async def guard(req: Request, call_next):
     try:
-        if req.method != "GET" and not req.url.path.startswith("/api/hooks/"):
+        if req.method not in ("GET", "HEAD") and not req.url.path.startswith("/api/hooks/"):
             if req.headers.get("x-sba") not in (
                 "site",
                 "admin",
@@ -166,7 +169,7 @@ async def profile(d, u):
     )
     for s in plans:
         s["link"] = (
-            reveal(s["link"])
+            connect_url(s["id"], s["link"]) or reveal(s["link"])
             if not s["transition"] and s["status"] == "active" and s["end"] > now()
             else ""
         )

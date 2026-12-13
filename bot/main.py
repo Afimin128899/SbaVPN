@@ -25,6 +25,7 @@ from sqlalchemy import select
 
 from backend.assets import manifest, root
 from backend.auth import code_for
+from backend.connect import connect_url
 from backend.core import (
     cache,
     count,
@@ -259,7 +260,7 @@ async def page(d, u, key):
             text += "\n\nЗавершите переход на новую сеть. В разделе устройств получите приглашение, импортируйте ссылку в VPN-клиент, обновите профиль и нажмите «Проверить переход»."
         if s.link and not s.transition and s.status == "active" and s.end > now():
             text += "\n\nУже установили клиент? Нажмите «Подключиться» или импортируйте ссылку вручную. Не пересылайте её другим людям."
-            link = reveal(s.link)
+            link = connect_url(s.id, s.link) or reveal(s.link)
             row(B(text="Подключиться", url=link, style="primary"))
             if len(link) <= 256:
                 row(B(text="Скопировать ссылку", copy_text=CopyTextButton(text=link)))
