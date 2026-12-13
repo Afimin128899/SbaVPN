@@ -1241,6 +1241,38 @@ async def test_unknown_and_rate_limit(monkeypatch):
     assert "PRIVATE" not in ex.value.public
 
 
+async def test_rate_limit_shared_cooldown_does_not_shorten(monkeypatch):
+    key = "test_shared_cooldown"
+    monkeypatch.setenv("VPN_API_KEY", key)
+    prefix = "hex:" + hashlib.sha256(key.encode()).hexdigest()[:16] + ":"
+    actual_client = httpx.AsyncClient
+    calls = []
+
+    async def handler(req):
+        calls.append(req.url.path)
+        # Another worker has received a longer cooldown while our request was in flight.
+        await cache.set(prefix + "pause", "1", ex=20)
+        return httpx.Response(429, headers={"Retry-After": "3"})
+
+    def mock_client(*args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return actual_client(*args, **kwargs)
+
+    monkeypatch.setattr(
+        "backend.integrations.hexpartners.httpx.AsyncClient", mock_client
+    )
+    try:
+        with pytest.raises(ProviderError, match="rate_limited") as first:
+            await HexPartnersClient().balance()
+        assert 10 <= first.value.delay <= 20
+        with pytest.raises(ProviderError, match="rate_limited") as second:
+            await HexPartnersClient().balance()
+        assert 10 <= second.value.delay <= 20
+        assert calls == ["/api/v1/vpn/balance"]
+    finally:
+        await cache.delete(prefix + "rate", prefix + "pause")
+
+
 async def test_restore_and_transition(monkeypatch):
     from backend.sales import restore_subscriptions
 
@@ -1291,10 +1323,20 @@ async def test_deposit_before_sale(monkeypatch):
         assert not await count(d, orders)
 
 
-async def test_webhook_reminder(monkeypatch):
+@pytest.mark.parametrize(
+    ("hours", "event_type", "remote_status", "expected"),
+    [
+        (47, "subscription.expires_in_48h", "active", "48"),
+        (-48, "subscription.expired", "expired", "истёк"),
+        (72, "subscription.expired", "active", "72"),
+    ],
+)
+async def test_webhook_reminder(
+    monkeypatch, hours, event_type, remote_status, expected
+):
     monkeypatch.setenv("HEXPARTNERS_WEBHOOK_SECRET", "sample")
     monkeypatch.setenv("VPN_API_KEY", "test_only")
-    end = now() + 47 * 3600
+    end = now() + hours * 3600
     from datetime import UTC, datetime
 
     async with db.begin() as d:
@@ -1307,7 +1349,7 @@ async def test_webhook_reminder(monkeypatch):
         AsyncMock(
             return_value=dict(
                 subscription_id="s",
-                status="active",
+                status=remote_status,
                 end_date=datetime.fromtimestamp(end, UTC).isoformat(),
                 devices=2,
             )
@@ -1319,7 +1361,7 @@ async def test_webhook_reminder(monkeypatch):
             raw = json.dumps(
                 dict(
                     event_id="evt",
-                    event="subscription.expires_in_48h",
+                    event=event_type,
                     sandbox=sandbox,
                     subscription=dict(subscription_id="s"),
                 )
@@ -1345,7 +1387,7 @@ async def test_webhook_reminder(monkeypatch):
     await tick(None)
     await schedule()
     async with db.begin() as d:
-        assert await count(d, notes) == 1 and "48" in (await one(d, notes)).body
+        assert await count(d, notes) == 1 and expected in (await one(d, notes)).body
         assert not await count(d, orders)
 
 
