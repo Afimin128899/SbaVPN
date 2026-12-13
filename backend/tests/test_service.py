@@ -1593,3 +1593,76 @@ async def test_mini_links_keep_silver_icons_and_catalog(monkeypatch):
         button = next(b for row in icons.decorate(rows) for b in row if b.web_app)
         assert button.web_app.url.endswith("?page=connect&sid=1")
         assert button.icon_custom_emoji_id == "121"
+
+
+async def test_bot_category_catalog_and_return(monkeypatch):
+    from bot import icons
+
+    monkeypatch.setattr(icons, "ids", {"layers": "111", "bolt": "222", "crown": "333"})
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+        await edit(d, tariffs, 1, name="Стандарт")
+        for i, (name, devices, days, stars) in enumerate(
+            [
+                ("Стандарт", 2, 90, 200),
+                ("Про", 5, 30, 110),
+                ("Премиум", 15, 30, 180),
+                ("Отдельный", 3, 14, 40),
+                ("Навсегда", 15, 0, 500),
+            ]
+        ):
+            await add(
+                d,
+                tariffs,
+                name=name,
+                plan=str(i),
+                days=days,
+                devices=devices,
+                prices={"stars": stars},
+                enabled=True,
+                traffic=10 * 2**30,
+            )
+        await add(
+            d,
+            tariffs,
+            name="Для сайта",
+            plan="external",
+            days=7,
+            devices=2,
+            prices={"lave": 140},
+            enabled=True,
+        )
+        _, _, rows = await page(d, u, "buy")
+        assert [b.callback_data for b in rows[0]] == ["terms", "term:0"]
+        choices = [
+            b
+            for row in icons.decorate(rows)
+            for b in row
+            if (b.callback_data or "").startswith("category:")
+        ]
+        assert len(choices) == 4
+        by_name = {b.text.split(" · ")[0]: b for b in choices}
+        assert set(by_name) == {"Стандарт", "Про", "Премиум", "Отдельный"}
+        assert by_name["Премиум"].icon_custom_emoji_id == "333"
+        assert by_name["Про"].icon_custom_emoji_id == "222"
+        key = by_name["Стандарт"].callback_data
+        _, text, rows = await page(d, u, key)
+        assert "Стандарт" in text and "Премиум" not in text and "10 ГБ" in text
+        assert rows[0][0].text.startswith("1 месяц") and rows[1][0].text.startswith(
+            "3 месяца"
+        )
+        assert rows[2][0].web_app.url.endswith("plans&category=" + key.split(":")[1])
+        assert rows[-2][0].callback_data == "buy"
+        _, _, preview = await page(d, u, rows[0][0].callback_data)
+        assert preview[-2][0].callback_data == "category:1"
+        _, prompt, _ = await page(d, u, preview[1][0].callback_data)
+        assert "не подходит" not in prompt
+        target = await cache.getdel("input:" + str(u.id))
+        assert target == "plan:1:0:category"
+        await cache.set("promo:" + str(u.id), "A", ex=30)
+        _, text, confirmed = await page(d, u, target)
+        assert "80 ⭐" in text and confirmed[-2][0].callback_data == "category:1"
+        assert not await count(d, orders)
+        await edit(d, tariffs, 1, enabled=False)
+        _, _, fallback = await page(d, u, "category:1")
+        assert fallback[0][0].callback_data == "terms"

@@ -363,6 +363,7 @@ function App() {
   const [duration, Duration] = useState(0),
     [seats, Seats] = useState(0),
     [term, setTerm] = useState(() => miniParam("days")),
+    [category, setCategory] = useState(() => miniParam("category")),
     [selectedSub, selectSub] = useState(() => miniParam("sid")),
     [sending, setSending] = useState(false);
   const [page, setPage] = useState(hash()),
@@ -612,7 +613,14 @@ function App() {
     go("connect");
   };
   const cards = mini ? (
-    <MiniPlans plans={available} pick={pick} selected={term} change={setTerm} />
+    <MiniPlans
+      plans={available}
+      pick={pick}
+      selected={term}
+      change={setTerm}
+      category={category}
+      showAll={() => setCategory(null)}
+    />
   ) : (
     <>
       {plans.length > 1 && (

@@ -42,11 +42,65 @@ def details(t):
     return f"├ Устройств · {t['devices']}\n└ Лимитный трафик · {traffic(t['traffic'])}"
 
 
-def shop(plans, days=None):
+def short_name(name):
+    return name if len(name) <= 16 else name[:15] + "…"
+
+
+def categories(plans):
+    """Use one real plan id as the handle. No catalog names in callback_data."""
+    grouped = {}
+    for plan in plans:
+        if plan["days"]:
+            key = " ".join(plan["name"].split()).casefold()
+            grouped.setdefault(key, []).append(plan)
+    return sorted(
+        grouped.values(),
+        key=lambda group: (
+            min(t.get("position", 0) for t in group),
+            min(t["devices"] for t in group),
+        ),
+    )
+
+
+def category_screen(group):
+    if not group:
+        return "", "", [], "buy"
+    options = sorted(group, key=lambda t: (t["days"], t["devices"], price(t)))
+    name = " ".join(options[0]["name"].split())[:36]
+    lines, rows = [], []
+    for t in options:
+        term = period(t["days"])
+        lines.append(
+            f"• {term} · {t['devices']} устр. · {traffic(t['traffic'])} · {price(t)} ⭐"
+        )
+        rows.append(
+            [
+                B(
+                    text=f"{term} · {price(t)} ⭐ · {t['devices']} устр.",
+                    callback_data=f"plan:{t['id']}:0:category",
+                )
+            ]
+        )
+    return (
+        f"{name} · Выберите срок",
+        "\n".join(lines)
+        + "\n\nЦена указана за весь срок. ГБ — пакет трафика на лимитных серверах.",
+        rows,
+        "buy",
+    )
+
+
+def shop(plans, days=None, *, category=None):
     rows = []
     paid = [t for t in plans if not t["trial"] and t["prices"].get("stars")]
     terms = sorted({t["days"] for t in paid if t["days"]})
     forever = [t for t in paid if not t["days"]]
+    if category is not None:
+        group = next(
+            (g for g in categories(paid) if any(t["id"] == category for t in g)),
+            None,
+        )
+        return category_screen(group)
     if days is None:
         text = []
         for t in plans:
@@ -62,7 +116,7 @@ def shop(plans, days=None):
                 )
         if terms:
             text.append(
-                "На срок\nВыберите срок и количество устройств. Продлить доступ можно в разделе «Мои подписки»."
+                "На срок\nСравните тарифы за один срок или сразу выберите категорию по числу устройств."
             )
         if forever:
             text.append(
@@ -75,6 +129,22 @@ def shop(plans, days=None):
             if forever:
                 actions.append(B(text="Навсегда", callback_data="term:0"))
             rows.append(actions)
+        for group in categories(paid):
+            name = " ".join(group[0]["name"].split())
+            numbers = sorted({t["devices"] for t in group})
+            devices = (
+                str(numbers[0]) if len(numbers) == 1 else f"{numbers[0]}–{numbers[-1]}"
+            )
+            cheapest = min(map(price, group))
+            rows.append(
+                [
+                    B(
+                        text=f"{short_name(name)} · от {cheapest} ⭐ · {devices} устр.",
+                        callback_data=f"category:{group[0]['id']}",
+                        style="primary" if "премиум" in name.lower() else None,
+                    )
+                ]
+            )
         return "Покупка подписки", "\n\n".join(text), rows, None
     if days == "terms":
         choices = [
@@ -100,7 +170,7 @@ def shop(plans, days=None):
             f"• {name} · {t['devices']} устр. · {traffic(t['traffic'])} · {price(t)} ⭐"
         )
         featured = "премиум" in name.lower()
-        short = name if len(name) <= 16 else name[:15] + "…"
+        short = short_name(name)
         label = (
             f"Оформить · {price(t)} ⭐"
             if not days and len(options) == 1

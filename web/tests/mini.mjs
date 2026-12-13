@@ -227,6 +227,16 @@ try {
   );
   assert.equal(orders.filter((o) => o.quote).length, 1);
   await check("order");
+  await visit("?page=plans&category=31");
+  await button("Все тарифы").waitFor();
+  assert.equal(await page.locator(".mini-option").count(), 5);
+  await check("category");
+  await button(/90 дней.*320/).click();
+  await button("Оформить заказ").waitFor();
+  assert.equal(orders.at(-1).tid, 91);
+  await button("Назад").click();
+  await button("Все тарифы").click();
+  await button("1 мес.").waitFor();
   await visit("?page=plans&days=0");
   await button(/Навсегда.*75/).waitFor();
   await visit("?page=plans&days=90");

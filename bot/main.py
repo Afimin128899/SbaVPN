@@ -98,7 +98,7 @@ async def page(d, u, key):
     args = parts[1:]
     buttons = []
     text = "SbaVPN"
-    storefront = p in ("buy", "terms", "term")
+    storefront = p in ("buy", "terms", "term", "category")
     back = {
         "settings": "profile",
         "news": "profile",
@@ -260,8 +260,9 @@ async def page(d, u, key):
             plans = [t for t in plans if not t["trial"] or t["id"] not in used]
         if key == "term:0":
             icon = "infinity"
-        choice = None if p == "buy" else "terms" if p == "terms" else int(args[0])
-        title, text, buttons, back = shop(plans, choice)
+        choice = int(args[0]) if p == "term" else "terms" if p == "terms" else None
+        category = int(args[0]) if p == "category" else None
+        title, text, buttons, back = shop(plans, choice, category=category)
         if p != "buy" and not buttons:
             return await page(d, u, "buy")
         p = "buy"
@@ -272,10 +273,13 @@ async def page(d, u, key):
             text += "\n\nКод сохранён. Проверим его для выбранного тарифа и покажем итог до оплаты."
             row(button("Убрать промокод", "clear"))
         path = f"plans&days={choice}" if isinstance(choice, int) else "plans"
+        if category is not None:
+            path = f"plans&category={category}"
         row(mini("Открыть в приложении", path))
     elif p in ("plan", "pay"):
         tid = int(args[0])
         renew = (int(args[1]) or None) if len(args) > 1 else None
+        category_suffix = ":category" if p == "plan" and args[-1] == "category" else ""
         if p == "pay":
             require(len(args) == 3, "Выберите тариф заново")
         t = await one(d, tariffs, tariffs.c.id == tid)
@@ -296,13 +300,13 @@ async def page(d, u, key):
         except HTTPException as exc:
             if not code or "промокод" not in str(exc.detail).lower():
                 raise
-            return await page(d, u, f"promo:{tid}:{renew or 0}:error")
+            return await page(d, u, f"promo:{tid}:{renew or 0}{category_suffix}:error")
         if p == "pay":
             if code:
                 await cache.delete("promo:" + str(u.id))
             return await page(d, u, "order:" + v["ref"])
         if not t.trial:
-            back = f"term:{t.days}"
+            back = f"category:{tid}" if category_suffix else f"term:{t.days}"
         text = f"{t.name} · {period(t.days)}\n{details(t)}"
         if t.description:
             text += "\n\n" + t.description[:350]
@@ -330,11 +334,11 @@ async def page(d, u, key):
             row(
                 button(
                     "Изменить промокод" if code else "Промокод",
-                    f"promo:{tid}:{renew or 0}",
+                    f"promo:{tid}:{renew or 0}{category_suffix}",
                 )
             )
         if code:
-            row(button("Убрать промокод", f"clear:{tid}:{renew or 0}"))
+            row(button("Убрать промокод", f"clear:{tid}:{renew or 0}{category_suffix}"))
         p = "renew" if renew else "plans"
     elif p == "order":
         o = await one(d, orders, orders.c.ref == args[0], orders.c.uid == u.id)
@@ -381,12 +385,15 @@ async def page(d, u, key):
         }.get(o.status, "waiting")
     elif p in ("promo", "clear"):
         target = f"plan:{int(args[0])}:{int(args[1])}" if len(args) >= 2 else "buy"
+        if "category" in args[2:]:
+            target += ":category"
+            back = target
         if p == "clear":
             await cache.delete("promo:" + str(u.id))
             return await page(d, u, target)
         await cache.set("input:" + str(u.id), target, ex=180)
         text = "Отправьте код одним сообщением в течение трёх минут. Проверим срок действия и условия для вашего тарифа. Скидку или дополнительные дни вы увидите до оплаты."
-        if len(args) > 2:
+        if "error" in args[2:]:
             text = (
                 "Код не подходит для этого заказа или лимит активаций исчерпан. Проверьте написание и условия акции.\n\n"
                 + text

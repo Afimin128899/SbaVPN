@@ -371,14 +371,21 @@ export function MiniPlans({
   pick,
   selected,
   change,
+  category,
+  showAll,
 }: {
   plans: Plan[];
   pick: PickPlan;
   selected: number | null;
+  category: number | null;
+  showAll: () => void;
   change: (n: number) => void;
 }) {
   const paid = plans.filter((t) => !t.trial);
   const trials = plans.filter((t) => t.trial);
+  const focus = paid.find((t) => t.days > 0 && t.id === category);
+  const normalize = (value: string) =>
+    value.toLowerCase().trim().replace(/\s+/g, " ");
   const terms = Array.from(
     new Set(paid.map((t) => t.days).filter(Boolean)),
   ).sort((a, b) => a - b);
@@ -398,6 +405,40 @@ export function MiniPlans({
     if (n) remember(n);
     selectFeedback();
     change(n);
+  }
+  if (focus) {
+    const periods = paid
+      .filter((t) => t.days > 0 && normalize(t.name) === normalize(focus.name))
+      .sort(
+        (a, b) =>
+          a.days - b.days || a.devices - b.devices || stars(a) - stars(b),
+      );
+    return (
+      <div className="mini-catalog">
+        <div className="mini-label">
+          <h3>{focus.name}</h3>
+          <span>Цена за весь срок</span>
+        </div>
+        {periods.map((t) => (
+          <button key={t.id} className="mini-option" onClick={() => pick(t)}>
+            <Silver name={planIcon(t)} />
+            <span className="mini-name">
+              <strong>{daysText(t.days)}</strong>
+              <span>
+                {devicesText(t.devices)}
+                {t.traffic > 0 && " · " + trafficText(t.traffic)}
+              </span>
+            </span>
+            <span className="mini-price">{money(stars(t), "XTR")}</span>
+            <ChevronRight />
+          </button>
+        ))}
+        <p className="mini-note">ГБ — пакет трафика на лимитных серверах.</p>
+        <button onClick={showAll}>
+          Все тарифы <ChevronRight />
+        </button>
+      </div>
+    );
   }
   if (!plans.length)
     return (

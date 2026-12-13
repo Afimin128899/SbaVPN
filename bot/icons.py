@@ -61,6 +61,7 @@ async def load_icons(bot, owner=None):
 actions = dict(
     buy="crown",
     terms="clock",
+    category="layers",
     term="layers",
     subscriptions="key",
     balance="wallet",
@@ -105,6 +106,9 @@ def decorate(rows, custom=True):
                 if b.text == "Подключиться"
                 else "bell"
             )
+        if action == "category":
+            name = b.text.partition(" · ")[0].casefold()
+            key = {"премиум": "crown", "про": "bolt"}.get(name, "layers")
         if b.callback_data == "term:0":
             key = "infinity"
         if b.text.startswith("Подключить VPN"):
