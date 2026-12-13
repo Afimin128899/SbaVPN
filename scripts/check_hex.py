@@ -2,12 +2,11 @@
 
 import asyncio
 
-from backend.core import env
-from backend.integrations.hexpartners import hexapi
+from backend.integrations.hexpartners import hexapi, sandbox
 
 
 async def main():
-    if not env("HEXPARTNERS_API_KEY", "").startswith("sb_"):
+    if not sandbox():
         raise SystemExit("Требуется ключ песочницы sb_")
     plans = await hexapi.plans()
     balance = await hexapi.balance()

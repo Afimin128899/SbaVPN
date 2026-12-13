@@ -14,6 +14,7 @@ def install():
         for name in (
             "BOT_TOKEN",
             "APP_SECRET",
+            "VPN_API_KEY",
             "HEXPARTNERS_API_KEY",
             "HEXPARTNERS_WEBHOOK_SECRET",
             "CRYPTO_TOKEN",

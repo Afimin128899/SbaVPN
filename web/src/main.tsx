@@ -709,12 +709,33 @@ function App() {
           Подписок пока нет. <a href="#plans">Выбрать тариф →</a>
         </article>
       )}
+      <button
+        onClick={async () => {
+          const result = await api("subscriptions/restore", {});
+          await reload();
+          alert(
+            "Добавлено подписок: " +
+              result.imported +
+              ". Пропущено: " +
+              result.skipped +
+              (result.more ? ". Повторите поиск через 30 секунд." : ""),
+          );
+        }}
+      >
+        Найти прежние подписки
+      </button>
       {subs.map((s) => {
         const run = async (action, device = 0) => {
           const v = await api(
             "sub/" + s.id + "/" + action + "?device=" + device,
             {},
           );
+          if (action === "confirm" && v.activated === false) {
+            alert(
+              "Подключение пока не подтверждено. Обновите профиль в VPN-клиенте и повторите проверку позже.",
+            );
+            return;
+          }
           if (action === "devices") L({ ...list, [s.id]: v });
           else if (action === "invite")
             prompt("Одноразовое приглашение", v.url);
@@ -751,7 +772,7 @@ function App() {
               </>
             )}
             <div className="row">
-              {!s.trial && s.status !== "frozen" && (
+              {!s.trial && !s.transition && s.status !== "frozen" && (
                 <button
                   onClick={() =>
                     pick(
@@ -767,7 +788,14 @@ function App() {
               <button onClick={() => run("devices")}>Устройства</button>
               <a href="#connect">Инструкция</a>
             </div>
-            {!s.link && s.status === "active" && (
+            {s.transition && (
+              <p>
+                Переход на новую сеть. Получите приглашение, импортируйте ссылку
+                в VPN-клиент и обновите профиль. Затем проверьте переход.
+                Постоянная ссылка останется прежней.
+              </p>
+            )}
+            {s.transition && s.status === "active" && (
               <div className="row">
                 <button onClick={() => run("invite")}>Приглашение</button>
                 <button onClick={() => run("confirm")}>

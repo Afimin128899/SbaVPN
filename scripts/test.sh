@@ -18,7 +18,7 @@ pg=$(docker port "$prefix-pg" 5432/tcp)
 redis=$(docker port "$prefix-redis" 6379/tcp)
 export APP_ENV=test APP_SECRET="$(openssl rand -hex 36)" BOT_TOKEN="12345:$(openssl rand -hex 22)" BOT_USERNAME=TestBot DOMAIN=test.local MINI_APP_URL=https://test.local/mini/
 export DATABASE_URL="postgresql+asyncpg://postgres:$password@$pg/sba_test" REDIS_URL="redis://$redis/0"
-export HEXPARTNERS_API_KEY= HEXPARTNERS_WEBHOOK_SECRET= XROCKET_TOKEN= LAVE_API_KEY= XROCKET_WEBHOOK_SECRET= LAVE_WEBHOOK_SECRET= CRYPTO_TOKEN=
+export VPN_API_KEY= VPN_BOT_ID= HEXPARTNERS_API_KEY= HEXPARTNERS_WEBHOOK_SECRET= XROCKET_TOKEN= LAVE_API_KEY= XROCKET_WEBHOOK_SECRET= LAVE_WEBHOOK_SECRET= CRYPTO_TOKEN=
 python -m alembic upgrade head
 python -m alembic check
 python -m pytest -q

@@ -73,6 +73,7 @@ actions = dict(
     plan="layers",
     pay="card",
     sync="arrows",
+    restore="arrows",
     login="key",
     order="clock",
     sub="key",

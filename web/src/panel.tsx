@@ -80,7 +80,6 @@ const actions = {
   freeze: ["Заморозить", {}],
   unfreeze: ["Разморозить", {}],
   sync: ["Синхронизация", {}],
-  "rotate-link": ["Сменить ссылку", {}],
   admin: ["Администратор", { role_id: 1, enabled: false }],
   retry: ["Повтор задачи", {}],
 };

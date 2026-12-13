@@ -7,10 +7,12 @@ from sqlalchemy import delete, select, update
 
 from backend.core import (
     add,
+    cache,
     count,
     digest,
     edit,
     enqueue,
+    env,
     notify,
     now,
     one,
@@ -34,7 +36,7 @@ from backend.schema import (
     uses,
 )
 
-from .integrations.hexpartners import hexapi
+from .integrations.hexpartners import ProviderError, hexapi, purchase, sandbox
 from .integrations.payments import adapters, amount, configured, currencies, match
 from .wallet import debit
 
@@ -65,6 +67,79 @@ async def owned(d, uid, sid, lock=False):
     return s
 
 
+async def restore_subscriptions(d, u):
+    # Only import subscriptions proven by the authenticated Telegram identity.
+    require(
+        await cache.set(f"recover:{u.id}", 1, ex=30, nx=True),
+        "Повторите через 30 секунд",
+        429,
+    )
+    user = await one(d, users, users.c.id == u.id, lock=True)
+    require(user and not user.blocked and user.tg)
+    require(
+        not await count(d, orders, orders.c.uid == user.id, orders.c.status == "paid"),
+        "Дождитесь выдачи оплаченного заказа.",
+    )
+    tids = {
+        r["plan"]: r["id"] for r in await rows(d, select(tariffs.c.id, tariffs.c.plan))
+    }
+    found, skipped, offset = 0, 0, 0
+    while True:
+        page = await hexapi.by_telegram(user.tg, offset)
+        items = page["items"]
+        for item in items:
+            if (
+                item.get("telegram_id") != user.tg
+                or item.get("external_user_id") not in (None, "", f"sba-{user.id}")
+                or (
+                    env("VPN_BOT_ID")
+                    and item.get("bot_id") not in (None, env("VPN_BOT_ID"))
+                )
+                or item.get("is_lifetime")
+                or item.get("plan_uuid") not in tids
+                or not item.get("end_date")
+            ):
+                skipped += 1
+                continue
+            sid = item["subscription_id"]
+            existing = await one(d, subs, subs.c.remote == sid)
+            if existing:
+                continue
+            detail = await hexapi.info(sid)
+            require(
+                detail.get("telegram_id") == user.tg
+                and detail["subscription_id"] == sid
+                and detail["plan_uuid"] == item["plan_uuid"]
+                and detail.get("external_user_id") == item.get("external_user_id")
+                and detail.get("bot_id") == item.get("bot_id"),
+                "Владелец или тариф изменился. Повторите проверку.",
+            )
+            i = await add(
+                d,
+                subs,
+                uid=user.id,
+                tid=tids[item["plan_uuid"]],
+                remote=sid,
+                **subvalues(detail),
+            )
+            if detail.get("created_at"):
+                await edit(
+                    d,
+                    subs,
+                    i,
+                    created=int(
+                        datetime.fromisoformat(detail["created_at"]).timestamp()
+                    ),
+                )
+            found += 1
+            if found >= 10:
+                return dict(imported=found, skipped=skipped, more=True)
+        offset += len(items)
+        if not items or offset >= page["total"]:
+            break
+    return dict(imported=found, skipped=skipped, more=False)
+
+
 async def checkout(
     d,
     uid,
@@ -83,6 +158,8 @@ async def checkout(
     require(t, "Тариф недоступен")
     s = await owned(d, uid, renew, True) if renew else None
     if s:
+        if s.transition:
+            raise ProviderError("unsupported_for_product")
         require(
             s.tid == tid and not t.trial and s.status != "frozen",
             "Продление недоступно",
@@ -101,6 +178,10 @@ async def checkout(
                 extra=previous.snapshot["extra"],
             )
     if t.trial:
+        require(
+            not await count(d, subs, subs.c.uid == uid, subs.c.tid == tid),
+            "Пробный период уже использован",
+        )
         require(
             not await count(
                 d,
@@ -235,18 +316,23 @@ async def checkout(
     else:
         if s:
             current = await hexapi.info(s.remote)
+            if current.get("device_enrollment") == "transition_pending":
+                raise ProviderError("unsupported_for_product")
             require(
                 current["plan_uuid"] == t.plan
                 and current["status"] != "frozen"
                 and not current["is_trial"]
             )
         cost = await hexapi.quote(s.remote) if s else plan["price_minor"]
+        if (await hexapi.balance())["spendable_minor"] < cost:
+            raise ProviderError("insufficient_balance")
         require(
-            cost == t.cost and (await hexapi.balance())["spendable_minor"] >= cost,
+            cost == t.cost,
             "Продажи временно приостановлены",
             503,
         )
     ref = replay_ref if quote else str(uuid4())
+    snap["vpn_request"] = purchase(ref, uid, t.cost, snap, u.tg)
     oid = await add(
         d,
         orders,
@@ -351,14 +437,11 @@ def subvalues(v):
     link = v.get("subscription_url")
     return dict(
         status=v["status"],
+        transition=v.get("device_enrollment") == "transition_pending",
         end=int(datetime.fromisoformat(v["end_date"]).timestamp()),
         devices=v["devices"],
         synced=now(),
-        link=seal(link)
-        if link
-        and link.startswith("https://")
-        and v.get("device_enrollment") != "transition_pending"
-        else "",
+        **({"link": seal(link)} if link and link.startswith("https://") else {}),
         **(
             {"used": v["traffic_used_bytes"]}
             if v.get("traffic_used_bytes") != None
@@ -372,14 +455,27 @@ async def fulfill(d, o):
         return
     if o.renew:
         await owned(d, o.uid, o.renew, True)
+    if sandbox() and now() - o.created >= 7 * 86400:
+        raise ProviderError("sandbox_history_expired", 3600)
     v = await hexapi.issue(o)
     sid = v["subscription_id"]
     if o.renew:
         require(sid == o.snapshot["remote"])
-    if o.renew:
         await edit(d, subs, o.renew, **subvalues(v))
     i = o.renew or await add(d, subs, uid=o.uid, tid=o.tid, remote=sid, **subvalues(v))
-    await edit(d, orders, o.id, status="issued", issued=i)
+    actual = v.get("_charge", o.cost)
+    require(type(actual) is int and 0 <= actual <= o.cost)
+    await edit(d, orders, o.id, status="issued", issued=i, cost=actual)
+    if "_charge" in v:
+        await add(
+            d,
+            events,
+            oid=o.id,
+            event="vpn_charge",
+            detail=json.dumps(
+                dict(charged_minor=actual, balance_after_minor=v.get("_balance"))
+            ),
+        )
     await add(d, events, oid=o.id, event="issued")
     await notify(
         d,
@@ -387,7 +483,11 @@ async def fulfill(d, o):
         "issue:" + o.ref,
         "Подписка "
         + ("продлена" if o.renew else "активирована")
-        + ". Откройте /subscriptions для подключения.",
+        + (
+            ". Завершите переход на новую сеть в разделе устройств. Откройте /subscriptions."
+            if v.get("device_enrollment") == "transition_pending"
+            else ". Откройте /subscriptions для подключения."
+        ),
     )
     if o.snapshot["extra"]:
         await enqueue(d, "extra", o.id)

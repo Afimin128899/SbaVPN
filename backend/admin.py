@@ -311,7 +311,7 @@ async def act(op: str, b: Action, d=D, u=A):
         await credit(d, i, int(v["amount"]), "admin")
     elif op == "notify":
         await notify(d, i, str(uuid4()), v["body"][:3000])
-    elif op in ("freeze", "unfreeze", "rotate-link", "sync"):
+    elif op in ("freeze", "unfreeze", "sync"):
         s = await one(d, subs, subs.c.id == i, lock=True)
         if op != "sync":
             await hexapi.change(s.remote, op)

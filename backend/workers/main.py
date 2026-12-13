@@ -27,7 +27,7 @@ from backend.core import (
     require,
     reveal,
 )
-from backend.integrations.hexpartners import ProviderError, hexapi
+from backend.integrations.hexpartners import ProviderError, api_key, hexapi, sandbox
 from backend.integrations.payments import adapters
 from backend.sales import (
     cancel,
@@ -78,10 +78,33 @@ async def deliver(d, bot, j):
         if u.blocked or (obj.key.startswith("expire:") and not u.alerts):
             return
         kb = None
+        if obj.key.startswith("expire:"):
+            _, sid, end, _ = obj.key.split(":")
+            s = await one(d, subs, subs.c.id == int(sid), subs.c.uid == u.id)
+            if not s or s.end != int(end) or s.status == "frozen":
+                return
+            from backend.schema import tariffs
+
+            t = await one(d, tariffs, tariffs.c.id == s.tid)
+            can_renew = (
+                t.enabled and not t.trial and not s.transition and "stars" in t.prices
+            )
+            kb = InlineKeyboardMarkup(
+                inline_keyboard=[
+                    [
+                        InlineKeyboardButton(
+                            text="Продлить" if can_renew else "Мои подписки",
+                            callback_data=f"plan:{s.tid}:{s.id}"
+                            if can_renew
+                            else "subscriptions",
+                        )
+                    ]
+                ]
+            )
         if obj.key.startswith("issue:"):
             o = await one(d, orders, orders.c.ref == obj.key[6:])
             s = await owned(d, u.id, o.issued)
-            if s.link and s.status == "active":
+            if s.link and not s.transition and s.status == "active":
                 kb = InlineKeyboardMarkup(
                     inline_keyboard=[
                         [InlineKeyboardButton(text="Подключиться", url=reveal(s.link))],
@@ -162,7 +185,10 @@ async def work(d, j, bot):
     if k == "sync":
         s = await one(d, subs, subs.c.id == i, lock=True)
         v = await hexapi.info(s.remote)
-        await edit(d, subs, i, **subvalues(v))
+        values = subvalues(v)
+        await edit(d, subs, i, **values)
+        if j.key.startswith("hex:") and values["status"] != "frozen":
+            await remind(d, s.id, s.uid, values["end"], s.created, now())
         return
     o = await one(d, orders, orders.c.id == i, lock=True)
     if k == "invoice":
@@ -197,6 +223,11 @@ async def work(d, j, bot):
         await fulfill(d, o)
     elif k == "extra":
         s = await owned(d, o.uid, o.issued, True)
+        require(not s.transition)
+        if o.snapshot.get("vpn_request", {}).get("sandbox", sandbox()) != sandbox():
+            raise ProviderError("environment_mismatch", 600)
+        if sandbox() and now() - o.created >= 604800:
+            raise ProviderError("sandbox_history_expired", 3600)
         days = o.snapshot["extra"]
         if "extra_cap" not in o.snapshot:
             cap = await hexapi.quote(s.remote, days)
@@ -237,7 +268,41 @@ async def tick(bot):
                 d, jobs, j.id, attempts=j.attempts + 1, error=code, due=now() + delay
             )
             await add(d, logs, action=j.kind, error=code)
+            if (
+                j.kind in ("issue", "extra")
+                and isinstance(e, ProviderError)
+                and (
+                    j.attempts >= 2
+                    or code
+                    in (
+                        "operation_unknown",
+                        "external_user_conflict",
+                        "insufficient_balance",
+                        "max_charge_exceeded",
+                        "trial_channel_required",
+                    )
+                )
+            ):
+                o = await one(d, orders, orders.c.id == j.target)
+                if o:
+                    await notify(
+                        d,
+                        o.uid,
+                        f"delay:{j.kind}:{o.id}",
+                        f"Заказ №{o.id}. {e.public} Повторная оплата не требуется. /paysupport",
+                    )
         return True
+
+
+async def remind(d, sid, uid, end, created, n):
+    days = (end - n + 86399) // 86400
+    if days in (0, 1, 2, 3, 7) and (not days or end - created > days * 86400):
+        body = (
+            f"До окончания подписки №{sid} осталось не более {days * 24} ч."
+            if days
+            else f"Срок подписки №{sid} истёк."
+        )
+        await notify(d, uid, f"expire:{sid}:{end}:{days}", body + " /subscriptions")
 
 
 async def schedule():
@@ -259,7 +324,7 @@ async def schedule():
             d, orders, orders.c.method == "stars", orders.c.status == "pending"
         ):
             await enqueue(d, "star_sync", 0, f"stars:{n // 120}")
-        if env("HEXPARTNERS_API_KEY"):
+        if api_key():
             await enqueue(d, "balance", 0, f"balance:{n // 300}")
         for t, k, conds in [
             (
@@ -296,19 +361,7 @@ async def schedule():
                 )
             )
         ).mappings():
-            days = (s.end - n + 86399) // 86400
-            if days in (0, 1, 3, 7) and (not days or s.end - s.created > days * 86400):
-                await notify(
-                    d,
-                    s.uid,
-                    f"expire:{s.id}:{s.end}:{days}",
-                    (
-                        f"До окончания подписки №{s.id} осталось {days} дн."
-                        if days
-                        else f"Срок подписки №{s.id} истёк."
-                    )
-                    + " /subscriptions",
-                )
+            await remind(d, s.id, s.uid, s.end, s.created, n)
         for b in (
             await d.execute(
                 select(casts).where(

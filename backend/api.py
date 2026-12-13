@@ -25,9 +25,17 @@ from backend.core import (
     rows,
     setting,
 )
-from backend.integrations.hexpartners import ProviderError, hexapi
+from backend.integrations.hexpartners import ProviderError, hexapi, sandbox
 from backend.integrations.payments import adapters, verify_callback
-from backend.sales import catalog, checkout, credit, owned, reconcile, subvalues
+from backend.sales import (
+    catalog,
+    checkout,
+    credit,
+    owned,
+    reconcile,
+    restore_subscriptions,
+    subvalues,
+)
 from backend.schema import (
     devices,
     logs,
@@ -81,7 +89,11 @@ async def guard(req: Request, call_next):
 async def provider_error(req, exc):
     async with db.begin() as d:
         await add(d, logs, action="supplier", error=exc.code)
-    return JSONResponse({"detail": "Сервис временно недоступен"}, 503)
+    return JSONResponse(
+        {"detail": exc.public},
+        429 if exc.code == "rate_limited" else 503,
+        headers={"Retry-After": str(exc.delay)},
+    )
 
 
 from fastapi.exceptions import RequestValidationError
@@ -140,6 +152,7 @@ async def profile(d, u):
             subs.c.devices,
             subs.c.used,
             subs.c.link,
+            subs.c.transition,
             tariffs.c.name,
             tariffs.c.trial,
         )
@@ -150,7 +163,9 @@ async def profile(d, u):
     )
     for s in plans:
         s["link"] = (
-            reveal(s["link"]) if s["status"] == "active" and s["end"] > now() else ""
+            reveal(s["link"])
+            if not s["transition"] and s["status"] == "active" and s["end"] > now()
+            else ""
         )
     requests = await rows(
         d,
@@ -304,13 +319,29 @@ async def hook(kind: str, req: Request, d=D):
             + hmac.new(key.encode(), ts.encode() + b"." + raw, "sha256").hexdigest()
         )
         require(
-            hmac.compare_digest(signature, req.headers.get("x-signature-v2", "")),
+            hmac.compare_digest(
+                signature.encode(), req.headers.get("x-signature-v2", "").encode()
+            ),
             "Неверная подпись",
             401,
         )
-        event = json.loads(raw)
-        event_key = "hex:" + str(event["event_id"])
+        try:
+            event = json.loads(raw)
+        except ValueError:
+            raise HTTPException(400, "Некорректное событие") from None
+        require(
+            isinstance(event, dict)
+            and isinstance(event.get("event"), str)
+            and isinstance(event.get("event_id"), str)
+            and 0 < len(event["event_id"]) <= 128
+        )
+        require(event.get("sandbox", False) is sandbox(), "Другая среда", 401)
+        if event.get("source") == "test":
+            return {"ok": True}
+        event_key = ("hex:sb:" if sandbox() else "hex:") + event["event_id"]
+        require(isinstance(event.get("subscription") or {}, dict))
         remote = (event.get("subscription") or {}).get("subscription_id")
+        require(remote is None or isinstance(remote, str))
         if remote:
             s = await one(d, subs, subs.c.remote == remote)
             if s:
@@ -335,6 +366,11 @@ async def hook(kind: str, req: Request, d=D):
     if o and pid:
         await reconcile(d, o)
     return {"ok": True}
+
+
+@app.post("/api/subscriptions/restore")
+async def restore(d=D, u=U):
+    return await restore_subscriptions(d, u)
 
 
 @app.post("/api/sub/{sid}/{action}")
@@ -363,7 +399,9 @@ async def manage(sid: int, action: str, device: int = 0, d=D, u=U):
     elif action == "invite":
         return {"url": (await hexapi.change(s.remote, "device-enrollment"))["url"]}
     elif action == "confirm":
-        await hexapi.change(s.remote, "device-enrollment/confirm")
+        result = await hexapi.change(s.remote, "device-enrollment/confirm")
+        if result.get("activated") is not True:
+            return {"activated": False}
     else:
         require(action == "sync")
     await edit(d, subs, s.id, **subvalues(await hexapi.info(s.remote)))

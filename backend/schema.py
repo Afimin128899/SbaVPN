@@ -109,6 +109,7 @@ subs = table(
     num("used"),
     num("devices"),
     num("synced"),
+    flag("transition"),
 )
 devices = table(
     "subscription_devices",

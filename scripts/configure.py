@@ -45,7 +45,7 @@ def configure():
     values["POSTGRES_PASSWORD"] = secrets.token_hex(36)
     print("Дальше можно пропускать поля клавишей Enter. Продажи включаются в панели.")
     for key, title in [
-        ("HEXPARTNERS_API_KEY", "HexPartners API key"),
+        ("VPN_API_KEY", "HexPartners API key"),
         ("HEXPARTNERS_WEBHOOK_SECRET", "Секрет подписей HexPartners"),
         ("XROCKET_TOKEN", "xRocket Pay Bearer token"),
         ("LAVE_API_KEY", "Lave Pay API key"),

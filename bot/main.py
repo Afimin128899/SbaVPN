@@ -39,7 +39,14 @@ from backend.core import (
     setting,
 )
 from backend.integrations.hexpartners import ProviderError, hexapi
-from backend.sales import catalog, checkout, owned, stars, subvalues
+from backend.sales import (
+    catalog,
+    checkout,
+    owned,
+    restore_subscriptions,
+    stars,
+    subvalues,
+)
 from backend.schema import orders, refs, subs, tariffs, users
 from backend.wallet import summary
 from bot import icons
@@ -192,6 +199,8 @@ async def page(d, u, key):
                 else "Сейчас нет активной подписки. Выберите тариф или вернитесь к списку подписок для продления. Инструкцию для устройства можно посмотреть заранее."
             )
             row(button("Выбрать тариф", "buy"))
+        if p == "subscriptions":
+            row(button("Найти прежние подписки", "restore"))
         row(mini("Инструкции и устройства", "connect"))
         if (
             p == "subscriptions"
@@ -199,6 +208,14 @@ async def page(d, u, key):
             and buttons[0][0].callback_data.startswith("sub:")
         ):
             row(button("Подключиться", "connect"))
+    elif p == "restore":
+        result = await restore_subscriptions(d, u)
+        title = "Восстановление подписок"
+        text = f"Добавлено подписок: {result['imported']}. Пропущено: {result['skipped']}.\n\nПроверены подписки, связанные с вашим Telegram. Если нужного тарифа нет, обратитесь в поддержку."
+        if result["more"]:
+            text += " Повторите поиск через 30 секунд для следующей группы."
+        row(button("Мои подписки", "subscriptions"), button("Поддержка", "support"))
+        p = "subscriptions"
     elif p == "sub":
         s = await owned(d, u.id, int(args[0]))
         t = await one(d, tariffs, tariffs.c.id == s.tid)
@@ -208,13 +225,15 @@ async def page(d, u, key):
             "frozen": "Приостановлена",
         }.get(s.status, "Уточните статус в поддержке")
         text = f"{t.name} · {status}\n{date(s.created)} — {date(s.end)} · {max(0, (s.end - now() + 86399) // 86400)} дн.\nУстройств: {s.devices} · Расход: {s.used} Б"
-        if s.link and s.status == "active" and s.end > now():
+        if s.transition:
+            text += "\n\nЗавершите переход на новую сеть. В разделе устройств получите приглашение, импортируйте ссылку в VPN-клиент, обновите профиль и нажмите «Проверить переход»."
+        if s.link and not s.transition and s.status == "active" and s.end > now():
             text += "\n\nУже установили клиент? Нажмите «Подключиться» или импортируйте ссылку вручную. Не пересылайте её другим людям."
             link = reveal(s.link)
             row(B(text="Подключиться", url=link))
             if len(link) <= 256:
                 row(B(text="Скопировать ссылку", copy_text=CopyTextButton(text=link)))
-        if not t.trial and s.status != "frozen":
+        if not t.trial and not s.transition and s.status != "frozen":
             row(button("Продлить", f"plan:{t.id}:{s.id}"))
         row(
             mini("QR, устройства и инструкция", "connect"),
@@ -480,11 +499,7 @@ async def route(m, u, key, editing=False):
         async def error(rows, custom):
             await m.answer(detail, reply_markup=K(inline_keyboard=rows))
 
-        detail = (
-            e.detail
-            if isinstance(e, HTTPException)
-            else "Сервис временно недоступен. Попробуйте позже или напишите в поддержку."
-        )
+        detail = e.detail if isinstance(e, HTTPException) else e.public
         await icons.with_icons(
             [[button("Помощь", "support"), button("Меню", "menu")]], error
         )
@@ -523,7 +538,7 @@ async def click(q: CallbackQuery):
         await route(q.message, q.from_user, q.data or "menu", True)
 
 
-VERSION = "0.6.1"
+VERSION = "0.7.0"
 
 
 def is_admin(m):

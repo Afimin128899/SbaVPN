@@ -10,7 +10,7 @@ from aiogram.types import LabeledPrice
 
 from backend.core import env, now, require
 
-from .hexpartners import ProviderError
+from .hexpartners import ProviderError, sandbox
 
 currencies = {
     "stars": "XTR",
@@ -248,11 +248,7 @@ adapters = {
 
 
 def configured(m):
-    if (
-        m == "xrocket"
-        and env("XROCKET_TESTNET") == "1"
-        and not env("HEXPARTNERS_API_KEY", "").startswith("sb_")
-    ):
+    if m == "xrocket" and env("XROCKET_TESTNET") == "1" and not sandbox():
         return False
     if m == "wallet":
         return True

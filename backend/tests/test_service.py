@@ -239,7 +239,8 @@ async def test_sale(monkeypatch):
         assert (await one(d, subs)).end > s.end and await count(d, subs) == 1
 
 
-async def test_hex():
+async def test_hex(monkeypatch):
+    monkeypatch.setenv("VPN_API_KEY", "test_only")
     for status, code in [
         (401, "authorization"),
         (429, "rate_limited"),
@@ -253,6 +254,8 @@ async def test_hex():
         assert e.value.code == code
 
     def handler(r):
+        if r.url.path.endswith("/operations/key"):
+            return httpx.Response(404, json={"error_code": "operation_not_found"})
         assert r.url.path == "/api/v1/vpn/subscriptions"
         assert json.loads(r.content) == dict(
             custom_id="key",
@@ -455,6 +458,7 @@ async def test_admin_totp():
 
 
 async def test_hex_hook(monkeypatch):
+    monkeypatch.setenv("VPN_API_KEY", "test_only")
     monkeypatch.setenv("HEXPARTNERS_WEBHOOK_SECRET", "sample")
     async with db.begin() as d:
         u = await setup(d, monkeypatch)
@@ -1152,3 +1156,219 @@ async def test_auto_stars_markup(monkeypatch):
         }
         assert await count(d, providers, providers.c.enabled) == 1
         assert not await count(d, orders)
+
+
+@pytest.mark.parametrize("failure", ["lost", "slow", "busy"])
+async def test_supplier_recover(monkeypatch, failure):
+    from types import SimpleNamespace
+
+    from backend.integrations.hexpartners import purchase
+
+    monkeypatch.setenv("VPN_API_KEY", "fake_live")
+    monkeypatch.setenv("VPN_BOT_ID", str(uuid4()))
+    snap = dict(trial=False, plan="plan")
+    request = purchase("ref", 2, 87, snap, 42)
+    assert request["body"]["managed_devices"] and request["body"]["telegram_id"] == 42
+    snap["vpn_request"] = request
+    o = SimpleNamespace(snapshot=snap, ref="ref")
+    sent = []
+
+    def handler(r):
+        assert r.headers["authorization"] == "Bearer fake_live"
+        if r.method == "GET":
+            if not sent:
+                return httpx.Response(404, json={"error_code": "operation_not_found"})
+            return httpx.Response(
+                200,
+                json={
+                    "operation": {
+                        "status": "done",
+                        "custom_id": "ref",
+                        "result": {
+                            "custom_id": "ref",
+                            "charged_minor": 87,
+                            "balance_after_minor": 101,
+                            "subscription": {"subscription_id": "s"},
+                        },
+                    }
+                },
+            )
+        sent.append(json.loads(r.content))
+        if failure == "slow":
+            raise httpx.ReadTimeout("timeout")
+        if failure == "busy":
+            return httpx.Response(409, json={"error_code": "operation_in_progress"})
+        return httpx.Response(503, json={"error_code": "upstream_unavailable"})
+
+    c = HexPartnersClient(httpx.MockTransport(handler))
+    for _ in range(2):
+        result = await c.issue(o)
+        assert result["_charge"] == 87 and result["subscription_id"] == "s"
+    assert sent == [request["body"]]
+    monkeypatch.setenv("VPN_API_KEY", "sb_fake")
+    assert "managed_devices" not in purchase("new", 2, 87, snap)["body"]
+    with pytest.raises(ProviderError, match="environment_mismatch"):
+        await c.issue(o)
+
+
+async def test_unknown_and_rate_limit(monkeypatch):
+    def unknown(r):
+        assert r.method == "GET"
+        return httpx.Response(
+            200, json={"operation": {"custom_id": "ref", "status": "unknown"}}
+        )
+
+    with pytest.raises(ProviderError, match="operation_unknown"):
+        await HexPartnersClient(httpx.MockTransport(unknown)).money(
+            "subscriptions", {"custom_id": "ref"}
+        )
+    sleep = AsyncMock()
+    monkeypatch.setattr("backend.integrations.hexpartners.asyncio.sleep", sleep)
+    answers = iter(
+        [
+            httpx.Response(429, headers={"Retry-After": "2"}),
+            httpx.Response(200, json={"spendable_minor": 500}),
+            httpx.Response(
+                403, json={"error_code": "key_read_only", "error": "PRIVATE"}
+            ),
+        ]
+    )
+    c = HexPartnersClient(httpx.MockTransport(lambda r: next(answers)))
+    assert (await c.balance())["spendable_minor"] == 500
+    sleep.assert_awaited_once_with(2)
+    with pytest.raises(ProviderError, match="key_read_only") as ex:
+        await c.balance()
+    assert "PRIVATE" not in ex.value.public
+
+
+async def test_restore_and_transition(monkeypatch):
+    from backend.sales import restore_subscriptions
+
+    v = dict(
+        subscription_id="mine",
+        telegram_id=2,
+        external_user_id=None,
+        plan_uuid="plan",
+        status="active",
+        end_date="2032-01-01T00:00:00Z",
+        devices=2,
+        device_enrollment="transition_pending",
+        subscription_url="https://example.invalid/sub",
+    )
+    monkeypatch.setattr(
+        hexapi,
+        "by_telegram",
+        AsyncMock(
+            return_value=dict(
+                items=[v, dict(v, subscription_id="other", telegram_id=3)], total=2
+            )
+        ),
+    )
+    monkeypatch.setattr(hexapi, "info", AsyncMock(return_value=v))
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+        assert await restore_subscriptions(d, u) == dict(
+            imported=1, skipped=1, more=False
+        )
+        s = await one(d, subs)
+        assert s.transition and reveal(s.link) == v["subscription_url"]
+        _, caption, rows = await page(d, u, "sub:1")
+        assert "переход" in caption and not any(
+            b.url or b.copy_text for r in rows for b in r
+        )
+        with pytest.raises(ProviderError, match="unsupported_for_product"):
+            await checkout(d, u.id, 1, "stars", "mini", renew=s.id)
+
+
+async def test_deposit_before_sale(monkeypatch):
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+        monkeypatch.setattr(
+            hexapi, "balance", AsyncMock(return_value={"spendable_minor": 99})
+        )
+        with pytest.raises(ProviderError, match="insufficient_balance"):
+            await checkout(d, u.id, 1, "stars", "mini")
+        assert not await count(d, orders)
+
+
+async def test_webhook_reminder(monkeypatch):
+    monkeypatch.setenv("HEXPARTNERS_WEBHOOK_SECRET", "sample")
+    monkeypatch.setenv("VPN_API_KEY", "test_only")
+    end = now() + 47 * 3600
+    from datetime import UTC, datetime
+
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+        i = await add(d, subs, uid=u.id, tid=1, remote="s", status="active", end=end)
+        await edit(d, subs, i, created=now() - 7 * 86400)
+    monkeypatch.setattr(
+        hexapi,
+        "info",
+        AsyncMock(
+            return_value=dict(
+                subscription_id="s",
+                status="active",
+                end_date=datetime.fromtimestamp(end, UTC).isoformat(),
+                devices=2,
+            )
+        ),
+    )
+    async with client() as c:
+
+        async def send(sandbox, valid):
+            raw = json.dumps(
+                dict(
+                    event_id="evt",
+                    event="subscription.expires_in_48h",
+                    sandbox=sandbox,
+                    subscription=dict(subscription_id="s"),
+                )
+            ).encode()
+            ts = str(now())
+            sig = hmac.new(
+                b"sample" if valid else b"wrong", ts.encode() + b"." + raw, "sha256"
+            ).hexdigest()
+            return (
+                await c.post(
+                    "/api/hooks/hex",
+                    headers={
+                        "X-Webhook-Timestamp": ts,
+                        "X-Signature-V2": "sha256=" + sig,
+                    },
+                    content=raw,
+                )
+            ).status_code
+
+        assert await send(True, True) == 401
+        assert await send(False, False) == 401
+        assert await send(False, True) == await send(False, True) == 200
+    await tick(None)
+    await schedule()
+    async with db.begin() as d:
+        assert await count(d, notes) == 1 and "48" in (await one(d, notes)).body
+        assert not await count(d, orders)
+
+
+async def test_sandbox_simulate(monkeypatch):
+    def handler(req):
+        if req.method == "GET":
+            return httpx.Response(404, json={"error_code": "operation_not_found"})
+        assert req.headers["x-sandbox-simulate"] == "upstream_unavailable"
+        assert "managed_devices" not in json.loads(req.content)
+        return httpx.Response(
+            503,
+            headers={"Retry-After": "17"},
+            json={"error_code": "upstream_unavailable"},
+        )
+
+    c = HexPartnersClient(httpx.MockTransport(handler))
+    with pytest.raises(ProviderError) as e:
+        await c.money(
+            "subscriptions", dict(custom_id="one"), simulate="upstream_unavailable"
+        )
+    assert e.value.delay == 17
+    monkeypatch.setenv("VPN_API_KEY", "fake_live")
+    with pytest.raises(HTTPException):
+        await c.advance("s", 700)
+    with pytest.raises(HTTPException):
+        await c.call("subscriptions", "POST", {}, simulate="slow")
