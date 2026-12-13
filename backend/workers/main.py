@@ -188,7 +188,15 @@ async def work(d, j, bot):
         values = subvalues(v)
         await edit(d, subs, i, **values)
         if j.key.startswith("hex:") and values["status"] != "frozen":
-            await remind(d, s.id, s.uid, values["end"], s.created, now())
+            await remind(
+                d,
+                s.id,
+                s.uid,
+                values["end"],
+                s.created,
+                now(),
+                confirmed_expired=values["status"] == "expired",
+            )
         return
     o = await one(d, orders, orders.c.id == i, lock=True)
     if k == "invoice":
@@ -294,8 +302,9 @@ async def tick(bot):
         return True
 
 
-async def remind(d, sid, uid, end, created, n):
-    days = (end - n + 86399) // 86400
+async def remind(d, sid, uid, end, created, n, *, confirmed_expired=False):
+    # A webhook may be processed after an outage; deduplicate by subscription term.
+    days = 0 if confirmed_expired and end <= n else (end - n + 86399) // 86400
     if days in (0, 1, 2, 3, 7) and (not days or end - created > days * 86400):
         body = (
             f"До окончания подписки №{sid} осталось не более {days * 24} ч."

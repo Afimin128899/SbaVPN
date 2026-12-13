@@ -99,17 +99,25 @@ class HexPartnersClient:
             for attempt in range(3):
                 if not self.transport:
                     wait = await cache.eval(
-                        """local n=redis.call('time')[1]*1000+math.floor(redis.call('time')[2]/1000)
+                        """local pause=redis.call('pttl',KEYS[2])
+     if pause>=0 then return math.max(1,math.ceil(pause/1000)) end
+     local t=redis.call('time')
+     local n=t[1]*1000+math.floor(t[2]/1000)
      redis.call('zremrangebyscore',KEYS[1],0,n-60000)
-     if redis.call('zcard',KEYS[1])>=58 or redis.call('exists',KEYS[2])==1 then return 1 end
-     redis.call('zadd',KEYS[1],n,ARGV[1]);return 0""",
+     if redis.call('zcard',KEYS[1])>=58 then
+       local oldest=redis.call('zrange',KEYS[1],0,0,'WITHSCORES')
+       return math.max(1,math.ceil((tonumber(oldest[2])+60000-n)/1000))
+     end
+     redis.call('zadd',KEYS[1],n,ARGV[1])
+     redis.call('pexpire',KEYS[1],60000)
+     return 0""",
                         2,
                         prefix + "rate",
                         prefix + "pause",
                         __import__("uuid").uuid4().hex,
                     )
                     if wait:
-                        raise ProviderError("rate_limited", 60)
+                        raise ProviderError("rate_limited", wait)
                 try:
                     r = await client.request(
                         method, base + "/api/v1/vpn/" + path, json=body
@@ -135,7 +143,18 @@ class HexPartnersClient:
                     if r.status_code == 429:
                         delay = max(1, delay or 60)
                         if not self.transport:
-                            await cache.set(prefix + "pause", "1", ex=delay)
+                            # Concurrent 429s must not shorten a longer provider cooldown.
+                            delay = await cache.eval(
+                                """local ms=tonumber(ARGV[1])*1000
+     local existing=redis.call('pttl',KEYS[1])
+     if existing<ms then
+       redis.call('psetex',KEYS[1],ms,'1')
+     end
+     return math.ceil(math.max(ms,existing)/1000)""",
+                                1,
+                                prefix + "pause",
+                                delay,
+                            )
                         if method == "GET" and attempt < 2 and delay <= 2:
                             await asyncio.sleep(delay)
                             continue
