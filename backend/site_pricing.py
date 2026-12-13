@@ -13,6 +13,7 @@ from backend.integrations.payments import configured, units
 from backend.schema import audit, providers, tariffs
 
 credentials = {
+    "wallet": ("SBP_INSTRUCTIONS",),
     "xrocket": ("XROCKET_TOKEN", "XROCKET_WEBHOOK_SECRET"),
     "usdt": ("CRYPTO_TOKEN",),
     "lave": ("LAVE_API_KEY", "LAVE_WEBHOOK_SECRET"),
@@ -20,11 +21,12 @@ credentials = {
 
 
 class SitePricing(BaseModel):
-    methods: list[Literal["xrocket", "usdt", "lave"]] = Field(
-        min_length=1, max_length=3
+    methods: list[Literal["wallet", "xrocket", "usdt", "lave"]] = Field(
+        min_length=1, max_length=4
     )
     markup: int = Field(ge=0, le=1000, strict=True)
     usdt_per_usd: Decimal | None = Field(default=None, gt=0, le=100, decimal_places=6)
+    rub_per_usd: Decimal | None = Field(default=None, gt=0, le=10000, decimal_places=4)
     quote: str = Field("", max_length=64)
     model_config = {"extra": "forbid"}
 
@@ -64,7 +66,14 @@ def sale_prices(cost, policy):
     usd = Decimal(cost) * (100 + policy.markup) / 10000
     result = {}
     for method in set(policy.methods):
-        if method == "lave":
+        if method == "wallet":
+            require(policy.rub_per_usd, "Укажите расчётный курс ₽ за 1 USD")
+            result[method] = int(
+                (usd * policy.rub_per_usd * units["RUB"]).to_integral_value(
+                    rounding=ROUND_CEILING
+                )
+            )
+        elif method == "lave":
             cents = int((usd * 100).to_integral_value(rounding=ROUND_CEILING))
             if 10 <= cents <= 1000000:
                 result[method] = cents

@@ -40,11 +40,16 @@ async def setup(args):
         user = await one(d, users, users.c.tg == int(owner), ~users.c.blocked)
         require(user, "Отправьте /start боту с первого аккаунта ADMIN_IDS")
         methods = args.methods or [
-            row["method"] for row in statuses if not row["missing"]
+            row["method"]
+            for row in statuses
+            if not row["missing"] and (row["method"] != "wallet" or args.rub_per_usd)
         ]
         require(methods, "Нет настроенных способов оплаты сайта")
         policy = SitePricing(
-            methods=methods, markup=args.markup, usdt_per_usd=args.usdt_per_usd
+            methods=methods,
+            markup=args.markup,
+            usdt_per_usd=args.usdt_per_usd,
+            rub_per_usd=args.rub_per_usd,
         )
         summary = await publish_prices(d, user.id, policy, preview=True)
         for t in summary["plans"]:
@@ -84,10 +89,11 @@ if __name__ == "__main__":
     parser.add_argument(
         "--usdt-per-usd", help="Заданный продавцом коэффициент цены USDT к USD"
     )
+    parser.add_argument("--rub-per-usd", help="Заданный продавцом курс ₽ за 1 USD")
     parser.add_argument("--apply", action="store_true")
     try:
         asyncio.run(setup(parser.parse_args()))
     except HTTPException as e:
         raise SystemExit(e.detail)
     except ValidationError:
-        raise SystemExit("Проверьте наценку и коэффициент USDT.")
+        raise SystemExit("Проверьте наценку и курс выбранной валюты.")

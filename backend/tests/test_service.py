@@ -1778,6 +1778,7 @@ async def test_site_payments_setup_and_separation(monkeypatch):
         assert all(
             m["enabled"] and m["plans"] == 2 and not m["missing"]
             for m in await payment_status(d)
+            if m["method"] in policy.methods
         )
         assert (await one(d, tariffs, tariffs.c.id == 2)).prices == dict(
             wallet=12900, usdt=1580000, lave=114, xrocket=1140000

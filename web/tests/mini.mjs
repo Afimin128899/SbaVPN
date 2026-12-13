@@ -48,8 +48,23 @@ const account = {
   tickets: [],
   topups: [],
   invited: 0,
+  ref: "https://t.me/SbaTestBot?start=ref_fixture",
+  referral: {
+    percent: 10,
+    currency: "RUB",
+    hold: 7,
+    available: 51000,
+    pending: 900,
+    reserved: 0,
+    minimum: 50000,
+    ticket: null,
+  },
   used_trials: [],
-  wallet: { text: "100 ₽", kopecks: 10000 },
+  wallet: {
+    text: "100 ₽",
+    kopecks: 10000,
+    fx: { rate: "83", date: "2026-12-12", updated: 1709000000 },
+  },
 };
 const subscription = (id, tariff) => ({
   ...tariff,
@@ -114,6 +129,26 @@ try {
           ? json(me)
           : route.fulfill({ status: 401, json: {} });
 
+      if (path === "/api/payout") {
+        assert.deepEqual(route.request().postDataJSON(), {
+          method: "crypto",
+          expected: 51000,
+        });
+        me = {
+          ...me,
+          referral: {
+            ...me.referral,
+            available: 0,
+            reserved: 51000,
+            ticket: 77,
+          },
+          tickets: [
+            { id: 77, category: "Вывод · Криптовалюта", closed: false },
+          ],
+        };
+        return json(77);
+      }
+      if (path === "/api/tickets/77") return json([]);
       if (path === "/api/sessions" || path === "/api/admin/support_tickets")
         return json([]);
       if (path === "/api/admin/dashboard")
@@ -165,7 +200,12 @@ try {
           return json({
             quote: "preview-site",
             amount: plans[0].prices[body.method],
-            currency: body.method === "lave" ? "USD" : "USDT",
+            currency:
+              body.method === "wallet"
+                ? "RUB"
+                : body.method === "lave"
+                  ? "USD"
+                  : "USDT",
             extra: 0,
           });
         }
@@ -424,7 +464,7 @@ try {
   plans = [
     {
       ...tariffs.find((t) => t.id === 30),
-      prices: { usdt: 1140000, lave: 114, xrocket: 1140000 },
+      prices: { wallet: 9900, usdt: 1140000, lave: 114, xrocket: 1140000 },
     },
   ];
   await page.setViewportSize({ width: 390, height: 844 });
@@ -432,9 +472,10 @@ try {
   await button("Выбрать").click();
   await button(/xRocket/).waitFor();
   await check("payments");
-  assert.equal(await page.locator(".site-methods button").count(), 3);
+  assert.equal(await page.locator(".site-methods button").count(), 4);
   assert.match(await button(/Crypto Pay/).innerText(), /1,14 USDT/);
   for (const [label, m] of [
+    [/Рубли/, "wallet"],
     [/Crypto Pay/, "usdt"],
     [/xRocket/, "xrocket"],
     [/Lave Pay/, "lave"],
@@ -444,6 +485,20 @@ try {
     await button("Оформить заказ").waitFor();
     assert.equal(orders.at(-1).method, m);
   }
+  await page.goto("https://app.test/#profile");
+  await page.locator(".wallet").waitFor();
+  assert.equal(await page.getByText(/Курс ЦБ|проверено/).count(), 0);
+  await page.goto("https://app.test/#referral");
+  await page.getByText(/Вы получаете 10%/).waitFor();
+  await page.getByText(/Минимум для заявки: 500 ₽/).waitFor();
+  await page.getByLabel("Способ вывода").selectOption("crypto");
+  page.once("dialog", async (dialog) => dialog.accept());
+  await button("Отправить заявку").click();
+  await page.waitForURL(/#support$/);
+  await page.getByText(/Вывод · Криптовалюта/).waitFor();
+  console.log(
+    "Referral percentage, exact payout method and hidden FX quote OK",
+  );
   await page.setViewportSize({ width: 1024, height: 820 });
   await page.goto("https://app.test/admin/");
   await page.getByText(/Оплата на сайте/).click();

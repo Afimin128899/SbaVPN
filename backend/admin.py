@@ -20,6 +20,7 @@ from backend.core import (
 )
 from backend.integrations.hexpartners import hexapi
 from backend.integrations.payments import currencies
+from backend.referrals import review_payout
 from backend.sales import checkout, credit, subvalues
 from backend.schema import (
     admins,
@@ -33,6 +34,7 @@ from backend.schema import (
     logs,
     orders,
     payments,
+    payouts,
     promos,
     providers,
     refs,
@@ -63,6 +65,7 @@ tables = [
     tariffs,
     orders,
     payments,
+    payouts,
     events,
     providers,
     refs,
@@ -270,6 +273,8 @@ class Action(BaseModel):
 async def act(op: str, b: Action, d=D, u=A):
     i, v = b.id, b.data
     await add(d, audit, uid=u.id, action=op, target=str(i))
+    if op in ("payout_paid", "payout_reject"):
+        return await review_payout(d, u.id, i, op == "payout_paid")
     if op in ("approve_sbp", "reject_sbp"):
         return await review(
             d,
@@ -362,10 +367,16 @@ async def act(op: str, b: Action, d=D, u=A):
         else:
             await add(d, assets, section=v["section"], file=v["file"])
     elif op in ("rates", "content", "referral"):
+        if op == "referral":
+            require(
+                isinstance(v.get("currency", ""), str)
+                and (not v.get("percent") or v.get("currency") in currencies.values()),
+                "Укажите валюту для реферального процента",
+            )
         if op != "content":
             require(
                 all(
-                    isinstance(n, int) and 0 <= n <= 10**15
+                    type(n) is int and 0 <= n <= 10**15
                     for k, n in v.items()
                     if k != "currency"
                 )

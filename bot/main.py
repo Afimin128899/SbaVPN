@@ -41,6 +41,7 @@ from backend.core import (
     setting,
 )
 from backend.integrations.hexpartners import ProviderError, hexapi
+from backend.referrals import referral_info, request_payout
 from backend.sales import (
     available_trial,
     catalog,
@@ -52,6 +53,7 @@ from backend.sales import (
     used_trials,
 )
 from backend.schema import orders, refs, subs, tariffs, users
+from backend.wallet import display as wallet_amount
 from backend.wallet import summary
 from bot import icons
 from bot.storefront import activation, details, period, shop, shop_caption, traffic
@@ -168,14 +170,14 @@ async def page(d, u, key):
         p = "buy"
     elif p == "balance":
         w = await summary(d, u.id)
-        text = f"Баланс SbaVPN · {w['text']}\n\nВ Telegram подписки оплачиваются звёздами. Выберите тариф и откройте счёт. Если звёзд не хватает, Telegram предложит пополнить их при оплате.\n\nЗвёзды и рублёвый баланс учитываются отдельно."
+        text = f"Баланс SbaVPN · {wallet_amount(w['kopecks'], None)}\n\nВ Telegram подписки оплачиваются звёздами. Выберите тариф и откройте счёт. Если звёзд не хватает, Telegram предложит пополнить их при оплате.\n\nЗвёзды и рублёвый баланс учитываются отдельно."
         row(button("Выбрать тариф", "buy"))
         row(mini("История платежей", "history"), button("Помощь", "support"))
         p = "payment"
     elif p == "profile":
         text = f"{u.name} · ID {u.tg}\nС нами с {date(u.created)} · Аккаунт активен\nБонусы: {u.bonus}\nПриглашено: {await count(d, refs, refs.c.parent == u.id)}"
         w = await summary(d, u.id)
-        text += "\nБаланс: " + w["text"]
+        text += "\nБаланс: " + wallet_amount(w["kopecks"], None)
         active = await count(
             d, subs, subs.c.uid == u.id, subs.c.status == "active", subs.c.end > now()
         )
@@ -422,16 +424,52 @@ async def page(d, u, key):
         )
     elif p == "referral":
         link = f"https://t.me/{env('BOT_USERNAME')}?start=ref_{u.invite}"
-        row(B(text="Скопировать ссылку", copy_text=CopyTextButton(text=link)))
-        text = f"Отправьте другу личную ссылку\n\nhttps://t.me/{env('BOT_USERNAME')}?start=ref_{u.invite}\nПриглашено: {await count(d, refs, refs.c.parent == u.id)} · Бонусы: {u.bonus}"
-        cfg = await setting(d, "referral")
-        text += "\n\nДругу нужно впервые запустить бота по вашей ссылке. "
-        if cfg:
-            text += f"Бонусы начисляются за подходящие оплаченные заказы. Срок ожидания в днях: {cfg.get('hold', 0)}."
-            if cfg.get("percent"):
-                text += f"\nВознаграждение: {cfg['percent']}% для платежей в {cfg.get('currency', '')}."
+        r = await referral_info(d, u.id)
+        invited = await count(d, refs, refs.c.parent == u.id)
+        text = f"Друг должен впервые запустить бота по вашей ссылке:\n{link}\n\nПриглашено: {invited}"
+        if r["percent"] and r["currency"] == "RUB":
+            text += f"\nВы получаете {r['percent']}% с подходящих покупок друзей в рублях на сайте."
+        elif r["percent"] and r["currency"]:
+            text += f"\nВознаграждение: {r['percent']}% за платежи в {r['currency']}. Это не рублёвый баланс для вывода."
         else:
-            text += "Сейчас начисление новых бонусов не настроено."
+            text += "\nПроцент пока не настроен."
+        if r["hold"]:
+            text += f"\nОжидание начисления: {r['hold']} дн."
+        text += (
+            f"\n\nДоступно к выводу: {wallet_amount(r['available'], None)}"
+            f"\nОжидает начисления: {wallet_amount(r['pending'], None)}"
+            "\nВывод от 500 ₽ через СБП или криптой. Заявку проверяет поддержка."
+        )
+        if u.bonus:
+            text += f"\nБонусные баллы (отдельно): {u.bonus}"
+        row(B(text="Скопировать ссылку", copy_text=CopyTextButton(text=link)))
+        if r["ticket"]:
+            text += f"\nЗаявка №{r['ticket']} уже на проверке."
+            row(mini("Открыть поддержку", "support"))
+        elif r["available"] >= r["minimum"]:
+            row(
+                button("Вывести через СБП", "refpay:sbp"),
+                button("Вывести криптой", "refpay:crypto"),
+            )
+    elif p in ("refpay", "refconfirm"):
+        require(args and args[0] in ("sbp", "crypto"))
+        method = args[0]
+        label = "СБП" if method == "sbp" else "криптовалюта"
+        if p == "refconfirm":
+            require(len(args) == 2 and args[1].isascii() and args[1].isdigit())
+            ticket = await request_payout(d, u.id, method, int(args[1]))
+            text = f"Заявка №{ticket} передана в поддержку. Перевод не отправлен. Поддержка уточнит детали в обращении."
+            row(mini("Открыть поддержку", "support"))
+        else:
+            r = await referral_info(d, u.id)
+            require(
+                not r["ticket"] and r["available"] >= r["minimum"],
+                "Вывод доступен от 500 ₽. Проверьте сумму и открытые заявки.",
+            )
+            text = f"Способ: {label}.\nСумма: {wallet_amount(r['available'], None)}.\nПодтвердите резервирование суммы и отправку заявки в поддержку. Реквизиты указывайте только в этом обращении к поддержке."
+            row(button("Подтвердить заявку", f"refconfirm:{method}:{r['available']}"))
+        row(button("К реферальной программе", "referral"))
+        p = "referral"
     elif p in ("paysupport", "support", "help"):
         if p == "support":
             text = "Выберите тему или создайте обращение. В обращении укажите устройство, что вы пытались сделать и на каком шаге возникла ошибка.\n\nНе отправляйте коды входа и ссылки подписки."
@@ -597,7 +635,7 @@ async def click(q: CallbackQuery):
         await route(q.message, q.from_user, q.data or "menu", True)
 
 
-VERSION = "0.9.2"
+VERSION = "0.9.3"
 
 
 def is_admin(m):

@@ -27,10 +27,10 @@ from backend.core import (
 )
 from backend.integrations.hexpartners import ProviderError, hexapi, sandbox
 from backend.integrations.payments import adapters, verify_callback
+from backend.referrals import referral_info, request_payout
 from backend.sales import (
     catalog,
     checkout,
-    credit,
     owned,
     reconcile,
     restore_subscriptions,
@@ -42,6 +42,7 @@ from backend.schema import (
     logs,
     messages,
     orders,
+    payouts,
     promos,
     refs,
     subs,
@@ -197,7 +198,7 @@ async def profile(d, u):
         topups=requests,
         subscriptions=plans,
         used_trials=await used_trials(d, u.id),
-        minimum=(await setting(d, "referral")).get("minimum", 0),
+        referral=await referral_info(d, u.id),
         invited=await count(d, refs, refs.c.parent == u.id),
         ref="https://t.me/" + env("BOT_USERNAME") + "?start=ref_" + u.invite,
         orders=await rows(
@@ -236,20 +237,15 @@ async def profile(d, u):
     )
 
 
+class PayoutRequest(BaseModel):
+    method: str = Field(pattern="^(sbp|crypto)$")
+    expected: int | None = Field(default=None, strict=True, ge=50000)
+    model_config = {"extra": "forbid"}
+
+
 @app.post("/api/payout")
-async def payout(d=D, u=U):
-    user = await one(d, users, users.c.id == u.id, lock=True)
-    threshold = (await setting(d, "referral")).get("minimum", 0)
-    require(threshold and user.bonus >= threshold, "Недостаточный баланс")
-    await credit(d, u.id, -user.bonus, "payout_request")
-    return await message(
-        d,
-        u.id,
-        Message(
-            category="Выплата",
-            body=f"Зарезервировано бонусов для выплаты: {user.bonus}. Ожидаю проверки.",
-        ),
-    )
+async def payout(b: PayoutRequest, d=D, u=U):
+    return await request_payout(d, u.id, b.method, b.expected)
 
 
 @app.get("/api/me")
@@ -465,6 +461,11 @@ async def reply(b: Message, d=D, u=A):
 @app.post("/api/tickets/{i}/close")
 async def close(i: int, d=D, u=U):
     require(await one(d, tickets, tickets.c.id == i, tickets.c.uid == u.id))
+    require(
+        not await one(d, payouts, payouts.c.ticket == i, payouts.c.status == "pending"),
+        "Дождитесь решения по заявке на вывод",
+        409,
+    )
     await edit(d, tickets, i, closed=True)
 
 

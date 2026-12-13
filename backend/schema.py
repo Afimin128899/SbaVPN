@@ -161,6 +161,7 @@ rewards = table(
     num("amount"),
     num("release"),
     flag("paid"),
+    Column("rub_kopecks", BigInteger, nullable=False, default=0, server_default="0"),
     UniqueConstraint("oid"),
 )
 ledger = table("balance_transactions", fk("uid"), num("amount"), c("reason"))
@@ -188,6 +189,28 @@ uses = table(
     UniqueConstraint("oid"),
 )
 tickets = table("support_tickets", fk("uid"), c("category"), flag("closed"))
+payouts = table(
+    "referral_payouts",
+    fk("uid"),
+    Column(
+        "ticket", Integer, ForeignKey("support_tickets.id"), nullable=False, unique=True
+    ),
+    c("method"),
+    num("amount"),
+    c("status"),
+    fk("reviewer", "users", True),
+    num("reviewed"),
+    CheckConstraint("method IN ('sbp', 'crypto')"),
+    CheckConstraint("status IN ('pending', 'paid', 'rejected')"),
+    CheckConstraint("amount >= 50000"),
+)
+Index(
+    "one_open_payout",
+    payouts.c.uid,
+    unique=True,
+    postgresql_where=payouts.c.status == "pending",
+    sqlite_where=payouts.c.status == "pending",
+)
 messages = table(
     "support_messages",
     fk("ticket", "support_tickets"),

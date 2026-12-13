@@ -38,7 +38,7 @@ export const currency = {
 };
 export const labels = {
   stars: "Telegram Stars",
-  wallet: "С баланса",
+  wallet: "Рубли · с баланса СБП",
   xrocket: "xRocket · USDT",
   lave: "Lave Pay · USD",
   review: "Ручная проверка",

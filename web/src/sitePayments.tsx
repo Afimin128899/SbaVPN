@@ -73,10 +73,12 @@ export function SitePaymentSetup({
   const [selected, setSelected] = useState<string[]>([]),
     [markup, setMarkup] = useState("30"),
     [ratio, setRatio] = useState("1"),
+    [rubRate, setRubRate] = useState(""),
     [review, setReview] = useState<Review>(),
     [pending, setPending] = useState(false),
     [result, setResult] = useState("");
   const convert = selected.some((m) => currency[m] === "USDT");
+  const rubles = selected.includes("wallet");
   function reset() {
     setReview(undefined);
     setResult("");
@@ -92,6 +94,7 @@ export function SitePaymentSetup({
         markup: Number(markup),
         usdt_per_usd: convert ? ratio.replace(",", ".") : null,
         quote: review?.quote || "",
+        ...(rubles ? { rub_per_usd: rubRate.replace(",", ".") } : {}),
       });
       if (!review) setReview(updated);
       else {
@@ -113,7 +116,7 @@ export function SitePaymentSetup({
   }
   return (
     <details className="site-pricing">
-      <summary>Оплата на сайте · xRocket, Crypto Pay, Lave Pay</summary>
+      <summary>Оплата на сайте · СБП, xRocket, Crypto Pay, Lave Pay</summary>
       <p>
         Проверьте доступы и адреса вебхуков в кабинетах провайдеров. Сервер
         показывает наличие настроек. Приём платежей проверяется отдельно.
@@ -144,10 +147,16 @@ export function SitePaymentSetup({
                 {row.missing.length > 0 && (
                   <span>Проверьте в .env — {row.missing.join(", ")}</span>
                 )}
-                <code>
-                  {location.origin}/api/hooks/
-                  {row.method === "usdt" ? "crypto" : row.method}
-                </code>
+                {row.method === "wallet" ? (
+                  <span>
+                    Пополнение СБП проверяет владелец, вебхук не нужен.
+                  </span>
+                ) : (
+                  <code>
+                    {location.origin}/api/hooks/
+                    {row.method === "usdt" ? "crypto" : row.method}
+                  </code>
+                )}
               </span>
             </label>
           ))}
@@ -167,6 +176,21 @@ export function SitePaymentSetup({
                 }}
               />
             </label>
+            {rubles && (
+              <label>
+                ₽ за 1 USD · расчётный курс продавца
+                <input
+                  inputMode="decimal"
+                  pattern="[0-9]+([.,][0-9]{1,4})?"
+                  required
+                  value={rubRate}
+                  onChange={(e) => {
+                    reset();
+                    setRubRate(e.target.value);
+                  }}
+                />
+              </label>
+            )}
             {convert && (
               <label>
                 USDT за 1 USD · коэффициент продавца
@@ -187,8 +211,8 @@ export function SitePaymentSetup({
         <p>
           Мастер добавит недостающие цены для активных платных тарифов без
           скидки. Существующие цены сохранятся. После подтверждения выбранные
-          способы оплаты включатся и для ранее настроенных цен. Коэффициент USDT
-          задаётся вручную.
+          способы оплаты включатся и для ранее настроенных цен. Расчётные курсы
+          задаются вручную; действующие цены не меняются.
         </p>
         {review && (
           <div className="site-preview">

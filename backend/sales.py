@@ -21,6 +21,7 @@ from backend.core import (
     seal,
     setting,
 )
+from backend.referrals import percent
 from backend.schema import (
     events,
     ledger,
@@ -535,12 +536,8 @@ async def fulfill(d, o):
 async def reward(d, o):
     r = await one(d, refs, refs.c.uid == o.uid)
     cfg = await setting(d, "referral")
-    if (
-        not r
-        or not cfg
-        or not o.amount
-        or not await one(d, payments, payments.c.oid == o.id)
-    ):
+    payment = await one(d, payments, payments.c.oid == o.id)
+    if not r or not cfg or not o.amount or not payment:
         return
     parent = await one(d, users, users.c.id == r.parent, lock=True)
     if parent.blocked or await count(d, rewards, rewards.c.oid == o.id):
@@ -554,22 +551,34 @@ async def reward(d, o):
         d,
         payments.join(orders),
         orders.c.uid == o.uid,
-        payments.c.id < (await one(d, payments, payments.c.oid == o.id)).id,
+        payments.c.id < payment.id,
     )
     bonus = (
         cfg.get("fixed", 0)
         + (cfg.get("first", 0) if first else 0)
         + (cfg.get("renew", 0) if o.renew else 0)
     )
+    rub_kopecks = 0
     if cfg.get("currency") == o.currency:
-        bonus += o.amount * cfg.get("percent", 0) // 100
-    if bonus:
+        percentage = o.amount * percent(cfg) // 100
+        if o.currency == "RUB":
+            # Never convert Stars, crypto, fixed points or pre-migration bonuses.
+            if (
+                o.status == "issued"
+                and payment.currency == "RUB"
+                and payment.amount == o.amount
+            ):
+                rub_kopecks = percentage
+        else:
+            bonus += percentage
+    if bonus or rub_kopecks:
         i = await add(
             d,
             rewards,
             uid=r.parent,
             oid=o.id,
             amount=bonus,
+            rub_kopecks=rub_kopecks,
             release=now() + 86400 * cfg.get("hold", 0),
         )
         await enqueue(d, "release", i, due=now() + 86400 * cfg.get("hold", 0))

@@ -138,7 +138,13 @@ function Login({ pub, done }) {
     </form>
   );
 }
-function Ticket({ i, staff = false, closed = false, reload = async () => {} }) {
+function Ticket({
+  i,
+  staff = false,
+  closed = false,
+  canClose = true,
+  reload = async () => {},
+}) {
   const [list, set] = useState<any[]>([]),
     url = staff ? "admin/messages/" : "tickets/";
   async function load() {
@@ -197,7 +203,7 @@ function Ticket({ i, staff = false, closed = false, reload = async () => {} }) {
           <button>Отправить</button>
         </form>
       )}
-      {!staff && !!i && !closed && (
+      {!staff && !!i && !closed && canClose && (
         <button
           onClick={async () => {
             await api("tickets/" + i + "/close", {});
@@ -260,23 +266,12 @@ function SessionList() {
 }
 function Wallet({ me, reload }) {
   const [sending, setSending] = useState(false);
-  const w = me.wallet,
-    rate = w.fx;
+  const w = me.wallet;
   const pending = me.topups.find((t) => t.status === "pending");
   return (
     <section className="wallet">
       <small>БАЛАНС</small>
-      <h2>{w.text}</h2>
-      <p>
-        {rate
-          ? "1 $ = " +
-            rate.rate +
-            " ₽ · ЦБ РФ на " +
-            rate.date +
-            " · проверено " +
-            new Date(rate.updated * 1000).toLocaleString("ru")
-          : "Курс ЦБ РФ временно недоступен"}
-      </p>
+      <h2>{(w.kopecks / 100).toLocaleString("ru")} ₽</h2>
       <button onClick={reload}>Обновить данные</button>
       {!mini && me.sbp_enabled && (
         <details open={!!pending}>
@@ -360,6 +355,94 @@ function Wallet({ me, reload }) {
     </section>
   );
 }
+function Referral({ me, reload, go, copy }) {
+  const [method, selectMethod] = useState<"sbp" | "crypto">("sbp");
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState("");
+  const r = me.referral;
+  const rubles = (n: number) => (n / 100).toLocaleString("ru") + " ₽";
+  return (
+    <article>
+      <h3>Приглашено: {me.invited}</h3>
+      <p>Друг должен впервые запустить бота по вашей ссылке.</p>
+      <p>{me.ref}</p>
+      <button onClick={() => copy(me.ref)}>Скопировать ссылку</button>
+      {r && (
+        <>
+          <p>
+            {r.percent && r.currency
+              ? r.currency === "RUB"
+                ? `Вы получаете ${r.percent}% с подходящих покупок друзей в рублях на сайте.`
+                : `Вознаграждение: ${r.percent}% за платежи в ${r.currency}. Это не рублёвый баланс для вывода.`
+              : "Процент пока не настроен."}
+            {r.hold > 0 && ` Ожидание начисления: ${r.hold} дн.`}
+          </p>
+          <p>
+            Доступно к выводу: {rubles(r.available)} · Ожидается:{" "}
+            {rubles(r.pending)}
+          </p>
+          {!!me.user.bonus && <p>Бонусные баллы (отдельно): {me.user.bonus}</p>}
+          <p>
+            Минимум для заявки: {rubles(r.minimum)}. Вывод через СБП или
+            криптой, по заявке в поддержку.
+          </p>
+          {r.ticket ? (
+            <p>
+              Заявка №{r.ticket} · Зарезервировано {rubles(r.reserved)} ·{" "}
+              <button onClick={() => go("support")}>Открыть поддержку</button>
+            </p>
+          ) : (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (sending || r.available < r.minimum) return;
+                if (
+                  !confirm(
+                    `Зарезервировать ${rubles(r.available)} и отправить заявку в поддержку?`,
+                  )
+                )
+                  return;
+                setError("");
+                setSending(true);
+                try {
+                  await api("payout", { method, expected: r.available });
+                  await reload();
+                  go("support");
+                } catch (e) {
+                  setError(e.message);
+                } finally {
+                  setSending(false);
+                }
+              }}
+            >
+              <label>
+                Способ вывода
+                <select
+                  value={method}
+                  disabled={sending}
+                  onChange={(e) =>
+                    selectMethod(e.target.value === "crypto" ? "crypto" : "sbp")
+                  }
+                >
+                  <option value="sbp">СБП</option>
+                  <option value="crypto">Криптовалюта</option>
+                </select>
+              </label>
+              <button
+                className="primary"
+                disabled={sending || r.available < r.minimum}
+              >
+                Отправить заявку
+              </button>
+              {error && <p role="alert">{error}</p>}
+            </form>
+          )}
+        </>
+      )}
+    </article>
+  );
+}
+
 function App() {
   const [duration, Duration] = useState(0),
     [seats, Seats] = useState(0),
@@ -1129,8 +1212,8 @@ function App() {
                 )}
                 {method === "wallet" && (
                   <p>
-                    Доступно: {me.wallet.text} ·{" "}
-                    <a href="#profile">Пополнить баланс</a>
+                    Доступно: {(me.wallet.kopecks / 100).toLocaleString("ru")} ₽
+                    · <a href="#profile">Пополнить баланс</a>
                   </p>
                 )}
                 {quote && (
@@ -1284,42 +1367,18 @@ function App() {
                 <summary>
                   #{t.id} · {t.category} · {t.closed ? "Закрыто" : "Открыто"}
                 </summary>
-                <Ticket i={t.id} reload={reload} closed={t.closed} />
+                <Ticket
+                  i={t.id}
+                  reload={reload}
+                  closed={t.closed}
+                  canClose={me.referral?.ticket !== t.id}
+                />
               </details>
             ))}
           </>
         );
       case "referral":
-        return (
-          <article>
-            <h3>
-              Приглашено: {me.invited} · Бонусы: {me.user.bonus}
-            </h3>
-            <p>{me.ref}</p>
-            {me.minimum > 0 && (
-              <>
-                <p>Минимум для заявки: {me.minimum}</p>
-                <button
-                  disabled={me.user.bonus < me.minimum}
-                  onClick={async () => {
-                    if (
-                      confirm(
-                        "Зарезервировать весь баланс для выплаты через поддержку?",
-                      )
-                    ) {
-                      await api("payout", {});
-                      await reload();
-                      go("support");
-                    }
-                  }}
-                >
-                  Запросить выплату
-                </button>
-              </>
-            )}
-            <button onClick={() => copy(me.ref)}>Скопировать ссылку</button>
-          </article>
-        );
+        return <Referral me={me} reload={reload} go={go} copy={copy} />;
       case "promo":
         return (
           <article>

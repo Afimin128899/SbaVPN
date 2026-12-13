@@ -52,7 +52,7 @@ from backend.schema import (
     tariffs,
     users,
 )
-from backend.wallet import refresh_rate
+from backend.wallet import display, refresh_rate
 from bot import icons
 from bot.storefront import activation
 
@@ -174,7 +174,15 @@ async def work(d, j, bot):
     if k == "release":
         r = await one(d, rewards, rewards.c.id == i, lock=True)
         if not r.paid and r.release <= now():
-            await credit(d, r.uid, r.amount, "referral")
+            if r.amount:
+                await credit(d, r.uid, r.amount, "referral")
+            if r.rub_kopecks:
+                await notify(
+                    d,
+                    r.uid,
+                    f"referral-rub:{r.id}",
+                    "Зачислено за приглашение: " + display(r.rub_kopecks, None),
+                )
             await edit(d, rewards, i, paid=True)
         return
     if k == "star_sync":

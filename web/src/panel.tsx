@@ -46,7 +46,6 @@ const actions = {
       first: 0,
       renew: 0,
       hold: 0,
-      minimum: 0,
       limit: 0,
     },
   ],
@@ -86,6 +85,8 @@ const actions = {
 };
 export function Panel({ Ticket }) {
   const [sbp, selectSbp] = useState<any>();
+  const [payout, selectPayout] = useState<any>();
+  const [payoutBusy, setPayoutBusy] = useState(false);
   const [stats, S] = useState<any>(),
     [name, N] = useState("support_tickets"),
     [q, Q] = useState(""),
@@ -216,10 +217,13 @@ export function Panel({ Ticket }) {
             F("");
             U("");
             T(null);
+            selectPayout(null);
           }}
         >
           {stats?.resources?.map((k) => (
-            <option key={k}>{k}</option>
+            <option key={k} value={k}>
+              {k === "referral_payouts" ? "Реферальные выплаты" : k}
+            </option>
           ))}
         </select>
         <input
@@ -272,6 +276,7 @@ export function Panel({ Ticket }) {
                 onClick={() => {
                   if (name === "sbp_requests") selectSbp(x);
                   else if (name === "support_tickets") T(x);
+                  else if (name === "referral_payouts") selectPayout(x);
                   else if (["tariffs", "promo_codes"].includes(name)) {
                     const { id, created, ...rest } = x;
                     choose(name, id, rest);
@@ -352,6 +357,72 @@ export function Panel({ Ticket }) {
           ) : (
             sbp.status
           )}
+        </article>
+      )}
+      {name === "referral_payouts" && payout && (
+        <article key={payout.id}>
+          <h3>
+            Заявка №{payout.ticket} ·{" "}
+            {payout.method === "sbp" ? "СБП" : "Криптовалюта"} ·{" "}
+            {(payout.amount / 100).toLocaleString("ru")} ₽
+          </h3>
+          <p>
+            {
+              {
+                pending: "На проверке",
+                paid: "Отмечена выплаченной",
+                rejected: "Отклонена",
+              }[payout.status]
+            }
+          </p>
+          <p>
+            Эти кнопки не отправляют деньги. Отмечайте выплату только после
+            фактического перевода.
+          </p>
+          {payout.status === "pending" && (
+            <div className="row">
+              {["paid", "reject"].map((action) => (
+                <button
+                  key={action}
+                  disabled={payoutBusy}
+                  onClick={async () => {
+                    const paid = action === "paid";
+                    if (
+                      !confirm(
+                        paid
+                          ? "Подтвердить, что перевод уже выполнен?"
+                          : "Отклонить заявку и снять резерв?",
+                      )
+                    )
+                      return;
+                    setPayoutBusy(true);
+                    try {
+                      await api("admin/action/payout_" + action, {
+                        id: payout.ticket,
+                      });
+                      selectPayout(null);
+                      await load();
+                      await dashboard();
+                    } catch (e) {
+                      alert(e.message);
+                    } finally {
+                      setPayoutBusy(false);
+                    }
+                  }}
+                >
+                  {action === "paid"
+                    ? "Отметить выплаченной"
+                    : "Отклонить заявку"}
+                </button>
+              ))}
+            </div>
+          )}
+          <Ticket
+            key={payout.ticket}
+            staff
+            i={payout.ticket}
+            closed={payout.status !== "pending"}
+          />
         </article>
       )}
       {ticket && (
