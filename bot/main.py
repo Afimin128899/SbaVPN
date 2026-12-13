@@ -2,7 +2,8 @@ import asyncio
 from datetime import UTC, datetime
 
 from aiogram import Bot, Dispatcher, F
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
+from aiogram.filters import Command
 from aiogram.types import (
     BotCommand,
     CallbackQuery,
@@ -38,6 +39,7 @@ from backend.integrations.hexpartners import ProviderError, hexapi
 from backend.sales import catalog, checkout, owned, stars, subvalues
 from backend.schema import orders, refs, subs, tariffs, users
 from backend.wallet import summary
+from bot import icons
 
 dp = Dispatcher()
 commands = dict(
@@ -64,15 +66,11 @@ def mini(text, path):
 
 def menu():
     return [
-        [button("👑 Купить подписку", "buy")],
-        [
-            button("👤 Мой профиль", "profile"),
-            button("🔑 Мои подписки", "subscriptions"),
-        ],
-        [button("🌐 Подключиться", "connect"), mini("📱 Mini App", "home")],
-        [button("🎁 Пригласить друга", "referral"), button("🎟 Промокод", "promo")],
-        [button("💬 Поддержка", "support"), button("⚙️ Настройки", "settings")],
-        [button("📢 Новости", "news")],
+        [B(text="Купить VPN", callback_data="buy", style="primary")],
+        [mini("Открыть приложение", "home")],
+        [button("Мои подписки", "subscriptions"), button("Баланс и оплата", "balance")],
+        [button("Промокод", "promo"), button("Пригласить друзей", "referral")],
+        [button("Мой профиль", "profile"), button("Помощь", "support")],
     ]
 
 
@@ -91,8 +89,26 @@ async def page(d, u, key):
         buttons.append(list(bs))
 
     if p in ("start", "menu", "home"):
-        return "home", "Добро пожаловать в SbaVPN! Выберите раздел.", menu()
-    if p == "profile":
+        w = await summary(d, u.id)
+        return (
+            "home",
+            (
+                "<b>Добро пожаловать в SbaVPN</b>\n\n"
+                "Подключите VPN за три шага\n"
+                "▸ Выберите тариф\n"
+                "▸ Установите приложение для своего устройства\n"
+                "▸ Добавьте ссылку из раздела «Мои подписки»\n\n"
+                f"<b>Баланс</b>  {w['text']}"
+            ),
+            menu(),
+        )
+    if p == "balance":
+        w = await summary(d, u.id)
+        text = f"Баланс SbaVPN · {w['text']}\n\nВ Telegram подписки оплачиваются звёздами. Выберите тариф и откройте счёт. Если звёзд не хватает, Telegram предложит пополнить их при оплате.\n\nЗвёзды и рублёвый баланс учитываются отдельно."
+        row(button("Выбрать тариф", "buy"))
+        row(mini("История платежей", "history"), button("Помощь", "support"))
+        p = "payment"
+    elif p == "profile":
         text = f"{u.name} · ID {u.tg}\nС нами с {date(u.created)} · Аккаунт активен\nБонусы: {u.bonus}\nПриглашено: {await count(d, refs, refs.c.parent == u.id)}"
         w = await summary(d, u.id)
         text += (
@@ -105,6 +121,7 @@ async def page(d, u, key):
             )
         )
         row(button("Подписки", "subscriptions"), mini("Платежи", "history"))
+        row(button("Настройки", "settings"), button("Новости", "news"))
         row(button("Код для входа на сайт", "login"))
     elif p in ("subscriptions", "connect"):
         text = "Выберите подписку"
@@ -126,6 +143,8 @@ async def page(d, u, key):
             text = "У вас пока нет подписок."
             row(button("Выбрать тариф", "buy"))
         row(mini("Инструкции и устройства", "connect"))
+        if p == "subscriptions":
+            row(button("Подключиться", "connect"))
     elif p == "sub":
         s = await owned(d, u.id, int(args[0]))
         t = await one(d, tariffs, tariffs.c.id == s.tid)
@@ -147,12 +166,18 @@ async def page(d, u, key):
         await edit(d, subs, s.id, **subvalues(await hexapi.info(s.remote)))
         return await page(d, u, "sub:" + args[0])
     elif p == "buy":
-        text = "Выберите тариф, срок и число устройств"
+        text = "Выберите подписку\n\nСрок и количество устройств указаны для каждого тарифа. Перед оплатой можно применить промокод."
         for t in await catalog(d, "mini"):
             if t["trial"] or "stars" in t["prices"]:
+                price = (
+                    "Пробный"
+                    if t["trial"]
+                    else str(t["prices"]["stars"] * (100 - t["discount"]) // 100)
+                    + " ⭐"
+                )
                 row(
                     button(
-                        f"{t['name']} · {t['days']} дн. · {t['devices']} устр.",
+                        f"{t['name']} · {t['days']} дн. · {t['devices']} устр. · {price}",
                         "plan:" + str(t["id"]),
                     )
                 )
@@ -220,7 +245,9 @@ async def page(d, u, key):
         await cache.set("input:" + str(u.id), "promo", ex=180)
         text = "Отправьте промокод следующим сообщением и выберите тариф. Для сброса отправьте «-»."
     elif p == "referral":
-        text = f"https://t.me/{env('BOT_USERNAME')}?start=ref_{u.invite}\nПриглашено: {await count(d, refs, refs.c.parent == u.id)} · Бонусы: {u.bonus}"
+        link = f"https://t.me/{env('BOT_USERNAME')}?start=ref_{u.invite}"
+        row(B(text="Скопировать ссылку", copy_text=CopyTextButton(text=link)))
+        text = f"Отправьте другу личную ссылку\n\nhttps://t.me/{env('BOT_USERNAME')}?start=ref_{u.invite}\nПриглашено: {await count(d, refs, refs.c.parent == u.id)} · Бонусы: {u.bonus}"
     elif p in ("paysupport", "support", "help"):
         text = "Для подключения импортируйте ссылку в совместимый VPN-клиент. Не передавайте ссылку другим людям."
         row(mini("Создать обращение", "support"), mini("Инструкции", "connect"))
@@ -262,6 +289,8 @@ async def display(m, u, key, editing):
                 protect_content=True,
             )
             return
+        if key != "input":
+            await cache.delete("input:" + str(user.id))
         if key == "input" and await cache.getdel("input:" + str(user.id)):
             if m.text == "-":
                 await cache.delete("promo:" + str(user.id))
@@ -272,28 +301,45 @@ async def display(m, u, key, editing):
         file = root / (await manifest(d))[section]
     ck = f"photo:{m.bot.id}:{file.name}:{file.stat().st_mtime_ns}"
     cached = await cache.get(ck)
-    for photo in ([cached] if cached else []) + [FSInputFile(file)]:
-        try:
-            kb = K(inline_keyboard=buttons)
-            if editing:
-                r = await m.edit_media(
-                    InputMediaPhoto(media=photo, caption=text), reply_markup=kb
-                )
-            else:
-                r = await m.answer_photo(photo, caption=text, reply_markup=kb)
-            if isinstance(r, Message) and r.photo:
-                await cache.set(ck, r.photo[-1].file_id)
-            return
-        except TelegramBadRequest as e:
-            if "not modified" in e.message:
-                return
-            if not isinstance(photo, str):
+    mode = "HTML" if section == "home" else None
+
+    async def send(custom):
+        kb = K(inline_keyboard=icons.decorate(buttons, custom))
+        for photo in ([cached] if cached else []) + [FSInputFile(file)]:
+            try:
                 if editing:
-                    await m.answer_photo(
-                        FSInputFile(file), caption=text, reply_markup=kb
+                    return await m.edit_media(
+                        InputMediaPhoto(media=photo, caption=text, parse_mode=mode),
+                        reply_markup=kb,
                     )
-                else:
-                    raise
+                return await m.answer_photo(
+                    photo, caption=text, parse_mode=mode, reply_markup=kb
+                )
+            except TelegramBadRequest as exc:
+                error = exc.message.lower()
+                if "not modified" in error:
+                    return
+                if (
+                    "message to edit not found" in error
+                    or "message can't be edited" in error
+                ):
+                    return await m.answer_photo(
+                        photo, caption=text, parse_mode=mode, reply_markup=kb
+                    )
+                if isinstance(photo, str) and (
+                    "file" in error or "identifier" in error
+                ):
+                    continue
+                raise
+
+    try:
+        r = await send(True)
+    except TelegramBadRequest:
+        if not icons.ids:
+            raise
+        r = await send(False)
+    if isinstance(r, Message) and r.photo:
+        await cache.set(ck, r.photo[-1].file_id)
 
 
 async def route(m, u, key, editing=False):
@@ -345,6 +391,34 @@ async def click(q: CallbackQuery):
         await route(q.message, q.from_user, q.data or "menu", True)
 
 
+@dp.message(Command("icons"))
+async def publish_icons(m: Message):
+    if m.chat.type != "private" or str(m.from_user.id) not in env(
+        "ADMIN_IDS", ""
+    ).replace(" ", "").split(","):
+        return
+    try:
+        link = await icons.load_icons(m.bot, m.from_user.id)
+    except TelegramAPIError as exc:
+        await m.answer(
+            "Telegram не подключил набор. Проверьте права и повторите /icons. "
+            + exc.message[:160]
+        )
+        return
+    if not icons.ids:
+        await m.answer("Telegram не вернул ID эмодзи. Проверьте набор " + link)
+        return
+    try:
+        await m.answer(
+            f"Набор SbaVPN · {len(icons.ids)} иконок\n{link}\nОткройте /start для обновления меню.",
+            reply_markup=K(inline_keyboard=icons.decorate(menu())),
+        )
+    except TelegramBadRequest:
+        await m.answer(
+            f"Набор создан, но Telegram отклонил кнопки. Проверьте Premium владельца бота или дополнительное имя на Fragment и MINI_APP_URL.\n{link}"
+        )
+
+
 @dp.message(F.text)
 async def msg(m: Message):
     await route(
@@ -358,6 +432,10 @@ async def msg(m: Message):
 
 async def main():
     async with Bot(env("BOT_TOKEN")) as bot:
+        try:
+            await icons.load_icons(bot)
+        except TelegramAPIError:
+            pass  # No set until the owner runs /icons.
         await bot.set_my_commands(
             [BotCommand(command=k, description=v) for k, v in commands.items()]
         )

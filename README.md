@@ -202,3 +202,15 @@ cd web
 npm ci
 npm run build
 ```
+
+### Серебристые эмодзи на кнопках Telegram
+
+1. Укажите Telegram ID владельца в ADMIN_IDS в .env. Вызовите в личном чате с ботом /icons. Первый вызов публикует 22 PNG из bot/emoji как доступный по ссылке набор SbaSilver_by_<имя бота>, принадлежащий вызвавшему администратору. Не удаляйте набор и не меняйте назначенные эмодзи.
+2. Бот получает ID через getStickerSet при запуске и при повторном /icons. После подключения отправьте /start. Старые сообщения обновятся при навигации.
+3. Для показа [иконок кнопок](https://core.telegram.org/bots/api#inlinekeyboardbutton) нужен Telegram Premium у владельца бота или дополнительное имя бота с Fragment. При отказе API меню отправляется с обычными эмодзи. Цвет кнопки «Купить VPN» задаёт тема Telegram (primary). Используйте свежий клиент Telegram.
+
+Обновление только бота с версии 0.4 из каталога проекта
+```bash
+git pull --ff-only && docker compose build migrate && docker compose up -d --no-deps --force-recreate bot
+```
+Команда build migrate собирает общий образ Python. Она не запускает миграции и не перезапускает Nginx.

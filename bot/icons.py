@@ -1,0 +1,93 @@
+"""Publish the bundled artwork only on an administrator's explicit command."""
+
+from pathlib import Path
+
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.types import FSInputFile, InputSticker
+
+files = sorted(Path(__file__).with_name("emoji").glob("*.png"))
+symbols = dict(
+    zip(
+        [p.stem[3:] for p in files],
+        "🌀⚡📚📶♾🏠🔄👤⚙🖥💳👛🎁👑🎧✅❌🕒🔑📱🔔🎟",
+        strict=True,
+    )
+)
+ids = {}
+
+
+async def load_icons(bot, owner=None):
+    username = (await bot.me()).username
+    name = "SbaSilver_by_" + username
+    try:
+        pack = await bot.get_sticker_set(name)
+    except TelegramBadRequest as exc:
+        if not owner or "stickerset_invalid" not in exc.message.lower():
+            raise
+        await bot.create_new_sticker_set(
+            user_id=owner,
+            name=name,
+            title="SbaVPN · Silver",
+            sticker_type="custom_emoji",
+            stickers=[
+                InputSticker(
+                    sticker=FSInputFile(p),
+                    format="static",
+                    emoji_list=[symbols[p.stem[3:]]],
+                )
+                for p in files
+            ],
+        )
+        pack = await bot.get_sticker_set(name)
+    # Match the associated emoji, even if the owner reordered the pack.
+    by_symbol = {
+        s.emoji.replace("\ufe0f", ""): s.custom_emoji_id
+        for s in pack.stickers
+        if s.emoji and s.custom_emoji_id
+    }
+    ids.clear()
+    ids.update({k: by_symbol[v] for k, v in symbols.items() if v in by_symbol})
+    return "https://t.me/addemoji/" + name
+
+
+actions = dict(
+    buy="crown",
+    subscriptions="key",
+    balance="wallet",
+    promo="promo",
+    referral="gift",
+    profile="profile",
+    support="support",
+    connect="signal",
+    news="bell",
+    settings="settings",
+    menu="home",
+    plan="layers",
+    pay="card",
+    sync="arrows",
+    login="key",
+    order="clock",
+    sub="key",
+    toggle="settings",
+    help="support",
+)
+apps = dict(
+    home="logo", plans="layers", connect="devices", support="support", history="card"
+)
+
+
+def decorate(rows, custom=True):
+    def icon(b):
+        action = (b.callback_data or "").split(":")[0]
+        key = actions.get(action)
+        if b.web_app:
+            key = apps.get(b.web_app.url.split("?page=")[-1])
+        if b.copy_text:
+            key = "layers"
+        if not key:
+            return b
+        if custom and ids.get(key):
+            return b.model_copy(update={"icon_custom_emoji_id": ids[key]})
+        return b.model_copy(update={"text": symbols[key] + " " + b.text})
+
+    return [[icon(b) for b in row] for row in rows]

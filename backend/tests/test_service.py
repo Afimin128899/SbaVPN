@@ -130,6 +130,7 @@ async def test_navigation():
         assert await count(d, refs) == 0
         for k in [
             "menu",
+            "balance",
             "profile",
             "buy",
             "subscriptions",
@@ -881,3 +882,79 @@ async def test_installer(tmp_path, monkeypatch):
     assert "DOMAIN=test.invalid" in old.decode()
     configure()
     assert output.read_bytes() == old
+
+
+async def test_silver_pack(monkeypatch):
+    from types import SimpleNamespace
+
+    from aiogram.exceptions import TelegramBadRequest
+
+    from bot import icons
+    from bot.main import menu, publish_icons
+
+    monkeypatch.setattr(icons, "ids", {})
+    monkeypatch.setenv("ADMIN_IDS", "42")
+    bot = AsyncMock()
+    bot.me.return_value = SimpleNamespace(username="TestBot")
+    m = SimpleNamespace(
+        chat=SimpleNamespace(type="private"),
+        from_user=SimpleNamespace(id=1),
+        bot=bot,
+        answer=AsyncMock(),
+    )
+    await publish_icons(m)
+    bot.me.assert_not_called()
+    pack = SimpleNamespace(
+        stickers=[
+            SimpleNamespace(emoji=s, custom_emoji_id=str(i + 1))
+            for i, s in enumerate(icons.symbols.values())
+        ][::-1]
+    )
+    bot.get_sticker_set.side_effect = [
+        TelegramBadRequest(method=None, message="Bad Request: STICKERSET_INVALID"),
+        pack,
+        pack,
+    ]
+    m.from_user.id = 42
+    await publish_icons(m)
+    args = bot.create_new_sticker_set.call_args.kwargs
+    assert args["sticker_type"] == "custom_emoji" and len(args["stickers"]) == 22
+    assert all(
+        f.read_bytes()[16:24] == bytes.fromhex("0000006400000064") for f in icons.files
+    )
+    icons.ids.clear()
+    await icons.load_icons(bot)
+    bot.create_new_sticker_set.assert_awaited_once()
+    rows = icons.decorate(menu())
+    assert [len(r) for r in rows] == [1, 1, 2, 2, 2]
+    assert rows[0][0].style == "primary" and rows[0][0].icon_custom_emoji_id == "14"
+    assert all(b.icon_custom_emoji_id for row in rows for b in row)
+    assert icons.decorate(menu(), False)[0][0].text == "👑 Купить VPN"
+
+
+async def test_emoji_denied(monkeypatch):
+    from types import SimpleNamespace
+
+    from aiogram.exceptions import TelegramBadRequest
+
+    from bot import icons
+    from bot.main import display
+
+    monkeypatch.setattr(icons, "ids", {"crown": "123"})
+    m = SimpleNamespace(
+        bot=SimpleNamespace(id=42),
+        answer_photo=AsyncMock(
+            side_effect=[TelegramBadRequest(method=None, message="invalid emoji"), None]
+        ),
+    )
+    await display(
+        m, SimpleNamespace(id=777, first_name="Joe", username=None), "start", False
+    )
+    first, second = m.answer_photo.call_args_list
+    assert (
+        first.kwargs["reply_markup"].inline_keyboard[0][0].icon_custom_emoji_id == "123"
+    )
+    assert (
+        second.kwargs["reply_markup"].inline_keyboard[0][0].icon_custom_emoji_id is None
+    )
+    assert "0.00 ₽" in second.kwargs["caption"]
