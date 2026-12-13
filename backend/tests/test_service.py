@@ -1068,3 +1068,49 @@ async def test_icon_probe(monkeypatch, accepted):
     await msg(m)
     assert ("без ID" in m.answer.call_args.args[0]) is not accepted
     assert json.loads(await cache.get("icons:888")) == {"home": "999"}
+
+
+async def test_catalog_cli(monkeypatch):
+    from scripts.tariffs import setup as configure
+
+    monkeypatch.setenv("ADMIN_IDS", "42")
+    async with db.begin() as d:
+        u = await register(d, 42, "Admin")
+    paid = dict(
+        plan_uuid="p",
+        name="Стандарт",
+        days=30,
+        devices=2,
+        price_minor=87,
+        managed_devices_available=True,
+    )
+    trial = dict(plan_uuid="t", days=1, devices=1, available=True)
+    monkeypatch.setattr(
+        hexapi, "plans", AsyncMock(return_value=dict(plans=[paid], trial=trial))
+    )
+    first = iter(["да", "100", ""])
+    await configure(lambda _: next(first))
+    async with db.begin() as d:
+        assert await count(d, tariffs) == 2 and not await count(
+            d, tariffs, tariffs.c.enabled
+        )
+        assert not await count(d, providers)
+    second = iter(["да", "0", "100", "да"])
+    await configure(lambda _: next(second))
+    await configure(lambda _: pytest.fail("Unexpected price prompt"))
+    async with db.begin() as d:
+        assert await count(d, tariffs, tariffs.c.enabled) == 2
+        assert (await one(d, tariffs, tariffs.c.plan == "p")).prices == {"stars": 100}
+        assert (await one(d, providers, providers.c.name == "stars")).enabled
+        assert not await count(d, subs)
+        assert (
+            len(
+                [
+                    b
+                    for r in (await page(d, u, "buy"))[2]
+                    for b in r
+                    if (b.callback_data or "").startswith("plan:")
+                ]
+            )
+            == 2
+        )

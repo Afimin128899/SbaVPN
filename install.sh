@@ -62,4 +62,7 @@ if [[ -t 0 ]]; then
 fi
 echo "Команда создания владельца — sudo docker compose exec backend python -m scripts.admin $owner"
 echo "Сохраните .env отдельно в защищённом месте. Для входа запросите /login у бота."
-echo "Импортируйте тарифы HexPartners и настройте цены и способы оплаты в панели."
+if [[ -t 0 ]] && read -r -p "Импортировать тарифы HexPartners и выбрать цены? [y/N] " answer && [[ "$answer" =~ ^(y|Y|да|Да)$ ]]; then
+ docker compose exec backend python -m scripts.tariffs || echo "Повторите настройку тарифов отдельно."
+fi
+echo "Настройка тарифов — docker compose exec backend python -m scripts.tariffs"

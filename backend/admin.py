@@ -298,25 +298,7 @@ async def act(op: str, b: Action, d=D, u=A):
         else:
             i = await add(d, table, **x.model_dump())
     elif op == "import":
-        data = await hexapi.plans()
-        for p in data["plans"] + (
-            [data["trial"]] if data.get("trial", {}).get("available") else []
-        ):
-            trial = p == data.get("trial")
-            if not trial and not p["managed_devices_available"]:
-                continue
-            if not await one(d, tariffs, tariffs.c.plan == p["plan_uuid"]):
-                await add(
-                    d,
-                    tariffs,
-                    plan=p["plan_uuid"],
-                    days=p["days"],
-                    devices=p["devices"],
-                    name=p["name"],
-                    cost=p.get("price_minor", 0),
-                    traffic=p.get("traffic_limit_bytes") or 0,
-                    trial=trial,
-                )
+        await import_catalog(d)
     elif op in ("block", "unblock"):
         require(i != u.id)
         await edit(d, users, i, blocked=op == "block")
@@ -388,3 +370,34 @@ async def act(op: str, b: Action, d=D, u=A):
     else:
         raise HTTPException(404)
     return {"id": i}
+
+
+async def import_catalog(d):
+    """Import drafts; only return plans still matching current supplier terms."""
+    data = await hexapi.plans()
+    trial = data.get("trial") or {}
+    available = []
+    for p in data["plans"] + ([trial] if trial.get("available") else []):
+        free = p is trial
+        if not free and not p["managed_devices_available"]:
+            continue
+        terms = dict(
+            plan=p["plan_uuid"],
+            days=p["days"],
+            devices=p["devices"],
+            cost=p.get("price_minor", 0) if free else p["price_minor"],
+            traffic=p.get("traffic_limit_bytes") or 0,
+            trial=free,
+        )
+        t = await one(d, tariffs, tariffs.c.plan == terms["plan"])
+        if not t:
+            i = await add(
+                d,
+                tariffs,
+                name=p.get("name") or ("Пробный период" if free else "VPN"),
+                **terms,
+            )
+            t = await one(d, tariffs, tariffs.c.id == i)
+        if all(t[k] == v for k, v in terms.items()) and (not free or t.cost == 0):
+            available.append(dict(t))
+    return available
