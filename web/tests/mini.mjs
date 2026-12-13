@@ -79,6 +79,7 @@ try {
   let plans = tariffs;
   let me = account;
   let failLogin = false;
+  let signedSite = false;
   await page.route("**/*", async (route) => {
     const url = new URL(route.request().url()),
       path = url.pathname;
@@ -109,14 +110,65 @@ try {
           : json({});
       }
       if (path === "/api/me")
-        return route.request().headers()["x-sba"] === "mini"
+        return signedSite || route.request().headers()["x-sba"] === "mini"
           ? json(me)
           : route.fulfill({ status: 401, json: {} });
 
-      if (path === "/api/sessions") return json([]);
+      if (path === "/api/sessions" || path === "/api/admin/support_tickets")
+        return json([]);
+      if (path === "/api/admin/dashboard")
+        return json({
+          resources: ["support_tickets"],
+          files: [],
+          site_payments: [
+            { method: "xrocket", enabled: false, missing: [], plans: 0 },
+            { method: "usdt", enabled: false, missing: [], plans: 0 },
+            {
+              method: "lave",
+              enabled: false,
+              missing: ["LAVE_API_KEY"],
+              plans: 0,
+            },
+          ],
+        });
+      if (path === "/api/admin/site-prices") {
+        const data = route.request().postDataJSON();
+        assert.equal(data.markup, 30);
+        assert.equal(data.usdt_per_usd, "1");
+        assert.deepEqual(data.methods, ["xrocket", "usdt"]);
+        assert.equal(
+          data.quote,
+          url.searchParams.get("preview") === "true" ? "" : "pricing",
+        );
+        return json({
+          quote: "pricing",
+          updated: 1,
+          methods: data.methods,
+          plans: [
+            {
+              id: 30,
+              name: "Стандарт",
+              days: 30,
+              devices: 2,
+              prices: {},
+              new: { usdt: 1140000, xrocket: 1140000 },
+            },
+          ],
+        });
+      }
       if (path === "/api/order") {
         const body = route.request().postDataJSON();
         orders.push(body);
+        if (route.request().headers()["x-sba"] === "site") {
+          assert.equal(url.searchParams.get("preview"), "true");
+          assert.equal(body.quote, "");
+          return json({
+            quote: "preview-site",
+            amount: plans[0].prices[body.method],
+            currency: body.method === "lave" ? "USD" : "USDT",
+            extra: 0,
+          });
+        }
         assert.equal(route.request().headers()["x-sba"], "mini");
         if (url.searchParams.get("preview") === "true") {
           if (body.code === "BAD")
@@ -368,7 +420,44 @@ try {
   await page.getByText("Администрирование").waitFor();
   assert.equal(await page.locator(".mini").count(), 0);
 
+  signedSite = true;
+  plans = [
+    {
+      ...tariffs.find((t) => t.id === 30),
+      prices: { usdt: 1140000, lave: 114, xrocket: 1140000 },
+    },
+  ];
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("https://app.test/#plans");
+  await button("Выбрать").click();
+  await button(/xRocket/).waitFor();
+  await check("payments");
+  assert.equal(await page.locator(".site-methods button").count(), 3);
+  assert.match(await button(/Crypto Pay/).innerText(), /1,14 USDT/);
+  for (const [label, m] of [
+    [/Crypto Pay/, "usdt"],
+    [/xRocket/, "xrocket"],
+    [/Lave Pay/, "lave"],
+  ]) {
+    await button(label).click();
+    await button("Рассчитать стоимость").click();
+    await button("Оформить заказ").waitFor();
+    assert.equal(orders.at(-1).method, m);
+  }
+  await page.setViewportSize({ width: 1024, height: 820 });
+  await page.goto("https://app.test/admin/");
+  await page.getByText(/Оплата на сайте/).click();
+  assert.ok(
+    await page.getByRole("checkbox", { name: /Lave Pay/ }).isDisabled(),
+  );
+  await page.getByRole("checkbox", { name: /xRocket/ }).check();
+  await page.getByRole("checkbox", { name: /Crypto Pay/ }).check();
+  await button("Проверить цены").click();
+  await button("Опубликовать цены и включить оплату").waitFor();
+  await button("Опубликовать цены и включить оплату").click();
+  await page.getByText(/Оплата включена/).waitFor();
   assert.deepEqual(problems, []);
+  console.log("Site payment buttons and owner pricing preview OK");
   console.log(
     "Mini App OK: 5 viewports, plans, lifetime, trial, renewal, promo, invoice, SDK Back, activation links, account, errors",
   );

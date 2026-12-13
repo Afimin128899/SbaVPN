@@ -28,6 +28,7 @@ import {
   file,
 } from "./shared";
 import { Panel } from "./panel";
+import { SiteMethods, siteMethods } from "./sitePayments";
 import {
   MiniFrame,
   MiniHome,
@@ -600,11 +601,14 @@ function App() {
       </main>
     );
   const pick = (t, renew = null) => {
-    if (!t || (mini && !t.trial && !t.prices.stars))
+    if (
+      !t ||
+      (!t.trial && (mini ? !t.prices.stars : !siteMethods(t.prices).length))
+    )
       return E("Тариф временно недоступен");
     C({ ...t, renew });
     Q(null);
-    F(t.trial ? "free" : mini ? "stars" : Object.keys(t.prices)[0]);
+    F(t.trial ? "free" : mini ? "stars" : siteMethods(t.prices)[0]);
     go("buy");
   };
   const available = mini ? eligiblePlans(plans, me) : [];
@@ -670,7 +674,7 @@ function App() {
               (!seats || seats === t.devices),
           )
           .map((t) => {
-            const m = Object.keys(t.prices)[0];
+            const m = siteMethods(t.prices)[0];
             return (
               <article key={t.id}>
                 <small>
@@ -689,6 +693,13 @@ function App() {
                         )
                       : "Оплата недоступна"}
                 </h3>
+                {!t.trial && m && (
+                  <p className="site-hint">
+                    {siteMethods(t.prices)
+                      .map((key) => labels[key].split(" · ")[0])
+                      .join(" / ")}
+                  </p>
+                )}
                 {(t.trial || m) && (
                   <button className="primary" onClick={() => pick(t)}>
                     Выбрать <ArrowUpRight />
@@ -1093,22 +1104,21 @@ function App() {
                 <p>Устройств: {choice.devices}</p>
                 {!choice.trial && (
                   <>
-                    <select
-                      value={method}
-                      required
-                      onChange={(e) => {
-                        F(e.target.value);
+                    <SiteMethods
+                      prices={choice.prices}
+                      discount={choice.discount}
+                      method={method}
+                      disabled={sending}
+                      choose={(m) => {
+                        F(m);
                         Q(null);
+                        E("");
                       }}
-                    >
-                      {Object.keys(choice.prices).map((m) => (
-                        <option key={m} value={m}>
-                          {labels[m]}
-                        </option>
-                      ))}
-                    </select>
+                    />
                     <input
                       placeholder="Промокод"
+                      maxLength={64}
+                      disabled={sending}
                       value={code}
                       onChange={(e) => {
                         K(e.target.value);
@@ -1125,8 +1135,8 @@ function App() {
                 )}
                 {quote && (
                   <h3>
-                    Итого: {money(quote.amount, quote.currency)} · +
-                    {quote.extra} дн.
+                    Итого · {money(quote.amount, quote.currency)}
+                    {quote.extra > 0 && " · +" + daysText(quote.extra)}
                   </h3>
                 )}
                 <button className="primary" disabled={sending}>
@@ -1153,6 +1163,7 @@ function App() {
                 {order.name} · {money(order.amount, order.currency)}
               </h3>
             )}
+            {!mini && labels[order?.method] && <p>{labels[order.method]}</p>}
             {order?.status === "pending" && (
               <p>
                 {order.expires * 1000 < Date.now()

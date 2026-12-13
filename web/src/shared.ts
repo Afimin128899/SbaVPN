@@ -9,7 +9,14 @@ export async function api(path: string, body?: unknown) {
     body: JSON.stringify(body),
   });
   const x = await r.json().catch(() => ({}));
-  if (!r.ok) throw Error(x.detail || "Сервис временно недоступен");
+  if (!r.ok)
+    throw Error(
+      typeof x.detail === "string"
+        ? x.detail
+        : r.status === 422
+          ? "Проверьте введённые данные"
+          : "Сервис временно недоступен",
+    );
   return x;
 }
 export const dt = (n: number) => new Date(n * 1000).toLocaleDateString("ru");
@@ -35,8 +42,8 @@ export const labels = {
   xrocket: "xRocket · USDT",
   lave: "Lave Pay · USD",
   review: "Ручная проверка",
-  ton: "TON",
-  usdt: "USDT",
+  ton: "Crypto Pay · TON",
+  usdt: "Crypto Pay · USDT",
   pending: "Ожидает оплаты",
   issued: "Выдано",
   paid: "Выдаём подписку",

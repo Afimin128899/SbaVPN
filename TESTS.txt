@@ -1,3 +1,5 @@
 No new upgrade operations detected.
-...................................................                      [100%]
-51 passed in 10.24s
+....................................................                     [100%]
+52 passed in 10.09s
+Site payment buttons and owner pricing preview OK
+Mini App OK: 5 viewports, plans, lifetime, trial, renewal, promo, invoice, SDK Back, activation links, account, errors

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
-import { api } from "./shared";
+import { api, labels } from "./shared";
+import { SitePaymentSetup } from "./sitePayments";
 const actions = {
   import: ["Импортировать тарифы", {}],
   tariffs: [
@@ -160,13 +161,29 @@ export function Panel({ Ticket }) {
           Заявки СБП · {stats.pending_sbp}
         </button>
       )}
+      {stats?.site_payments && (
+        <SitePaymentSetup
+          status={stats.site_payments}
+          refresh={async () => {
+            await dashboard();
+            await load();
+          }}
+        />
+      )}
       {stats?.backup && (
         <DatabaseBackup backup={stats.backup} refresh={dashboard} />
       )}
       <div className="cards">
         {Object.entries(stats || {})
           .filter(
-            ([k]) => !["files", "resources", "sales", "backup"].includes(k),
+            ([k]) =>
+              ![
+                "files",
+                "resources",
+                "sales",
+                "backup",
+                "site_payments",
+              ].includes(k),
           )
           .map(([k, v]) => (
             <article key={k}>
@@ -485,7 +502,7 @@ function Fields({ data, onChange, op, files }) {
               <div className="row">
                 {modes.map((m) => (
                   <label key={m}>
-                    {m}
+                    {labels[m]}
                     <input
                       type="number"
                       min="1"
@@ -503,7 +520,9 @@ function Fields({ data, onChange, op, files }) {
             ) : options ? (
               <select value={v} onChange={(e) => set(k, e.target.value)}>
                 {options.map((x) => (
-                  <option key={x}>{x}</option>
+                  <option key={x} value={x}>
+                    {op === "provider" ? labels[x] : x}
+                  </option>
                 ))}
               </select>
             ) : typeof v === "boolean" ? (

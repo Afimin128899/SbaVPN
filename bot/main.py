@@ -598,7 +598,7 @@ async def click(q: CallbackQuery):
         await route(q.message, q.from_user, q.data or "menu", True)
 
 
-VERSION = "0.9.1"
+VERSION = "0.9.2"
 
 
 def is_admin(m):

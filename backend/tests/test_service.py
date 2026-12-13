@@ -1802,3 +1802,98 @@ async def test_site_payments_setup_and_separation(monkeypatch):
         await publish_prices(d, u.id, policy, preview=False)
         assert await count(d, providers) == 4
         assert await count(d, orders) == 0
+
+
+async def test_site_pricing_owner_and_invoice_jobs(monkeypatch):
+    from fastapi import Response
+
+    from backend.auth import session
+    from backend.integrations.payments import adapters
+    from backend.workers.main import work
+
+    for key in (
+        "XROCKET_TOKEN",
+        "LAVE_API_KEY",
+        "LAVE_WEBHOOK_SECRET",
+        "XROCKET_WEBHOOK_SECRET",
+    ):
+        monkeypatch.setenv(key, "fixture-not-for-clients")
+
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+        cookies = {}
+        for uid, role in ((1, "owner"), (2, "support")):
+            rid = await add(d, roles, role=role)
+            await add(d, admins, uid=uid, role_id=rid, password="x", otp="x")
+            response = Response()
+            await session(d, response, uid, "admin")
+            cookies[role] = response.headers["set-cookie"].split(";")[0]
+    params = dict(methods=["xrocket", "usdt", "lave"], markup=30, usdt_per_usd="1")
+    url = "/api/admin/site-prices"
+    async with client("admin") as admin, client() as site:
+        admin.headers["cookie"] = cookies["support"]
+        assert (await admin.post(url, json=params)).status_code == 403
+        admin.headers["cookie"] = cookies["owner"]
+        dashboard = await admin.get("/api/admin/dashboard")
+        assert "fixture-not-for-clients" not in dashboard.text
+        assert all(not x["enabled"] for x in dashboard.json()["site_payments"])
+        params["quote"] = (await admin.post(url, json=params)).json()["quote"]
+        assert (
+            await admin.post(url + "?preview=false", json=params)
+        ).status_code == 200
+        assert (
+            await site.post("/api/login", json={"data": await code_for(u.id)})
+        ).status_code == 200
+        assert (await site.get("/api/public")).json()["tariffs"][0]["prices"] == dict(
+            xrocket=1300000, lave=130, usdt=1300000
+        )
+        for method in params["methods"]:
+            payload = {"method": method, "tid": 1}
+            payload["quote"] = (
+                await site.post("/api/order?preview=true", json=payload)
+            ).json()["quote"]
+            result = (await site.post("/api/order", json=payload)).json()
+            ref = result["ref"]
+            assert (await site.post("/api/order", json=payload)).json()["ref"] == ref
+            link = "https://example.invalid/" + method
+            if method == "xrocket":
+                invoice = dict(
+                    id="xr",
+                    clientInvoiceId=ref,
+                    priceAmount="1.30",
+                    priceCurrency="USDT",
+                    links=dict(telegramBotLink=link),
+                )
+            elif method == "usdt":
+                invoice = dict(
+                    invoice_id=102,
+                    web_app_invoice_url=link,
+                    payload=ref,
+                    amount="1.30",
+                    asset="USDT",
+                )
+            else:
+                invoice = dict(
+                    id="lp",
+                    pay_url=link,
+                    order_id=ref,
+                    currency="USD",
+                    face_amount="1.30",
+                )
+            request = AsyncMock(return_value=invoice)
+            monkeypatch.setattr(adapters[method], "request", request)
+            async with db.begin() as d:
+                o = await one(d, orders, orders.c.ref == ref)
+                j = await one(d, jobs, jobs.c.kind == "invoice", jobs.c.target == o.id)
+                await work(d, j, None)
+                await work(d, j, None)
+                request.assert_awaited_once()
+                if method == "usdt":
+                    assert request.call_args.kwargs["amount"] == "1.3"
+                    assert request.call_args.kwargs["asset"] == "USDT"
+            status = (await site.get("/api/order/" + ref)).json()
+            assert status["url"] == link and status["status"] == "pending"
+        async with db.begin() as d:
+            assert await count(d, orders) == 3
+            assert not await count(d, payments)
+            assert not await count(d, jobs, jobs.c.kind == "issue")
