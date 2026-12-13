@@ -60,6 +60,7 @@ async def load_icons(bot, owner=None):
 
 actions = dict(
     buy="crown",
+    trial="gift",
     terms="clock",
     category="layers",
     term="layers",

@@ -61,9 +61,9 @@ async def catalog(d, channel):
     return plans
 
 
-async def used_trials(d, uid):
+def claimed_plans(uid):
     """Match checkout even while a free order is waiting for provisioning."""
-    claimed = (
+    return (
         select(subs.c.tid)
         .where(subs.c.uid == uid)
         .union(
@@ -72,11 +72,32 @@ async def used_trials(d, uid):
             )
         )
     )
+
+
+async def used_trials(d, uid):
     return list(
         await d.scalars(
-            select(tariffs.c.id).where(tariffs.c.trial, tariffs.c.id.in_(claimed))
+            select(tariffs.c.id).where(
+                tariffs.c.trial, tariffs.c.id.in_(claimed_plans(uid))
+            )
         )
     )
+
+
+async def available_trial(d, uid):
+    return (
+        await d.execute(
+            select(tariffs.c.id, tariffs.c.days)
+            .where(
+                tariffs.c.enabled,
+                tariffs.c.trial,
+                tariffs.c.cost == 0,
+                tariffs.c.id.not_in(claimed_plans(uid)),
+            )
+            .order_by(tariffs.c.position, tariffs.c.id)
+            .limit(1)
+        )
+    ).first()
 
 
 async def owned(d, uid, sid, lock=False):

@@ -20,7 +20,7 @@ def stars_price(cents, markup):
     return price
 
 
-async def setup(ask=input, *, markup=None, include_trial=False):
+async def setup(ask=input, *, markup=None, include_trial=False, trial_only=False):
     owner = env("ADMIN_IDS", "").split(",")[0].strip()
     require(owner.isdigit(), "Укажите Telegram ID владельца первым в ADMIN_IDS.")
     async with db.begin() as d:
@@ -28,6 +28,28 @@ async def setup(ask=input, *, markup=None, include_trial=False):
         require(
             u and not u.blocked, "Отправьте /start боту с первого аккаунта ADMIN_IDS."
         )
+        if trial_only:
+            require(markup is None, "Для пробного периода не указывайте наценку")
+            plans = await import_catalog(d, trial_only=True)
+            require(
+                plans,
+                "HexPartners не предлагает бесплатный пробный тариф или его условия изменились. Проверьте раздел тарифов.",
+            )
+            trial = plans[0]
+            require(
+                trial["trial"] and not trial["cost"] and trial["days"] > 0,
+                "Проверьте условия пробного тарифа.",
+            )
+            await act(
+                "tariffs",
+                Action(id=trial["id"], data=dict(trial, enabled=True, prices={})),
+                d,
+                u,
+            )
+            print(
+                f"Пробный период включён · {trial['days']} дн. · {trial['devices']} устр. Откройте /trial в боте."
+            )
+            return
         plans = await import_catalog(d, reprice=markup is not None)
         await add(d, audit, uid=u.id, action="cli_import", target=str(len(plans)))
     print("Подходящих предложений HexPartners:", len(plans))
@@ -138,8 +160,19 @@ if __name__ == "__main__":
             action="store_true",
             help="Вместе с --markup включить доступный пробный тариф",
         )
+        parser.add_argument(
+            "--trial-only",
+            action="store_true",
+            help="Включить только бесплатный пробный тариф. Платные тарифы сохраняются.",
+        )
         args = parser.parse_args()
-        asyncio.run(setup(markup=args.markup, include_trial=args.include_trial))
+        asyncio.run(
+            setup(
+                markup=args.markup,
+                include_trial=args.include_trial,
+                trial_only=args.trial_only,
+            )
+        )
     except ProviderError as e:
         raise SystemExit("HexPartners: " + e.code)
     except HTTPException as e:

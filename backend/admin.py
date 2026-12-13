@@ -51,6 +51,7 @@ from .assets import files, valid
 from .auth import A, D
 from .backup import KIND, allowed, request_export
 from .schema import topups, wallet_entries
+from .site_pricing import SitePricing, payment_status, publish_prices
 from .wallet import review
 
 panel = APIRouter()
@@ -91,6 +92,11 @@ class ExportRequest(BaseModel):
 @panel.post("/backup")
 async def backup_request(b: ExportRequest, d=D, u=A):
     return await request_export(d, u.id, b.otp)
+
+
+@panel.post("/site-prices")
+async def site_prices(policy: SitePricing, preview: bool = True, d=D, u=A):
+    return await publish_prices(d, u.id, policy, preview=preview)
 
 
 @panel.get("/dashboard")
@@ -155,6 +161,7 @@ async def stats(d=D, u=A):
             else "",
             time=latest.created if latest else 0,
         ),
+        site_payments=await payment_status(d),
         pending_sbp=await count(d, topups, topups.c.status == "pending"),
         users=n,
         new24h=await count(d, users, users.c.created >= now() - 86400),
@@ -377,17 +384,18 @@ async def act(op: str, b: Action, d=D, u=A):
     return {"id": i}
 
 
-async def import_catalog(d, *, reprice=False):
+async def import_catalog(d, *, reprice=False, trial_only=False):
     """Import drafts; only return plans still matching current supplier terms."""
     data = await hexapi.plans()
     trial = data.get("trial") or {}
     available = []
     lifetime = data.get("lifetime") or {}
-    for p in (
-        data["plans"]
-        + ([trial] if trial.get("available") else [])
-        + ([lifetime] if lifetime.get("available") else [])
-    ):
+    offers = [trial] if trial.get("available") else []
+    if not trial_only:
+        offers = (
+            data["plans"] + offers + ([lifetime] if lifetime.get("available") else [])
+        )
+    for p in offers:
         free = p is trial
         if p is not lifetime and not free and not p["managed_devices_available"]:
             continue

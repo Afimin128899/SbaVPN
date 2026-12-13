@@ -41,6 +41,7 @@ from backend.core import (
 )
 from backend.integrations.hexpartners import ProviderError, hexapi
 from backend.sales import (
+    available_trial,
     catalog,
     checkout,
     owned,
@@ -61,6 +62,7 @@ commands = dict(
     menu="Главное меню",
     profile="Профиль",
     buy="Купить подписку",
+    trial="Пробный период",
     subscriptions="Подписки",
     help="Инструкция",
     support="Поддержка",
@@ -132,6 +134,12 @@ async def page(d, u, key):
 
     if p in ("start", "menu", "home"):
         w = await summary(d, u.id)
+        home = menu()
+        trial = await available_trial(d, u.id)
+        if trial:
+            home.insert(
+                1, [button(f"Пробный период · {period(trial.days)} бесплатно", "trial")]
+            )
         return (
             "home",
             (
@@ -142,9 +150,22 @@ async def page(d, u, key):
                 "▸ Добавьте ссылку из раздела «Мои подписки»\n\n"
                 f"{icons.glyph('wallet')} <b>Баланс</b>  {w['text']}"
             ),
-            menu(),
+            home,
         )
-    if p == "balance":
+    if p == "trial":
+        trial = await available_trial(d, u.id)
+        if trial:
+            return await page(d, u, f"plan:{trial.id}")
+        title = "Пробный период"
+        if await used_trials(d, u.id):
+            text = "Вы уже активировали пробный доступ или ожидаете его выдачи. Откройте подписки для подключения или выберите платный тариф."
+            row(button("Мои подписки", "subscriptions"))
+        else:
+            text = "Сейчас бесплатный пробный период недоступен. Вы можете посмотреть действующие тарифы или обратиться в поддержку."
+            row(button("Поддержка", "support"))
+        row(button("Выбрать тариф", "buy"))
+        p = "buy"
+    elif p == "balance":
         w = await summary(d, u.id)
         text = f"Баланс SbaVPN · {w['text']}\n\nВ Telegram подписки оплачиваются звёздами. Выберите тариф и откройте счёт. Если звёзд не хватает, Telegram предложит пополнить их при оплате.\n\nЗвёзды и рублёвый баланс учитываются отдельно."
         row(button("Выбрать тариф", "buy"))
@@ -305,6 +326,8 @@ async def page(d, u, key):
             if code:
                 await cache.delete("promo:" + str(u.id))
             return await page(d, u, "order:" + v["ref"])
+        if t.trial:
+            title = "Пробный период"
         if not t.trial:
             back = f"category:{tid}" if category_suffix else f"term:{t.days}"
         text = f"{t.name} · {period(t.days)}\n{details(t)}"
@@ -575,7 +598,7 @@ async def click(q: CallbackQuery):
         await route(q.message, q.from_user, q.data or "menu", True)
 
 
-VERSION = "0.9.0"
+VERSION = "0.9.1"
 
 
 def is_admin(m):

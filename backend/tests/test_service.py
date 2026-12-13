@@ -1602,7 +1602,7 @@ async def test_bot_category_catalog_and_return(monkeypatch):
     async with db.begin() as d:
         u = await setup(d, monkeypatch)
         await edit(d, tariffs, 1, name="Стандарт")
-        for i, (name, devices, days, stars) in enumerate(
+        for i, (name, devices, days, points) in enumerate(
             [
                 ("Стандарт", 2, 90, 200),
                 ("Про", 5, 30, 110),
@@ -1618,7 +1618,7 @@ async def test_bot_category_catalog_and_return(monkeypatch):
                 plan=str(i),
                 days=days,
                 devices=devices,
-                prices={"stars": stars},
+                prices={"stars": points},
                 enabled=True,
                 traffic=10 * 2**30,
             )
@@ -1666,3 +1666,139 @@ async def test_bot_category_catalog_and_return(monkeypatch):
         await edit(d, tariffs, 1, enabled=False)
         _, _, fallback = await page(d, u, "category:1")
         assert fallback[0][0].callback_data == "terms"
+
+
+async def test_trial_only_publication_and_new_user(monkeypatch):
+    from scripts.tariffs import setup as publish
+
+    monkeypatch.setenv("ADMIN_IDS", "1")
+    async with db.begin() as d:
+        await setup(d, monkeypatch)
+        fresh = await register(d, 777, "Новый")
+        before = dict(await one(d, tariffs, tariffs.c.id == 1))
+        assert "недоступен" in (await page(d, fresh, "trial"))[1]
+    fixture = dict(
+        plans=[
+            dict(
+                plan_uuid="other",
+                days=90,
+                devices=5,
+                price_minor=320,
+                managed_devices_available=True,
+            )
+        ],
+        trial=dict(
+            available=True,
+            plan_uuid="trial",
+            days=3,
+            devices=1,
+            traffic_limit_bytes=2**30,
+        ),
+    )
+    monkeypatch.setattr(hexapi, "plans", AsyncMock(return_value=fixture))
+    await publish(trial_only=True)
+    await publish(trial_only=True)
+    async with db.begin() as d:
+        assert await count(d, tariffs) == 2
+        assert dict(await one(d, tariffs, tariffs.c.id == 1)) == before
+        _, _, home = await page(d, fresh, "start")
+        assert home[1][0].callback_data == "trial" and "3 дн." in home[1][0].text
+        _, caption, rows = await page(d, fresh, "trial")
+        assert (
+            "Бесплатно" in caption
+            and "1 ГБ" in caption
+            and rows[0][0].text == "Активировать"
+        )
+        assert not await count(d, orders)
+        await page(d, fresh, rows[0][0].callback_data)
+        _, _, home = await page(d, fresh, "menu")
+        assert not any(b.callback_data == "trial" for row in home for b in row)
+        assert "уже активировали" in (await page(d, fresh, "trial"))[1]
+        assert await count(d, orders) == 1
+    fixture["trial"] = {"available": False}
+    with pytest.raises(HTTPException):
+        await publish(trial_only=True)
+
+
+async def test_site_payments_setup_and_separation(monkeypatch):
+    from backend.sales import catalog
+    from backend.site_pricing import SitePricing, payment_status, publish_prices
+
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+        policy = SitePricing(
+            methods=["xrocket", "usdt", "lave"], markup=30, usdt_per_usd="1"
+        )
+        with pytest.raises(HTTPException):
+            await publish_prices(d, u.id, policy, preview=True)
+        for k in (
+            "XROCKET_TOKEN",
+            "XROCKET_WEBHOOK_SECRET",
+            "LAVE_API_KEY",
+            "LAVE_WEBHOOK_SECRET",
+        ):
+            monkeypatch.setenv(k, "fixture")
+        await add(
+            d,
+            tariffs,
+            name="Доп.",
+            plan="custom",
+            devices=2,
+            days=14,
+            cost=87,
+            prices={"wallet": 12900, "usdt": 1580000},
+            enabled=True,
+        )
+        await add(
+            d,
+            tariffs,
+            name="Скидка",
+            plan="discount",
+            devices=2,
+            days=14,
+            cost=59,
+            prices={"stars": 80},
+            discount=15,
+            enabled=True,
+        )
+        await add(d, tariffs, name="Скрыт", plan="off", devices=5, days=30, cost=60)
+        preview = await publish_prices(d, u.id, policy, preview=True)
+        assert preview["updated"] == 2
+        assert preview["plans"][0]["new"] == {
+            "xrocket": 1300000,
+            "lave": 130,
+            "usdt": 1300000,
+        }
+        assert preview["plans"][1]["new"] == {"xrocket": 1140000, "lave": 114}
+        assert await count(d, providers) == 1
+        with pytest.raises(HTTPException):
+            await publish_prices(d, u.id, policy, preview=False)
+        policy.quote = preview["quote"]
+        await publish_prices(d, u.id, policy, preview=False)
+        assert all(
+            m["enabled"] and m["plans"] == 2 and not m["missing"]
+            for m in await payment_status(d)
+        )
+        assert (await one(d, tariffs, tariffs.c.id == 2)).prices == dict(
+            wallet=12900, usdt=1580000, lave=114, xrocket=1140000
+        )
+        assert await count(d, providers) == 4
+        assert {t["id"]: t["prices"] for t in await catalog(d, "mini")} == {
+            1: {"stars": 100},
+            2: {},
+            3: {"stars": 80},
+        }
+        assert all("stars" not in t["prices"] for t in await catalog(d, "site"))
+        with pytest.raises(HTTPException):
+            await checkout(d, u.id, 1, "xrocket", "mini", preview=True)
+        for m in policy.methods:
+            quote = await checkout(d, u.id, 1, m, "site", preview=True)
+            assert quote["amount"] == preview["plans"][0]["new"][m]
+        again = await publish_prices(d, u.id, policy, preview=True)
+        assert again["updated"] == 0 and again["quote"] != preview["quote"]
+        with pytest.raises(HTTPException):
+            await publish_prices(d, u.id, policy, preview=False)
+        policy.quote = again["quote"]
+        await publish_prices(d, u.id, policy, preview=False)
+        assert await count(d, providers) == 4
+        assert await count(d, orders) == 0
