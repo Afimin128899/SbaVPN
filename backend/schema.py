@@ -234,3 +234,23 @@ Index("ready", jobs.c.done, jobs.c.due)
 Index("job_lookup", jobs.c.kind, jobs.c.target, jobs.c.created)
 Index("provider_lookup", orders.c.method, orders.c.provider_id)
 Index("owner_history", orders.c.uid, orders.c.created)
+
+topups = table(
+    "sbp_requests",
+    fk("uid"),
+    num("amount"),
+    c("status", index=True),
+    c("ref", unique=True),
+    field("comment"),
+    fk("reviewer", "users", True),
+    num("reviewed"),
+    Column("bank_ref", String, unique=True),
+    CheckConstraint("amount > 0"),
+)
+wallet_entries = table(
+    "wallet_entries",
+    fk("uid"),
+    num("amount"),
+    c("ref", unique=True),
+    CheckConstraint("amount <> 0"),
+)

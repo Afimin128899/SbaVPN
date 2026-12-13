@@ -242,6 +242,108 @@ function SessionList() {
     </article>
   );
 }
+function Wallet({ me, reload }) {
+  const [sending, setSending] = useState(false);
+  const w = me.wallet,
+    rate = w.fx;
+  const pending = me.topups.find((t) => t.status === "pending");
+  return (
+    <section className="wallet">
+      <small>БАЛАНС</small>
+      <h2>{w.text}</h2>
+      <p>
+        {rate
+          ? "1 $ = " +
+            rate.rate +
+            " ₽ · ЦБ РФ на " +
+            rate.date +
+            " · проверено " +
+            new Date(rate.updated * 1000).toLocaleString("ru")
+          : "Курс ЦБ РФ временно недоступен"}
+      </p>
+      <button onClick={reload}>Обновить данные</button>
+      {!mini && me.sbp_enabled && (
+        <details open={!!pending}>
+          <summary>Пополнить через СБП</summary>
+          {pending ? (
+            <>
+              <h3>
+                Заявка №{pending.id} · {money(pending.amount, "RUB")}
+              </h3>
+              <p>
+                Переведите указанную сумму один раз. В комментарии к переводу
+                укажите номер заявки, если банк позволяет. После сверки с
+                выпиской администратор зачислит деньги.
+              </p>
+              <p>{me.sbp}</p>
+              <a href="#support">Сообщить о проблеме →</a>
+            </>
+          ) : (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (sending) return;
+                const value = String(new FormData(e.currentTarget).get("rub"))
+                  .trim()
+                  .replace(",", ".");
+                const [rub, kop = ""] = value.split(".");
+                const amount = Number(rub) * 100 + Number(kop.padEnd(2, "0"));
+                if (
+                  !/^\d{1,6}(\.\d{1,2})?$/.test(value) ||
+                  amount < 100 ||
+                  amount > 10000000
+                )
+                  return alert("Введите от 1 до 100 000 ₽");
+                setSending(true);
+                try {
+                  await api("topups", { amount });
+                  await reload();
+                } finally {
+                  setSending(false);
+                }
+              }}
+            >
+              <label>
+                Сумма в рублях
+                <input
+                  required
+                  inputMode="decimal"
+                  name="rub"
+                  placeholder="Например, 250,50"
+                />
+              </label>
+              <p>
+                После создания заявки появятся реквизиты. Зачисление вручную
+                после проверки перевода.
+              </p>
+              <button className="primary" disabled={sending}>
+                Оставить заявку
+              </button>
+            </form>
+          )}
+        </details>
+      )}
+      {me.topups.length > 0 && (
+        <details>
+          <summary>История пополнений</summary>
+          {me.topups.map((t) => (
+            <p key={t.id}>
+              №{t.id} · {dt(t.created)} · {money(t.amount, "RUB")} ·{" "}
+              {
+                {
+                  pending: "На проверке",
+                  approved: "Зачислено",
+                  rejected: "Отклонено",
+                }[t.status]
+              }{" "}
+              {t.comment}
+            </p>
+          ))}
+        </details>
+      )}
+    </section>
+  );
+}
 function App() {
   const [duration, Duration] = useState(0),
     [seats, Seats] = useState(0);
@@ -271,9 +373,13 @@ function App() {
       : page === "buy" && choice?.renew
         ? "renew"
         : page === "buy" && choice
-          ? { card: "card", sbp: "sbp", ton: "crypto", usdt: "crypto" }[
-              method
-            ] || "payment"
+          ? {
+              wallet: "payment",
+              xrocket: "crypto",
+              lave: "payment",
+              ton: "crypto",
+              usdt: "crypto",
+            }[method] || "payment"
           : page;
   const reload = async () => M(await api("me"));
   async function init() {
@@ -807,6 +913,12 @@ function App() {
                 />
               </>
             )}
+            {method === "wallet" && (
+              <p>
+                Доступно: {me.wallet.text} ·{" "}
+                <a href="#profile">Пополнить баланс</a>
+              </p>
+            )}
             {quote && (
               <h3>
                 Итого: {money(quote.amount, quote.currency)} · +{quote.extra}{" "}
@@ -877,6 +989,7 @@ function App() {
               ID {me.user.tg} · С {dt(me.user.created)} · Аккаунт активен
             </small>
             <h2>{me.user.name}</h2>
+            <Wallet me={me} reload={reload} />
             <p>
               Активных подписок: {active.length} · Бонусы: {me.user.bonus}
             </p>

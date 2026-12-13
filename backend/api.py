@@ -26,7 +26,7 @@ from backend.core import (
     setting,
 )
 from backend.integrations.hexpartners import ProviderError, hexapi
-from backend.integrations.payments import adapters
+from backend.integrations.payments import adapters, verify_callback
 from backend.sales import catalog, checkout, credit, owned, reconcile, subvalues
 from backend.schema import (
     devices,
@@ -38,9 +38,11 @@ from backend.schema import (
     subs,
     tariffs,
     tickets,
+    topups,
     users,
     uses,
 )
+from backend.wallet import request_topup, summary
 
 from .admin import panel
 from .assets import manifest
@@ -150,8 +152,28 @@ async def profile(d, u):
         s["link"] = (
             reveal(s["link"]) if s["status"] == "active" and s["end"] > now() else ""
         )
+    requests = await rows(
+        d,
+        select(
+            topups.c.id,
+            topups.c.amount,
+            topups.c.created,
+            topups.c.status,
+            topups.c.comment,
+        )
+        .where(topups.c.uid == u.id)
+        .order_by(topups.c.id.desc())
+        .limit(20),
+    )
+    sbp_enabled = u.channel == "site" and bool(env("SBP_INSTRUCTIONS"))
     return dict(
         user=dict(u),
+        wallet=await summary(d, u.id),
+        sbp_enabled=sbp_enabled,
+        sbp=env("SBP_INSTRUCTIONS")
+        if sbp_enabled and any(t["status"] == "pending" for t in requests)
+        else "",
+        topups=requests,
         subscriptions=plans,
         minimum=(await setting(d, "referral")).get("minimum", 0),
         invited=await count(d, refs, refs.c.parent == u.id),
@@ -216,6 +238,16 @@ async def me(d=D, u=U):
 @app.post("/api/preferences")
 async def prefs(alerts: bool, marketing: bool, d=D, u=U):
     await edit(d, users, u.id, alerts=alerts, marketing=marketing)
+
+
+class Topup(BaseModel):
+    amount: int = Field(strict=True, ge=100, le=10000000)
+
+
+@app.post("/api/topups")
+async def create_topup(b: Topup, d=D, u=U):
+    require(u.channel == "site", "Пополнение доступно на сайте", 403)
+    return {"id": await request_topup(d, u.id, b.amount)}
 
 
 class Buy(BaseModel):
@@ -290,9 +322,11 @@ async def hook(kind: str, req: Request, d=D):
         adapters["ton"].verify(raw, req.headers.get("crypto-pay-api-signature", ""))
         pid = str(json.loads(raw)["payload"]["invoice_id"])
         ms = ["usdt", "ton"]
-    elif kind == "yoo":
-        pid = json.loads(raw)["object"]["id"]
-        ms = ["card", "sbp"]
+    elif kind in ("xrocket", "lave"):
+        pid = verify_callback(kind, req.headers, raw)
+        if not pid:
+            return {"ok": True}
+        ms = [kind]
     else:
         raise HTTPException(404)
     o = await one(

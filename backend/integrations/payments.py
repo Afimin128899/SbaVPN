@@ -1,5 +1,6 @@
 import hashlib
 import hmac
+import json
 from decimal import Decimal
 from typing import Protocol
 
@@ -7,12 +8,19 @@ import httpx
 from aiogram import Bot
 from aiogram.types import LabeledPrice
 
-from backend.core import env, require
+from backend.core import env, now, require
 
 from .hexpartners import ProviderError
 
-currencies = {"stars": "XTR", "card": "RUB", "sbp": "RUB", "usdt": "USDT", "ton": "TON"}
-units = {"XTR": 1, "RUB": 100, "USDT": 10**6, "TON": 10**9}
+currencies = {
+    "stars": "XTR",
+    "wallet": "RUB",
+    "xrocket": "USDT",
+    "lave": "USD",
+    "usdt": "USDT",
+    "ton": "TON",
+}
+units = {"XTR": 1, "RUB": 100, "USD": 100, "USDT": 10**6, "TON": 10**9}
 
 
 def amount(o):
@@ -51,50 +59,138 @@ class Stars:
     # Telegram sends successful_payment via authenticated long polling.
 
 
-class Yoo:
-    async def request(self, path="", **kw):
-        async with httpx.AsyncClient(
-            timeout=12, auth=(env("SHOP_ID"), env("PAYMENT_API_KEY"))
-        ) as client:
+def verify_callback(kind, headers, raw):
+    x = kind == "xrocket"
+    secret = env("XROCKET_WEBHOOK_SECRET" if x else "LAVE_WEBHOOK_SECRET")
+    ts = headers.get("signature-timestamp" if x else "x-lavepay-timestamp", "")
+    given = headers.get("signature" if x else "x-lavepay-signature", "")
+    require(
+        secret
+        and ts.isascii()
+        and ts.isdigit()
+        and len(ts) <= 13
+        and abs(now() - int(ts) // (1000 if x else 1)) <= 300
+        and (not x or headers.get("signature-version") == "v1"),
+        "Некорректная подпись",
+        401,
+    )
+    expected = ("" if x else "v1=") + hmac.new(
+        secret.encode(), ts.encode() + b"." + raw, "sha256"
+    ).hexdigest()
+    require(
+        given.isascii() and hmac.compare_digest(expected, given),
+        "Некорректная подпись",
+        401,
+    )
+    event = json.loads(raw)
+    if x:
+        if (
+            event.get("type") != "invoice"
+            or event["data"].get("event") != "invoice_status_changed"
+        ):
+            return None
+        return event["data"]["invoice"]["id"]
+    if event.get("type") not in (
+        "invoice.paid",
+        "invoice.expired",
+        "invoice.cancelled",
+    ):
+        return None
+    return event["data"]["id"]
+
+
+class XRocket:
+    async def request(self, path, body=None, **params):
+        base = (
+            "https://pay.api.testnet.xrocket.exchange"
+            if env("XROCKET_TESTNET") == "1"
+            else "https://pay.api.xrocket.exchange"
+        )
+        async with httpx.AsyncClient(timeout=12) as client:
             r = await client.request(
-                "POST" if kw else "GET",
-                "https://api.yookassa.ru/v3/payments" + path,
-                **kw,
+                "POST" if body else "GET",
+                base + "/api/v1/" + path,
+                params=params,
+                json=body,
+                headers={"Authorization": "Bearer " + env("XROCKET_TOKEN")},
             )
             if not r.is_success:
-                raise ProviderError("yookassa")
+                if (
+                    body
+                    and r.status_code in (400, 409)
+                    and "client_id_already_taken" in r.text
+                ):
+                    return await self.request(
+                        "invoice", clientInvoiceId=body["clientInvoiceId"]
+                    )
+                raise ProviderError("xrocket")
             return r.json()
+
+    def validate(self, o, v):
+        require(v["clientInvoiceId"] == o.ref)
+        match(o, v["priceAmount"], v["priceCurrency"])
 
     async def create(self, o):
         v = await self.request(
-            headers={"Idempotence-Key": o.ref},
-            json=dict(
-                amount=dict(value=f"{Decimal(o.amount) / 100:.2f}", currency="RUB"),
-                capture=True,
-                confirmation=dict(
-                    type="redirect", return_url="https://" + env("DOMAIN") + "/#history"
-                ),
-                payment_method_data=dict(
-                    type="sbp" if o.method == "sbp" else "bank_card"
-                ),
-                metadata=dict(order=o.ref),
+            "invoices",
+            dict(
+                clientInvoiceId=o.ref,
+                priceAmount=amount(o),
+                priceCurrency="USDT",
+                expiresIn=1800000,
                 description="SbaVPN " + o.ref,
             ),
         )
-        return v["id"], v["confirmation"]["confirmation_url"]
+        self.validate(o, v)
+        return str(v["id"]), v["links"]["telegramBotLink"]
 
     async def check(self, o):
-        v = await self.request("/" + o.provider_id)
-        require(v["id"] == o.provider_id and v["metadata"]["order"] == o.ref)
-        match(o, **v["amount"])
-        fee = (
-            o.amount - int(Decimal(v["income_amount"]["value"]) * 100)
-            if (v.get("income_amount") or {}).get("currency") == "RUB"
-            else None
+        v = await self.request("invoice", invoiceId=o.provider_id)
+        require(str(v["id"]) == o.provider_id)
+        self.validate(o, v)
+        return v["status"], None
+
+
+class LavePay:
+    async def request(self, path, body=None):
+        host = env("LAVE_HOST") or "laveshka.io"
+        require(host in ("laveshka.io", "laveshka.org"))
+        async with httpx.AsyncClient(timeout=12) as client:
+            r = await client.request(
+                "POST" if body else "GET",
+                "https://" + host + "/merchant/v1/" + path,
+                json=body,
+                headers={"X-Api-Key": env("LAVE_API_KEY")},
+            )
+            if not r.is_success or not r.json().get("ok"):
+                raise ProviderError("lavepay")
+            return r.json()["data"]
+
+    def validate(self, o, v):
+        require(v["order_id"] == o.ref)
+        match(o, v["face_amount"], v["currency"])
+
+    async def create(self, o):
+        v = await self.request(
+            "invoices",
+            dict(
+                amount=f"{Decimal(o.amount) / 100:.2f}",
+                currency="USD",
+                order_id=o.ref,
+                description="SbaVPN " + o.ref,
+                ttl=1800,
+            ),
         )
-        if v["status"] == "succeeded" and v["paid"]:
-            return "paid", fee
-        return ("cancelled" if v["status"] == "canceled" else "pending"), None
+        self.validate(o, v)
+        return v["id"], v["pay_url"]
+
+    async def check(self, o):
+        v = await self.request("invoices/" + o.provider_id)
+        require(v["id"] == o.provider_id)
+        self.validate(o, v)
+        return v["status"], int(Decimal(v["fee"]) * 100) if v.get(
+            "fee"
+        ) is not None else None
 
 
 class Crypto:
@@ -144,18 +240,27 @@ class Crypto:
 
 adapters = {
     "stars": Stars(),
-    "sbp": Yoo(),
-    "card": Yoo(),
     "usdt": Crypto(),
     "ton": Crypto(),
+    "xrocket": XRocket(),
+    "lave": LavePay(),
 }
 
 
 def configured(m):
-    return bool(
-        env("BOT_TOKEN")
-        if m == "stars"
-        else env("SHOP_ID") and env("PAYMENT_API_KEY")
-        if m in ("sbp", "card")
-        else env("CRYPTO_TOKEN")
-    )
+    if (
+        m == "xrocket"
+        and env("XROCKET_TESTNET") == "1"
+        and not env("HEXPARTNERS_API_KEY", "").startswith("sb_")
+    ):
+        return False
+    if m == "wallet":
+        return True
+    key = {
+        "stars": "BOT_TOKEN",
+        "usdt": "CRYPTO_TOKEN",
+        "ton": "CRYPTO_TOKEN",
+        "xrocket": "XROCKET_TOKEN",
+        "lave": "LAVE_API_KEY",
+    }.get(m)
+    return bool(key and env(key))

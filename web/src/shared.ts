@@ -16,23 +16,25 @@ export const dt = (n: number) => new Date(n * 1000).toLocaleDateString("ru");
 export const money = (n: number, c: string) =>
   c === "FREE" || !n
     ? "Бесплатно"
-    : (n / ({ XTR: 1, RUB: 100, USDT: 1e6, TON: 1e9 }[c] || 1)).toLocaleString(
-        "ru",
-        { maximumFractionDigits: 9 },
-      ) +
+    : (
+        n / ({ XTR: 1, RUB: 100, USD: 100, USDT: 1e6, TON: 1e9 }[c] || 1)
+      ).toLocaleString("ru", { maximumFractionDigits: 9 }) +
       " " +
       ({ RUB: "₽", XTR: "★" }[c] || c);
 export const currency = {
   stars: "XTR",
-  card: "RUB",
-  sbp: "RUB",
+  wallet: "RUB",
+  xrocket: "USDT",
+  lave: "USD",
   ton: "TON",
   usdt: "USDT",
 };
 export const labels = {
   stars: "Telegram Stars",
-  card: "Банковская карта",
-  sbp: "СБП",
+  wallet: "С баланса",
+  xrocket: "xRocket · USDT",
+  lave: "Lave Pay · USD",
+  review: "Ручная проверка",
   ton: "TON",
   usdt: "USDT",
   pending: "Ожидает оплаты",

@@ -356,47 +356,6 @@ async def test_scheduler(monkeypatch):
     assert not await tick(None)
 
 
-async def test_yoo_rechecks_remote(monkeypatch):
-    from backend.integrations.payments import Yoo
-
-    async with db.begin() as d:
-        u = await setup(d, monkeypatch)
-        await add(
-            d,
-            orders,
-            uid=u.id,
-            tid=1,
-            ref="y",
-            status="pending",
-            amount=10050,
-            currency="RUB",
-            method="sbp",
-            provider_id="y1",
-        )
-    v = dict(
-        id="y1",
-        metadata={"order": "y"},
-        amount={"value": "100.50", "currency": "RUB"},
-        paid=False,
-        status="pending",
-    )
-    monkeypatch.setattr(Yoo, "request", AsyncMock(return_value=v))
-    async with client() as c:
-        payload = {"event": "payment.succeeded", "object": {"id": "y1", "paid": True}}
-        assert (await c.post("/api/hooks/yoo", json=payload)).status_code == 200
-        async with db.begin() as d:
-            assert not await count(d, payments)
-        v.update(
-            paid=True,
-            status="succeeded",
-            income_amount={"currency": "RUB", "value": "98.01"},
-        )
-        for _ in range(2):
-            assert (await c.post("/api/hooks/yoo", json=payload)).status_code == 200
-    async with db.begin() as d:
-        assert (await one(d, payments)).fee == 249 and await count(d, payments) == 1
-
-
 async def test_queue_retry(monkeypatch):
     async with db.begin() as d:
         u = await setup(d, monkeypatch)
@@ -634,7 +593,7 @@ async def test_large_queue(monkeypatch):
                     tid=1,
                     created=now(),
                     ref=str(i),
-                    method="card",
+                    method="lave",
                     currency="RUB",
                     status="pending",
                     expires=now() + 1800,
@@ -735,3 +694,190 @@ async def test_backup_roundtrip(monkeypatch, tmp_path):
     )
     async with db.begin() as d:
         assert await count(d, audit, audit.c.action == "backup_sent") == 1
+
+
+async def test_sbp_wallet(monkeypatch):
+    from backend.wallet import balance, request_topup, review
+
+    monkeypatch.setenv("SBP_INSTRUCTIONS", "Банк")
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+        await add(d, providers, name="wallet", enabled=True)
+        await edit(d, tariffs, 1, prices={"wallet": 8000})
+        i = await request_topup(d, u.id, 10000)
+        assert await balance(d, u.id) == 0
+        with pytest.raises(HTTPException):
+            await request_topup(d, u.id, 10000)
+        with pytest.raises(HTTPException):
+            await review(d, u.id, i, True, "BANK-10", "")
+        await review(d, 1, i, True, "BANK-10", "")
+        with pytest.raises(HTTPException):
+            await review(d, 1, i, True, "BANK-10", "")
+        second = await request_topup(d, u.id, 10000)
+        with pytest.raises(HTTPException):
+            await review(d, 1, second, True, "bank-10", "")
+        await review(d, 1, second, False, "", "Отклонено")
+        assert await balance(d, u.id) == 10000
+        with pytest.raises(HTTPException):
+            await checkout(d, u.id, 1, "wallet", "mini")
+        result = await checkout(d, u.id, 1, "wallet", "site")
+        assert (await one(d, orders, orders.c.ref == result["ref"])).status == "paid"
+        assert await balance(d, u.id) == 2000
+        assert await count(d, jobs, jobs.c.kind == "issue") == 1
+        with pytest.raises(HTTPException):
+            async with d.begin_nested():
+                await checkout(d, u.id, 1, "wallet", "site")
+        assert await count(d, orders) == 1
+
+
+async def test_cbr():
+    from backend.wallet import display, parse_rate
+
+    fx = parse_rate(
+        b'<ValCurs Date="10.12.2026"><Valute><CharCode>USD</CharCode><Value>832,1230</Value><Nominal>10</Nominal></Valute></ValCurs>'
+    )
+    assert fx["date"] == "2026-12-10" and fx["rate"] == "83.2123"
+    assert display(100, fx) == "1.00 ₽ (≈ 0.01 $)"
+    assert display(150, None) == "1.50 ₽"
+
+
+@pytest.mark.parametrize("kind", ["xrocket", "lave"])
+async def test_invoices(kind, monkeypatch):
+    from backend.integrations.payments import adapters
+
+    x = kind == "xrocket"
+    monkeypatch.setenv(
+        "XROCKET_WEBHOOK_SECRET" if x else "LAVE_WEBHOOK_SECRET", "secret"
+    )
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+        i = await add(
+            d,
+            orders,
+            ref="payment-test",
+            uid=u.id,
+            tid=1,
+            method=kind,
+            currency="USDT" if x else "USD",
+            amount=12340000 if x else 1234,
+            status="pending",
+            provider_id="inv_1",
+        )
+        o = await one(d, orders, orders.c.id == i)
+    payload = dict(id="inv_1", status="active")
+    if x:
+        payload.update(
+            priceAmount="12.34",
+            priceCurrency="USDT",
+            clientInvoiceId=o.ref,
+            links={"telegramBotLink": "https://example.invalid/pay"},
+        )
+    else:
+        payload.update(
+            face_amount="12.34",
+            currency="USD",
+            order_id=o.ref,
+            pay_url="https://example.invalid/pay",
+            fee="0.10",
+        )
+    adapter = adapters[kind]
+    mock = AsyncMock(return_value=payload)
+    monkeypatch.setattr(adapter, "request", mock)
+    assert await adapter.create(o) == ("inv_1", "https://example.invalid/pay")
+    assert mock.call_args.args[1]["clientInvoiceId" if x else "order_id"] == o.ref
+    raw = json.dumps(
+        {
+            "type": "invoice",
+            "data": {"event": "invoice_status_changed", "invoice": {"id": "inv_1"}},
+        }
+        if x
+        else {"type": "invoice.paid", "data": {"id": "inv_1"}}
+    ).encode()
+    ts = str(now() * (1000 if x else 1))
+    sig = hmac.new(b"secret", ts.encode() + b"." + raw, "sha256").hexdigest()
+    headers = (
+        {"signature-version": "v1", "signature-timestamp": ts, "signature": sig}
+        if x
+        else {"X-LavePay-Timestamp": ts, "X-LavePay-Signature": "v1=" + sig}
+    )
+    async with client() as c:
+
+        async def send(body=raw):
+            return (
+                await c.post("/api/hooks/" + kind, content=body, headers=headers)
+            ).status_code
+
+        assert await send(raw + b" ") == 401
+        assert await send() == 200
+        async with db.begin() as d:
+            assert await count(d, payments) == 0
+        payload["status"] = "paid"
+        field = "priceAmount" if x else "face_amount"
+        payload[field] = "1"
+        assert await send() == 409
+        payload[field] = "12.34"
+        assert await send() == 200 and await send() == 200
+        async with db.begin() as d:
+            assert (
+                await count(d, payments) == 1
+                and await count(d, jobs, jobs.c.kind == "issue") == 1
+            )
+
+
+async def test_wallet_api(monkeypatch):
+    from fastapi import Response
+
+    from backend.auth import session
+
+    monkeypatch.setenv("SBP_INSTRUCTIONS", "Банк")
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+        rid = await add(d, roles, role="owner")
+        await add(d, admins, uid=1, role_id=rid, password="x", otp="x")
+        response = Response()
+        await session(d, response, 1, "admin")
+    async with client() as c, client("admin") as a, client("mini") as m:
+        a.headers["cookie"] = response.headers["set-cookie"].split(";")[0]
+        assert (
+            await c.post("/api/login", json={"data": await code_for(u.id)})
+        ).status_code == 200
+        assert (await m.post("/api/login", json={"data": signed()})).status_code == 200
+        assert (await m.post("/api/topups", json={"amount": 100})).status_code == 403
+        assert (await c.post("/api/topups", json={"amount": 1.5})).status_code == 422
+        assert (await c.get("/api/me")).json()["sbp"] == ""
+        i = (await c.post("/api/topups", json={"amount": 12345})).json()["id"]
+        data = {"id": i, "data": {"bank_ref": "test-1000"}}
+        assert (
+            await c.post("/api/admin/action/approve_sbp", json=data)
+        ).status_code == 403
+        assert (
+            await a.post("/api/admin/action/approve_sbp", json=data)
+        ).status_code == 200
+        assert (
+            await a.post("/api/admin/action/approve_sbp", json=data)
+        ).status_code == 409
+        assert (await c.get("/api/me")).json()["wallet"]["kopecks"] == 12345
+
+
+async def test_installer(tmp_path, monkeypatch):
+    import secrets
+    from pathlib import Path
+    from shutil import copyfile
+
+    from scripts.configure import configure
+
+    copyfile(".env.example", tmp_path / ".env.example")
+    monkeypatch.chdir(tmp_path)
+    answers = iter(
+        ["test.invalid", "test@example.invalid", "test_bot", "123456", "СБП банк", ""]
+    )
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+    confidential = iter(["12345:" + secrets.token_hex(18), "", "", "", "", ""])
+    monkeypatch.setattr("getpass.getpass", lambda _: next(confidential))
+    configure()
+    output = Path(".env")
+    old = output.read_bytes()
+    assert output.stat().st_mode & 0o777 == 0o600
+    assert "DOMAIN=test.invalid" in old.decode()
+    configure()
+    assert output.read_bytes() == old

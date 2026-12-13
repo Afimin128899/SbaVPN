@@ -35,7 +35,8 @@ from backend.schema import (
 )
 
 from .integrations.hexpartners import hexapi
-from .integrations.payments import adapters, configured, currencies, match
+from .integrations.payments import adapters, amount, configured, currencies, match
+from .wallet import debit
 
 
 async def methods(d, channel):
@@ -170,6 +171,8 @@ async def checkout(
         ]
         return digest("checkout:" + json.dumps(terms, sort_keys=True))[:24]
 
+    if method == "lave" and price:
+        require(10 <= price <= 1000000, "Для Lave Pay допустимо от 0,10 до 10 000 USD")
     if preview:
         expiry = now() + 600
         return dict(result, quote=f"{expiry}.{sign(expiry)}")
@@ -262,7 +265,12 @@ async def checkout(
     if p:
         await add(d, uses, pid=p.id, uid=uid, oid=oid)
     await add(d, events, oid=oid, event="created" if price else "grant")
-    await enqueue(d, "invoice" if price else "issue", oid)
+    if price and method == "wallet":
+        await debit(d, uid, price, ref)
+        o = await one(d, orders, orders.c.id == oid)
+        await paid(d, o, "wallet:" + ref, amount(o), "RUB", 0)
+    else:
+        await enqueue(d, "invoice" if price else "issue", oid)
     return dict(result, ref=ref)
 
 
@@ -319,6 +327,7 @@ async def stars(d, tg, ref, total, currency, charge=None):
 async def reconcile(d, o):
     if (
         o.status not in ("pending", "expired")
+        or o.method not in adapters
         or o.method == "stars"
         or not o.provider_id
     ):

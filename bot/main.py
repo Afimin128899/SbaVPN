@@ -37,6 +37,7 @@ from backend.core import (
 from backend.integrations.hexpartners import ProviderError, hexapi
 from backend.sales import catalog, checkout, owned, stars, subvalues
 from backend.schema import orders, refs, subs, tariffs, users
+from backend.wallet import summary
 
 dp = Dispatcher()
 commands = dict(
@@ -93,6 +94,16 @@ async def page(d, u, key):
         return "home", "Добро пожаловать в SbaVPN! Выберите раздел.", menu()
     if p == "profile":
         text = f"{u.name} · ID {u.tg}\nС нами с {date(u.created)} · Аккаунт активен\nБонусы: {u.bonus}\nПриглашено: {await count(d, refs, refs.c.parent == u.id)}"
+        w = await summary(d, u.id)
+        text += (
+            "\nБаланс: "
+            + w["text"]
+            + (
+                "\nКурс ЦБ РФ на " + w["fx"]["date"] + " · " + w["fx"]["rate"] + " ₽/$"
+                if w["fx"]
+                else ""
+            )
+        )
         row(button("Подписки", "subscriptions"), mini("Платежи", "history"))
         row(button("Код для входа на сайт", "login"))
     elif p in ("subscriptions", "connect"):

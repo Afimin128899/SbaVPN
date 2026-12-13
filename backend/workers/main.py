@@ -51,6 +51,7 @@ from backend.schema import (
     subs,
     users,
 )
+from backend.wallet import refresh_rate
 
 
 async def deliver(d, bot, j):
@@ -176,7 +177,7 @@ async def work(d, j, bot):
         ):
             if o.method == "stars" or not o.provider_id:
                 await cancel(d, o, "expired")
-            elif o.method in ("card", "sbp"):
+            elif o.url:
                 # Provider may still settle a pending redirect. Keep the reservation until terminal state.
                 await edit(d, orders, i, url="")
     elif k == "issue":
@@ -342,6 +343,13 @@ async def process(mode, bot):
         await cache.set(mode, str(now()), ex=180)
         if mode == "scheduler":
             await schedule()
+            if await cache.set("cbr:poll", "1", ex=3600, nx=True):
+                try:
+                    await refresh_rate()
+                except Exception:
+                    await cache.expire("cbr:poll", 300)
+                    async with db.begin() as d:
+                        await add(d, logs, action="usd_rub", error="rate_unavailable")
             await asyncio.sleep(30)
         elif not await tick(bot):
             await asyncio.sleep(1)

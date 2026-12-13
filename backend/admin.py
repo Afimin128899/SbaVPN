@@ -1,3 +1,5 @@
+import json
+from decimal import ROUND_HALF_UP, Decimal
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException
@@ -48,9 +50,13 @@ from backend.schema import (
 from .assets import files, images
 from .auth import A, D
 from .backup import KIND, allowed, request_export
+from .schema import topups, wallet_entries
+from .wallet import review
 
 panel = APIRouter()
 tables = [
+    topups,
+    wallet_entries,
     users,
     subs,
     tariffs,
@@ -109,10 +115,22 @@ async def stats(d=D, u=A):
         .group_by(payments.c.currency),
     )
     rates = await setting(d, "rates")
+    fx = json.loads(await cache.get("usd:rub") or "null")
+    deposit = await cache.get("balance")
     for row in sales:
         rate = rates.get(row["currency"])
+        if row["currency"] == "USD":
+            rate = 100
+        if row["currency"] == "RUB" and fx:
+            rate = Decimal(fx["rate"]) * 100
         row["profit_minor"] = (
-            int(row["gross"] - row["fees"] - row["cost_usd_cent"] * rate // 100)
+            int(
+                row["gross"]
+                - row["fees"]
+                - (Decimal(row["cost_usd_cent"]) * rate / 100).quantize(
+                    Decimal("1"), rounding=ROUND_HALF_UP
+                )
+            )
             if rate and row["known_fees"] == row["sales"]
             else None
         )
@@ -137,6 +155,7 @@ async def stats(d=D, u=A):
             else "",
             time=latest.created if latest else 0,
         ),
+        pending_sbp=await count(d, topups, topups.c.status == "pending"),
         users=n,
         new24h=await count(d, users, users.c.created >= now() - 86400),
         conversion_bp=10000 * buyers // max(1, n),
@@ -147,7 +166,14 @@ async def stats(d=D, u=A):
         pending=await count(d, jobs, ~jobs.c.done),
         worker=await cache.get("worker"),
         scheduler=await cache.get("scheduler"),
-        balance=await cache.get("balance"),
+        balance=(
+            deposit
+            + " $"
+            + (f" (≈ {Decimal(deposit) * Decimal(fx['rate']):.2f} ₽)" if fx else "")
+        )
+        if deposit
+        else None,
+        usd_rub=(fx["rate"] + " ₽ · " + fx["date"]) if fx else None,
         files=sorted(files),
         resources=list(resources),
     )
@@ -237,6 +263,15 @@ class Action(BaseModel):
 async def act(op: str, b: Action, d=D, u=A):
     i, v = b.id, b.data
     await add(d, audit, uid=u.id, action=op, target=str(i))
+    if op in ("approve_sbp", "reject_sbp"):
+        return await review(
+            d,
+            u.id,
+            i,
+            op == "approve_sbp",
+            str(v.get("bank_ref", "")),
+            str(v.get("comment", "")),
+        )
     if op in ("tariffs", "promo_codes"):
         table = resources[op]
         if table is tariffs:

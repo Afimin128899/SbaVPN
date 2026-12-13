@@ -85,6 +85,7 @@ const actions = {
   retry: ["Повтор задачи", {}],
 };
 export function Panel({ Ticket }) {
+  const [sbp, selectSbp] = useState<any>();
   const [stats, S] = useState<any>(),
     [name, N] = useState("support_tickets"),
     [q, Q] = useState(""),
@@ -124,7 +125,7 @@ export function Panel({ Ticket }) {
   }, []);
   useEffect(() => {
     load();
-  }, [name, page, sort, asc]);
+  }, [name, page, sort, asc, status]);
   function choose(k, i = 0, v = actions[k][1]) {
     O(k);
     I(i);
@@ -146,6 +147,21 @@ export function Panel({ Ticket }) {
     <>
       <h2>Управление</h2>
       {stats?.backup && (
+        <button
+          onClick={() => {
+            N("sbp_requests");
+            Q("");
+            F("pending");
+            U("");
+            P(0);
+            R("id");
+            selectSbp(null);
+          }}
+        >
+          Заявки СБП · {stats.pending_sbp}
+        </button>
+      )}
+      {stats?.backup && (
         <DatabaseBackup backup={stats.backup} refresh={dashboard} />
       )}
       <div className="cards">
@@ -155,7 +171,13 @@ export function Panel({ Ticket }) {
           )
           .map(([k, v]) => (
             <article key={k}>
-              <small>{k}</small>
+              <small>
+                {{
+                  balance: "Депозит HexPartners",
+                  usd_rub: "USD / RUB · ЦБ РФ",
+                  pending_sbp: "Проверка СБП",
+                }[k] || k}
+              </small>
               <h3>{String(v ?? "—")}</h3>
             </article>
           ))}
@@ -232,7 +254,8 @@ export function Panel({ Ticket }) {
               <tr
                 key={x.id}
                 onClick={() => {
-                  if (name === "support_tickets") T(x);
+                  if (name === "sbp_requests") selectSbp(x);
+                  else if (name === "support_tickets") T(x);
                   else if (["tariffs", "promo_codes"].includes(name)) {
                     const { id, created, ...rest } = x;
                     choose(name, id, rest);
@@ -259,6 +282,62 @@ export function Panel({ Ticket }) {
           →
         </button>
       </div>
+      {name === "sbp_requests" && sbp && (
+        <article key={sbp.id}>
+          <h3>
+            Заявка №{sbp.id} · Пользователь #{sbp.uid} ·{" "}
+            {(sbp.amount / 100).toFixed(2)} ₽
+          </h3>
+          {sbp.status === "pending" ? (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const approve =
+                  (e.nativeEvent as SubmitEvent).submitter?.getAttribute(
+                    "value",
+                  ) === "approve";
+                const data = Object.fromEntries(new FormData(e.currentTarget));
+                if (approve && String(data.bank_ref).trim().length < 4)
+                  return alert("Введите номер операции из выписки");
+                if (
+                  !confirm(
+                    (approve ? "Зачислить" : "Отклонить") +
+                      " " +
+                      (sbp.amount / 100).toFixed(2) +
+                      " ₽ по заявке №" +
+                      sbp.id +
+                      "?",
+                  )
+                )
+                  return;
+                await api(
+                  "admin/action/" + (approve ? "approve_sbp" : "reject_sbp"),
+                  { id: sbp.id, data },
+                );
+                selectSbp(null);
+                await load();
+                await dashboard();
+              }}
+            >
+              <p>
+                Проверьте поступление в выписке банка. Номер операции
+                используется для исключения повторов.
+              </p>
+              <input
+                name="bank_ref"
+                placeholder="Номер операции, без реквизитов карты"
+              />
+              <input name="comment" placeholder="Комментарий пользователю" />
+              <div className="row">
+                <button value="approve">Подтвердить зачисление</button>
+                <button value="reject">Отклонить</button>
+              </div>
+            </form>
+          ) : (
+            sbp.status
+          )}
+        </article>
+      )}
       {ticket && (
         <Ticket key={ticket.id} staff i={ticket.id} closed={ticket.closed} />
       )}
@@ -389,7 +468,7 @@ function Fields({ data, onChange, op, files }) {
     return null;
   const set = (k, v) =>
     onChange(JSON.stringify({ ...values, [k]: v }, null, 2));
-  const modes = ["stars", "card", "sbp", "usdt", "ton"];
+  const modes = ["stars", "wallet", "xrocket", "lave", "usdt", "ton"];
   return (
     <div className="fields">
       {Object.entries(values).map(([k, v]: any) => {
