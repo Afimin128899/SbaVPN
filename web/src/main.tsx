@@ -267,7 +267,20 @@ function SessionList() {
     </article>
   );
 }
-function Wallet({ me, reload }) {
+function Wallet({
+  me,
+  reload,
+  openOrder,
+}: {
+  me: any;
+  reload: () => unknown;
+  openOrder?: (o: any) => void;
+}) {
+  const [rub, setRub] = useState("500");
+  const [provider, setProvider] = useState("");
+  const [bill, setBill] = useState<any>(null);
+  const [error, setError] = useState("");
+
   const [sending, setSending] = useState(false);
   const w = me.wallet;
   const pending = me.topups.find((t) => t.status === "pending");
@@ -276,6 +289,80 @@ function Wallet({ me, reload }) {
       <small>БАЛАНС</small>
       <h2>{(w.kopecks / 100).toLocaleString("ru")} ₽</h2>
       <button onClick={reload}>Обновить данные</button>
+      {!!me.credits && <p>Для покупок в боте · {me.credits} ед. SbaVPN</p>}
+      {!mini && openOrder && me.funding?.length > 0 && (
+        <details>
+          <summary>Пополнить онлайн</summary>
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (sending) return;
+              setSending(true);
+              setError("");
+              try {
+                const response = await api("funding", {
+                  rub: Number(rub),
+                  method: provider,
+                  quote: bill?.quote || "",
+                });
+                if (response.ref) openOrder(response);
+                else setBill(response);
+              } catch (err) {
+                setError((err as Error).message);
+                setBill(null);
+              } finally {
+                setSending(false);
+              }
+            }}
+          >
+            <label>
+              Зачислить на баланс, ₽
+              <input
+                type="number"
+                min="100"
+                max="100000"
+                required
+                disabled={sending}
+                value={rub}
+                onChange={(e) => {
+                  setRub(e.target.value);
+                  setBill(null);
+                  setError("");
+                }}
+              />
+            </label>
+            {me.funding.map((m: string) => (
+              <button
+                type="button"
+                disabled={sending}
+                key={m}
+                aria-pressed={provider === m}
+                className={provider === m ? "primary" : ""}
+                onClick={() => {
+                  setProvider(m);
+                  setBill(null);
+                  setError("");
+                }}
+              >
+                {labels[m]}
+              </button>
+            ))}
+            {bill && (
+              <p>
+                К оплате {money(bill.amount, bill.currency)} · зачислим {rub} ₽
+              </p>
+            )}
+            {error && <p role="alert">{error}</p>}
+            <button type="submit" disabled={sending || !provider}>
+              {sending
+                ? "Подождите…"
+                : bill
+                  ? "Перейти к оплате"
+                  : "Рассчитать сумму"}
+            </button>
+          </form>
+        </details>
+      )}
       {!mini && me.sbp_enabled && (
         <details open={!!pending}>
           <summary>Пополнить через СБП</summary>
@@ -713,6 +800,7 @@ function App() {
           pending: "waiting",
           issued: "active",
           paid: "success",
+          credited: "success",
           cancelled: "error",
           expired: "error",
         }[order?.status] || "waiting"
@@ -1534,7 +1622,14 @@ function App() {
               ID {me.user.tg} · С {dt(me.user.created)} · Аккаунт активен
             </small>
             <h2>{me.user.name}</h2>
-            <Wallet me={me} reload={reload} />
+            <Wallet
+              me={me}
+              reload={reload}
+              openOrder={(o) => {
+                S(o);
+                go("order");
+              }}
+            />
             <p>
               Активных подписок: {active.length} · Бонусы: {me.user.bonus}
             </p>

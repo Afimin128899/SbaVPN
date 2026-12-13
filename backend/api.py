@@ -26,6 +26,7 @@ from backend.core import (
     setting,
 )
 from backend.devices import list_devices, remove_device
+from backend.funding import credits, funding, funding_options
 from backend.integrations.hexpartners import ProviderError, hexapi, sandbox
 from backend.integrations.payments import adapters, verify_callback
 from backend.referrals import referral_info, request_payout
@@ -69,7 +70,9 @@ app.include_router(panel, prefix="/api/admin")
 @app.middleware("http")
 async def guard(req: Request, call_next):
     try:
-        if req.method not in ("GET", "HEAD") and not req.url.path.startswith("/api/hooks/"):
+        if req.method not in ("GET", "HEAD") and not req.url.path.startswith(
+            "/api/hooks/"
+        ):
             if req.headers.get("x-sba") not in (
                 "site",
                 "admin",
@@ -191,6 +194,8 @@ async def profile(d, u):
     return dict(
         user=dict(u),
         wallet=await summary(d, u.id),
+        credits=await credits(d, u.id),
+        funding=await funding_options(d) if u.channel == "site" else [],
         sbp_enabled=sbp_enabled,
         sbp=env("SBP_INSTRUCTIONS")
         if sbp_enabled and any(t["status"] == "pending" for t in requests)
@@ -266,6 +271,18 @@ class Topup(BaseModel):
 async def create_topup(b: Topup, d=D, u=U):
     require(u.channel == "site", "Пополнение доступно на сайте", 403)
     return {"id": await request_topup(d, u.id, b.amount)}
+
+
+class Funding(BaseModel):
+    rub: int = Field(strict=True, ge=100, le=100000)
+    method: str = Field(max_length=16)
+    quote: str = Field("", max_length=64)
+
+
+@app.post("/api/funding")
+async def fund(b: Funding, d=D, u=U):
+    require(u.channel == "site", "Пополнение доступно на сайте", 403)
+    return await funding(d, u.id, b.method, b.rub * 100, quote=b.quote)
 
 
 class Buy(BaseModel):

@@ -38,7 +38,9 @@ export const currency = {
 };
 export const labels = {
   stars: "Telegram Stars",
-  wallet: "Рубли · с баланса СБП",
+  wallet: "Рубли · с баланса",
+  credited: "Баланс пополнен",
+  prepaid: "Баланс SbaVPN",
   xrocket: "xRocket · USDT",
   lave: "Lave Pay · USD",
   review: "Ручная проверка",

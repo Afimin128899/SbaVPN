@@ -122,7 +122,7 @@ providers = table("payment_providers", c("name", unique=True), flag("enabled"))
 orders = table(
     "orders",
     fk("uid"),
-    fk("tid", "tariffs"),
+    fk("tid", "tariffs", True),
     fk("renew", "subscriptions", True),
     fk("issued", "subscriptions", True),
     c("ref", unique=True),

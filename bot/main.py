@@ -40,12 +40,14 @@ from backend.core import (
     rows,
     setting,
 )
+from backend.funding import PACKS, credits, funding
 from backend.integrations.hexpartners import ProviderError, hexapi
 from backend.referrals import referral_info, request_payout
 from backend.sales import (
     available_trial,
     catalog,
     checkout,
+    methods,
     owned,
     restore_subscriptions,
     stars,
@@ -65,6 +67,7 @@ commands = dict(
     menu="Главное меню",
     profile="Профиль",
     balance="Баланс и оплата",
+    fund="Пополнить баланс",
     buy="Купить подписку",
     trial="Пробный период",
     subscriptions="Подписки",
@@ -139,6 +142,9 @@ async def page(d, u, key):
     if p in ("start", "menu", "home"):
         w = await summary(d, u.id)
         home = menu()
+        units = await credits(d, u.id)
+        if units:
+            w["text"] += f" · {units} ед. в боте"
         trial = await available_trial(d, u.id)
         if trial:
             home.insert(
@@ -169,16 +175,33 @@ async def page(d, u, key):
             row(button("Поддержка", "support"))
         row(button("Выбрать тариф", "buy"))
         p = "buy"
-    elif p == "balance":
+    elif p in ("balance", "fund"):
         w = await summary(d, u.id)
-        text = f"Баланс SbaVPN · {wallet_amount(w['kopecks'], None)}\n\nВ Telegram подписки оплачиваются звёздами. Выберите тариф и откройте счёт. Если звёзд не хватает, Telegram предложит пополнить их при оплате.\n\nРублёвый баланс общий с личным кабинетом на сайте. Звёзды учитываются отдельно и используются для покупки подписки в Telegram."
-        row(button("Выбрать тариф", "buy"))
-        row(mini("История платежей", "history"), button("Помощь", "support"))
+        available = await credits(d, u.id)
+        enabled = "stars" in await methods(d, "mini")
+        text = f"Для покупок в боте · {available} ед.\nБаланс сайта · {wallet_amount(w['kopecks'], None)}\n\n1 ⭐ даёт 1 единицу SbaVPN. Единицы можно потратить на подписку или продление в боте. Вывести или перевести их нельзя."
+        if p == "fund":
+            require(enabled, "Оплата звёздами пока недоступна")
+            if args:
+                require(len(args) == 1 and args[0] in {str(n) for n in PACKS})
+                v = await funding(d, u.id, "stars", int(args[0]), bot=True)
+                return await page(d, u, "order:" + v["ref"])
+            title = "Пополнить баланс"
+            back = "balance"
+            text += "\n\nВыберите сумму. Telegram запросит подтверждение платежа."
+            for i in range(0, len(PACKS), 2):
+                row(*(button(f"{n} ⭐", f"fund:{n}") for n in PACKS[i : i + 2]))
+        else:
+            if enabled:
+                row(B(text="Пополнить баланс", callback_data="fund", style="primary"))
+            row(button("Выбрать тариф", "buy"))
+            row(mini("История платежей", "history"), button("Помощь", "support"))
         p = "payment"
     elif p == "profile":
         text = f"{u.name} · ID {u.tg}\nС нами с {date(u.created)} · Аккаунт активен\nБонусы: {u.bonus}\nПриглашено: {await count(d, refs, refs.c.parent == u.id)}"
         w = await summary(d, u.id)
         text += "\nБаланс: " + wallet_amount(w["kopecks"], None)
+        text += f"\nДля покупок в боте: {await credits(d, u.id)} ед."
         active = await count(
             d, subs, subs.c.uid == u.id, subs.c.status == "active", subs.c.end > now()
         )
@@ -292,11 +315,11 @@ async def page(d, u, key):
         if category is not None:
             path = f"plans&category={category}"
         row(mini("Открыть в приложении", path))
-    elif p in ("plan", "pay"):
+    elif p in ("plan", "pay", "spend"):
         tid = int(args[0])
         renew = (int(args[1]) or None) if len(args) > 1 else None
         category_suffix = ":category" if p == "plan" and args[-1] == "category" else ""
-        if p == "pay":
+        if p in ("pay", "spend"):
             require(len(args) == 3, "Выберите тариф заново")
         t = await one(d, tariffs, tariffs.c.id == tid)
         require(t, "Тариф недоступен")
@@ -306,18 +329,18 @@ async def page(d, u, key):
                 d,
                 u.id,
                 tid,
-                "stars",
+                "prepaid" if p == "spend" else "stars",
                 "mini",
                 code,
                 renew,
                 preview=p == "plan",
-                quote=args[2] if p == "pay" else None,
+                quote=args[2] if p != "plan" else None,
             )
         except HTTPException as exc:
             if not code or "промокод" not in str(exc.detail).lower():
                 raise
             return await page(d, u, f"promo:{tid}:{renew or 0}{category_suffix}:error")
-        if p == "pay":
+        if p in ("pay", "spend"):
             if code:
                 await cache.delete("promo:" + str(u.id))
             return await page(d, u, "order:" + v["ref"])
@@ -338,13 +361,28 @@ async def page(d, u, key):
                 style="primary",
             )
         )
+        if v["amount"]:
+            available = await credits(d, u.id)
+            if available >= v["amount"]:
+                alt = await checkout(
+                    d, u.id, tid, "prepaid", "mini", code, renew, preview=True
+                )
+                row(
+                    button(
+                        f"С баланса · {v['amount']} ед.",
+                        f"spend:{tid}:{renew or 0}:{alt['quote']}",
+                    )
+                )
+                text += f"\nБаланс SbaVPN · {available} ед."
+            elif available:
+                row(button(f"Пополнить · на балансе {available} ед.", "fund"))
         if renew:
             title = "Продление подписки"
             back = f"sub:{renew}"
         if code:
             text += "\n\nПромокод применён. Итог уже учитывает его условия."
         text += (
-            "\n\nСледующим шагом откроется заказ. Дождитесь счёта и подтвердите оплату в Telegram."
+            "\n\nПри оплате звёздами подтвердите счёт в Telegram. При оплате с баланса единицы спишутся сразу."
             if v["amount"]
             else "\n\nОплата не требуется. Нажмите «Активировать», чтобы оформить подписку."
         )
@@ -388,6 +426,14 @@ async def page(d, u, key):
             text = "Счёт готов. Подтвердите оплату в Telegram, затем обновите статус. Если звёзды уже списаны, не платите повторно."
             row(B(text=f"Оплатить {o.amount} ⭐", url=o.url))
         title = f"Заказ №{o.id}"
+        if o.tid is None:
+            title = f"Пополнение №{o.id}"
+            if o.method == "stars":
+                text = f"{o.amount} ед. SbaVPN · {o.amount} ⭐\n\n" + text
+            if o.status == "credited":
+                text = "Оплата подтверждена. Средства зачислены."
+                row(button("Выбрать тариф", "buy"))
+            row(button("Мой баланс", "balance"))
         if o.status in ("expired", "cancelled"):
             text += "\n\nЕсли списания не было, выберите тариф заново. Если звёзды списаны, сообщите поддержке номер заказа."
             row(button("Выбрать тариф", "buy"))
@@ -398,6 +444,7 @@ async def page(d, u, key):
         p = {
             "issued": "active",
             "paid": "success",
+            "credited": "success",
             "expired": "error",
             "cancelled": "error",
         }.get(o.status, "waiting")
@@ -635,7 +682,7 @@ async def click(q: CallbackQuery):
         await route(q.message, q.from_user, q.data or "menu", True)
 
 
-VERSION = "0.9.5"
+VERSION = "0.9.6"
 
 
 def is_admin(m):

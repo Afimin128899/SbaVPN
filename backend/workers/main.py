@@ -80,6 +80,37 @@ async def deliver(d, bot, j):
         if u.blocked or (obj.key.startswith("expire:") and not u.alerts):
             return
         kb = None
+        if obj.key.startswith("invoice:"):
+            bill = await one(
+                d,
+                orders,
+                orders.c.uid == u.id,
+                orders.c.ref == obj.key[8:],
+                orders.c.method == "stars",
+            )
+            if (
+                not bill
+                or bill.status != "pending"
+                or bill.expires <= now()
+                or not bill.url
+            ):
+                return
+            kb = InlineKeyboardMarkup(
+                inline_keyboard=[
+                    [
+                        InlineKeyboardButton(
+                            text=f"Оплатить {bill.amount} ⭐",
+                            url=bill.url,
+                            style="primary",
+                        )
+                    ],
+                    [
+                        InlineKeyboardButton(
+                            text="Проверить заказ", callback_data="order:" + bill.ref
+                        )
+                    ],
+                ]
+            )
         if obj.key.startswith("expire:"):
             _, sid, end, _ = obj.key.split(":")
             s = await one(d, subs, subs.c.id == int(sid), subs.c.uid == u.id)
@@ -243,7 +274,7 @@ async def work(d, j, bot):
                 d,
                 o.uid,
                 "invoice:" + o.ref,
-                "Счёт готов. Нажмите «Обновить статус» в заказе или откройте историю платежей в Mini App.",
+                f"Счёт №{o.id} · {o.snapshot['name']}\nК оплате {o.amount} ⭐. Подтвердите платёж в Telegram.",
             )
     elif k == "check":
         if o.status != "pending":

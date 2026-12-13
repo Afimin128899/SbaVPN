@@ -261,6 +261,22 @@ try {
         assert.equal(body.quote, "review-" + body.tid);
         return json({ ref: "fixture" });
       }
+      if (path === "/api/funding") {
+        const data = route.request().postDataJSON();
+        assert.equal(data.method, "xrocket");
+        assert.equal(data.rub, 500);
+        return data.quote === "test-review"
+          ? json({ ref: "deposit" })
+          : json({ amount: 5000000, currency: "USDT", quote: "test-review" });
+      }
+      if (path === "/api/order/deposit")
+        return json({
+          number: 12,
+          name: "Пополнение",
+          status: "credited",
+          amount: 5000000,
+          currency: "USDT",
+        });
       if (path === "/api/order/fixture")
         return json({
           number: 10,
@@ -517,6 +533,7 @@ try {
   assert.equal(await page.locator(".mini").count(), 0);
 
   signedSite = true;
+  me = { ...me, funding: ["xrocket", "usdt", "lave", "ton"] };
   plans = [
     {
       ...tariffs.find((t) => t.id === 30),
@@ -544,6 +561,14 @@ try {
   await page.goto("https://app.test/#profile");
   await page.locator(".wallet").waitFor();
   assert.equal(await page.getByText(/Курс ЦБ|проверено/).count(), 0);
+  await page.getByText("Пополнить онлайн").click();
+  await button(/xRocket/).click();
+  await button("Рассчитать сумму").click();
+  await page.getByText(/К оплате 5 USDT/).waitFor();
+  await check("funding");
+  await button("Перейти к оплате").click();
+  await page.getByText("Баланс пополнен").waitFor();
+  console.log("Site wallet funding preview and credit status OK");
   await page.goto("https://app.test/#referral");
   await page.getByText(/Вы получаете 10%/).waitFor();
   await page.getByText(/Минимум для заявки: 500 ₽/).waitFor();

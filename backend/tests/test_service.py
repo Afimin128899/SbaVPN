@@ -1947,3 +1947,109 @@ async def test_separate_subscription_gateway(monkeypatch):
     with pytest.raises(SystemExit) as exc:
         await preflight()
     assert "/private" not in str(exc.value)
+
+
+@pytest.mark.parametrize("discount", [False, True])
+async def test_bot_stars_funding_and_spend(monkeypatch, discount):
+    from backend.funding import credits
+
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+        assert any(
+            b.callback_data == "fund"
+            for row in (await page(d, u, "balance"))[2]
+            for b in row
+        )
+        assert "100 ⭐" in (await page(d, u, "fund"))[2][0][1].text
+        await page(d, u, "fund:100")
+        await page(d, u, "fund:100")
+        assert await count(d, orders) == 1
+        o = await one(d, orders)
+        assert o.tid is None and o.currency == "XTR" and o.amount == 100
+        assert await credits(d, u.id) == 0
+        with pytest.raises(HTTPException):
+            await stars(d, u.tg, o.ref, 99, "XTR", "bad")
+        with pytest.raises(HTTPException):
+            await stars(d, 1, o.ref, 100, "XTR", "bad")
+        await stars(d, u.tg, o.ref, 100, "XTR")
+        for _ in range(2):
+            await stars(d, u.tg, o.ref, 100, "XTR", "test-fund")
+        assert await credits(d, u.id) == 100
+        assert not await count(d, jobs, jobs.c.kind == "issue")
+        assert "зачислены" in (await page(d, u, "order:" + o.ref))[1]
+        await cache.delete(f"promo:{u.id}")
+        if discount:
+            await cache.set(f"promo:{u.id}", "A", ex=30)
+        buttons = (await page(d, u, "plan:1"))[2]
+        action = next(
+            b.callback_data
+            for row in buttons
+            for b in row
+            if (b.callback_data or "").startswith("spend:")
+        )
+        assert len(action.encode()) <= 64
+        await page(d, u, action)
+        await page(d, u, action)
+        assert await credits(d, u.id) == (20 if discount else 0)
+        assert await count(d, jobs, jobs.c.kind == "issue") == 1
+        with pytest.raises(HTTPException):
+            await checkout(d, u.id, 1, "prepaid", "mini")
+        with pytest.raises(HTTPException):
+            await checkout(d, u.id, 1, "prepaid", "site")
+
+
+@pytest.mark.parametrize(
+    "method,amount,currency",
+    [
+        ("xrocket", 1000000, "USDT"),
+        ("usdt", 1000000, "USDT"),
+        ("ton", 500000000, "TON"),
+        ("lave", 100, "USD"),
+    ],
+)
+async def test_provider_funding_only_site(monkeypatch, method, amount, currency):
+    from backend.integrations.payments import adapters
+    from backend.sales import reconcile
+    from backend.wallet import balance
+
+    monkeypatch.setenv("TOPUP_USDT_PER_USD", "1")
+    monkeypatch.setenv("TOPUP_TON_PER_USD", "0.5")
+    monkeypatch.setenv("LAVE_API_KEY", "test_only")
+    monkeypatch.setenv("XROCKET_TOKEN", "test_only")
+    await cache.set("usd:rub", json.dumps(dict(rate="100", updated=now(), date="test")))
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+        for m in ["wallet", method]:
+            await add(d, providers, name=m, enabled=True)
+    async with client("mini") as c:
+        await c.post("/api/login", json={"data": signed()})
+        assert (
+            await c.post("/api/funding", json=dict(method=method, rub=100))
+        ).status_code == 403
+    async with client() as c:
+        await c.post("/api/login", json={"data": await code_for(u.id)})
+        assert method in (await c.get("/api/me")).json()["funding"]
+        data = dict(method=method, rub=100)
+        preview = (await c.post("/api/funding", json=data)).json()
+        assert preview["amount"] == amount and preview["currency"] == currency
+        data["quote"] = preview["quote"]
+        assert (
+            await c.post("/api/funding", json={**data, "rub": 200})
+        ).status_code == 409
+        order = (await c.post("/api/funding", json=data)).json()
+        assert order == (await c.post("/api/funding", json=data)).json()
+    async with db.begin() as d:
+        assert await balance(d, u.id) == 0
+        o = await one(d, orders)
+        assert o.ref == order["ref"] and o.tid is None
+        await edit(d, orders, o.id, provider_id="test-id")
+        monkeypatch.setattr(
+            adapters[method], "check", AsyncMock(return_value=("paid", 0))
+        )
+        for _ in range(2):
+            await reconcile(d, await one(d, orders, lock=True))
+        assert await balance(d, u.id) == 10000
+        assert await count(d, payments) == 1 and not await count(
+            d, jobs, jobs.c.kind == "issue"
+        )
+    await cache.delete("usd:rub")

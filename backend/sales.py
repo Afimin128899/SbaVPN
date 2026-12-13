@@ -35,8 +35,10 @@ from backend.schema import (
     tariffs,
     users,
     uses,
+    wallet_entries,
 )
 
+from .funding import credits
 from .integrations.hexpartners import ProviderError, hexapi, purchase, sandbox
 from .integrations.payments import adapters, amount, configured, currencies, match
 from .wallet import debit
@@ -219,6 +221,10 @@ async def checkout(
             )
     if t.trial:
         require(tid not in await used_trials(d, uid), "Пробный период уже использован")
+    prepaid = method == "prepaid"
+    if prepaid:
+        require(channel == "mini" and not t.trial and not manual, "Недоступно")
+        method = "stars"
     if t.trial or manual:
         method = "free"
     else:
@@ -228,6 +234,8 @@ async def checkout(
         )
     currency = currencies.get(method, "FREE")
     price = t.prices.get(method, 0) * (100 - t.discount) // 100
+    if prepaid:
+        method = "prepaid"
     p = None
     if code:
         p = await one(
@@ -319,6 +327,12 @@ async def checkout(
         )
         if pending and not code and not await count(d, uses, uses.c.oid == pending.id):
             return dict(result, ref=pending.ref)
+    if prepaid and price:
+        require(
+            await credits(d, uid) >= price,
+            "Недостаточно единиц SbaVPN. Пополните баланс.",
+            409,
+        )
     data = await hexapi.plans()
     plan = (
         data.get("trial")
@@ -389,7 +403,10 @@ async def checkout(
     if p:
         await add(d, uses, pid=p.id, uid=uid, oid=oid)
     await add(d, events, oid=oid, event="created" if price else "grant")
-    if price and method == "wallet":
+    if price and method == "prepaid":
+        o = await one(d, orders, orders.c.id == oid)
+        await paid(d, o, "prepaid:" + ref, price, "XTR", 0)
+    elif price and method == "wallet":
         await debit(d, uid, price, ref)
         o = await one(d, orders, orders.c.id == oid)
         await paid(d, o, "wallet:" + ref, amount(o), "RUB", 0)
@@ -418,6 +435,24 @@ async def paid(d, o, charge, value, currency, fee=None):
         fee=fee,
     )
     await add(d, events, oid=o.id, event="paid")
+    if o.tid is None:
+        value = o.snapshot["deposit"]
+        require(value > 0)
+        if o.method == "stars":
+            require(value == o.amount and currency == "XTR")
+            label = f"{value} ед. SbaVPN"
+        else:
+            require(o.method in ("xrocket", "usdt", "ton", "lave"))
+            await add(d, wallet_entries, uid=o.uid, amount=value, ref="fund:" + o.ref)
+            label = f"{value // 100} ₽"
+        await edit(d, orders, o.id, status="credited")
+        await notify(
+            d,
+            o.uid,
+            "fund:" + o.ref,
+            f"Зачислено {label}. Откройте /balance для проверки.",
+        )
+        return
     await edit(d, orders, o.id, status="paid")
     await enqueue(d, "issue", o.id)
     await notify(d, o.uid, "pay:" + o.ref, "Оплата получена. Подготавливаем подписку.")
@@ -551,6 +586,7 @@ async def reward(d, o):
         d,
         payments.join(orders),
         orders.c.uid == o.uid,
+        orders.c.tid.is_not(None),
         payments.c.id < payment.id,
     )
     bonus = (

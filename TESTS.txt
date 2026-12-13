@@ -1,6 +1,8 @@
 No new upgrade operations detected.
-...................................................................      [100%]
-67 passed in 12.56s
+........................................................................ [ 98%]
+.                                                                        [100%]
+73 passed in 14.59s
+Site wallet funding preview and credit status OK
 Referral percentage, exact payout method and hidden FX quote OK
 Site payment buttons and owner pricing preview OK
 Mini App OK: 5 viewports, plans, lifetime, trial, renewal, promo, invoice, SDK Back, activation links, account, errors

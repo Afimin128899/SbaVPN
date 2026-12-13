@@ -1,0 +1,147 @@
+"""Prepaid VPN service units bought with Stars, and independent RUB site funding."""
+
+import json
+from decimal import ROUND_CEILING, Decimal
+from uuid import UUID, uuid4
+
+from sqlalchemy import case, func, select
+
+from .core import add, cache, count, digest, enqueue, env, now, one, require
+from .integrations.payments import currencies, units
+from .schema import events, orders, users
+
+PACKS = (50, 100, 250, 500, 1000, 2500)
+
+
+async def credits(d, uid):
+    delta = case(
+        (orders.c.status == "credited", orders.c.amount),
+        (orders.c.method == "prepaid", -orders.c.amount),
+        else_=0,
+    )
+    return int(
+        await d.scalar(
+            select(func.coalesce(func.sum(delta), 0)).where(
+                orders.c.uid == uid,
+                orders.c.currency == "XTR",
+                orders.c.status.in_(["credited", "paid", "issued"]),
+            )
+        )
+    )
+
+
+def conversion(m):
+    if m == "lave":
+        return Decimal(1)
+    if m not in ("usdt", "xrocket", "ton"):
+        return None
+    try:
+        n = Decimal(env("TOPUP_" + currencies[m] + "_PER_USD", ""))
+        if n.is_finite() and Decimal("0.000001") <= n <= 1000:
+            return n
+    except ArithmeticError:
+        pass
+    return None
+
+
+async def funding_options(d):
+    from .sales import methods
+
+    enabled = await methods(d, "site")
+    fx = json.loads(await cache.get("usd:rub") or "null")
+    if not fx or "wallet" not in enabled or now() - fx["updated"] > 86400:
+        return []
+    return [m for m in enabled if conversion(m)]
+
+
+async def funding(d, uid, method, value, *, bot=False, quote=""):
+    from .sales import methods
+
+    user = await one(d, users, users.c.id == uid, lock=True)
+    require(user and not user.blocked)
+    ref = str(uuid4())
+    if bot:
+        require(
+            method == "stars"
+            and value in PACKS
+            and "stars" in await methods(d, "mini"),
+            "Пополнение недоступно",
+        )
+        total = value
+        title = f"Предоплата SbaVPN · {value} ед."
+    else:
+        require(
+            method in await funding_options(d) and 10000 <= value <= 10000000,
+            "Проверьте сумму, способ оплаты и курс",
+        )
+        fx = json.loads(await cache.get("usd:rub") or "null")
+        require(fx, "Курс временно недоступен")
+        cur = currencies[method]
+        total = int(
+            (
+                Decimal(value)
+                * conversion(method)
+                * units[cur]
+                / 100
+                / Decimal(fx["rate"])
+            ).to_integral_value(rounding=ROUND_CEILING)
+        )
+        require(
+            total > 0 and (method != "lave" or 10 <= total <= 1000000),
+            "Сумма вне лимитов кассы",
+        )
+        title = f"Пополнение SbaVPN · {value // 100} ₽"
+
+        def tag(exp):
+            return digest(f"fund:{uid}:{method}:{value}:{total}:{exp}")[:40]
+
+        if not quote:
+            exp = now() + 600
+            return dict(amount=total, currency=cur, quote=f"{exp}.{tag(exp)}")
+        exp, _, sig = quote.partition(".")
+        require(
+            exp.isascii()
+            and len(exp) == 10
+            and exp.isdigit()
+            and int(exp) > now()
+            and sig == tag(exp),
+            "Курс изменился или расчёт устарел. Проверьте сумму заново.",
+            409,
+        )
+        ref = str(UUID(hex=digest(f"fund-order:{uid}:{quote}")[:32], version=4))
+        if await one(d, orders, orders.c.uid == uid, orders.c.ref == ref):
+            return {"ref": ref}
+    previous = await one(
+        d,
+        orders,
+        orders.c.uid == uid,
+        orders.c.tid.is_(None),
+        orders.c.method == method,
+        orders.c.amount == total,
+        orders.c.snapshot["deposit"].as_integer() == value,
+        orders.c.status == "pending",
+        orders.c.expires > now(),
+    )
+    if previous:
+        return {"ref": previous.ref}
+    require(
+        await count(d, orders, orders.c.uid == uid, orders.c.created > now() - 60) < 6,
+        "Слишком много заказов",
+        429,
+    )
+    oid = await add(
+        d,
+        orders,
+        uid=uid,
+        tid=None,
+        ref=ref,
+        method=method,
+        amount=total,
+        currency=currencies[method],
+        status="pending",
+        expires=now() + 1800,
+        snapshot={"deposit": value, "name": title},
+    )
+    await add(d, events, oid=oid, event="created")
+    await enqueue(d, "invoice", oid)
+    return {"ref": ref}

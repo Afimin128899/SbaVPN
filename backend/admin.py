@@ -106,9 +106,9 @@ async def site_prices(policy: SitePricing, preview: bool = True, d=D, u=A):
 async def stats(d=D, u=A):
     n = await count(d, users)
     buyers = await d.scalar(
-        select(func.count(func.distinct(orders.c.uid))).select_from(
-            orders.join(payments)
-        )
+        select(func.count(func.distinct(orders.c.uid)))
+        .select_from(orders.join(payments))
+        .where(orders.c.tid.is_not(None))
     )
     sales = await rows(
         d,
@@ -121,6 +121,7 @@ async def stats(d=D, u=A):
             func.sum(orders.c.cost).label("cost_usd_cent"),
         )
         .join(orders)
+        .where(orders.c.tid.is_not(None))
         .group_by(payments.c.currency),
     )
     rates = await setting(d, "rates")
