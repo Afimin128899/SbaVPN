@@ -175,15 +175,7 @@ async def page(d, u, key):
     elif p == "profile":
         text = f"{u.name} · ID {u.tg}\nС нами с {date(u.created)} · Аккаунт активен\nБонусы: {u.bonus}\nПриглашено: {await count(d, refs, refs.c.parent == u.id)}"
         w = await summary(d, u.id)
-        text += (
-            "\nБаланс: "
-            + w["text"]
-            + (
-                "\nКурс ЦБ РФ на " + w["fx"]["date"] + " · " + w["fx"]["rate"] + " ₽/$"
-                if w["fx"]
-                else ""
-            )
-        )
+        text += "\nБаланс: " + w["text"]
         active = await count(
             d, subs, subs.c.uid == u.id, subs.c.status == "active", subs.c.end > now()
         )
