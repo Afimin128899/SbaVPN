@@ -1,0 +1,737 @@
+import hashlib
+import hmac
+import json
+from unittest.mock import AsyncMock
+from urllib.parse import urlencode
+from uuid import uuid4
+
+import httpx
+import pytest
+import pytest_asyncio
+from fastapi import HTTPException
+from sqlalchemy import text
+
+from backend.api import app
+from backend.auth import code_for, initdata
+from backend.core import (
+    add,
+    cache,
+    count,
+    db,
+    edit,
+    enqueue,
+    env,
+    now,
+    one,
+    register,
+    reveal,
+    seal,
+)
+from backend.integrations.hexpartners import HexPartnersClient, ProviderError, hexapi
+from backend.integrations.payments import Crypto
+from backend.sales import checkout, fulfill, owned, reward, stars
+from backend.schema import (
+    admins,
+    audit,
+    casts,
+    deliveries,
+    jobs,
+    notes,
+    orders,
+    payments,
+    promos,
+    providers,
+    refs,
+    rewards,
+    roles,
+    settings,
+    subs,
+    tariffs,
+    users,
+)
+from backend.workers.main import schedule, tick
+from bot.main import page
+
+pytestmark = pytest.mark.asyncio
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def isolated(monkeypatch):
+    assert env("APP_ENV") == "test" and db.url.database == "sba_test"
+    await cache.delete("export-limit:1")
+    monkeypatch.setenv("HEXPARTNERS_API_KEY", "sb_test_only")
+    monkeypatch.setenv("CRYPTO_TOKEN", "test_only")
+    async with db.begin() as d:
+        await d.execute(
+            text(
+                "TRUNCATE users, tariffs, payment_providers, promo_codes, settings, background_jobs, api_logs, broadcasts, admin_roles RESTART IDENTITY CASCADE"
+            )
+        )
+    await cache.aclose()
+    await cache.connection_pool.disconnect()
+    yield
+    await db.dispose()
+    await cache.aclose()
+    await cache.connection_pool.disconnect()
+
+
+def signed(age=0):
+    v = {
+        "auth_date": str(now() - age),
+        "user": json.dumps({"id": 123, "first_name": "Joe"}),
+        "query_id": uuid4().hex,
+    }
+    key = hmac.digest(b"WebAppData", env("BOT_TOKEN").encode(), "sha256")
+    v["hash"] = hmac.new(
+        key, "\n".join(f"{k}={v[k]}" for k in sorted(v)).encode(), "sha256"
+    ).hexdigest()
+    return urlencode(v)
+
+
+def client(channel="site"):
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="https://test.local",
+        headers={
+            "Origin": "https://test.local",
+            "X-Sba": channel,
+            "X-Real-IP": uuid4().hex,
+        },
+    )
+
+
+async def test_auth():
+    raw = signed()
+    assert initdata(raw)[0]["id"] == 123
+    for bad in [raw + "x", signed(305), raw + "&auth_date=0"]:
+        with pytest.raises(HTTPException):
+            initdata(bad)
+    async with client("mini") as c:
+        assert (await c.post("/api/login", json={"data": raw})).status_code == 200
+        assert (await c.post("/api/login", json={"data": raw})).status_code == 401
+        assert (await c.get("/api/me")).json()["user"]["tg"] == 123
+        assert (await c.get("/api/admin/dashboard")).status_code == 403
+        assert (
+            await c.post("/api/logout", headers={"origin": "https://bad.test"})
+        ).status_code == 403
+    async with client() as c:
+        code = await code_for(1)
+        assert (await c.post("/api/login", json={"data": code})).status_code == 200
+        assert (await c.post("/api/login", json={"data": code})).status_code == 401
+        assert (await c.get("/api/me")).json()["user"]["tg"] == 123
+        i = (await c.post("/api/tickets", json={"body": "test"})).json()
+        assert (await c.get(f"/api/tickets/{i}")).json()[0]["body"] == "test"
+
+
+async def test_navigation():
+    async with db.begin() as d:
+        u = await register(d, 1, "Joe")
+        assert (await register(d, 1, "Joe", ref=u.invite)).id == u.id
+        assert await count(d, refs) == 0
+        for k in [
+            "menu",
+            "profile",
+            "buy",
+            "subscriptions",
+            "settings",
+            "help",
+            "news",
+            "referral",
+            "support",
+            "connect",
+        ]:
+            _, _, buttons = await page(d, u, k)
+            assert buttons and (k == "menu" or buttons[-1][0].callback_data == "menu")
+
+
+async def setup(d, monkeypatch):
+    parent = await register(d, 1, "P")
+    u = await register(d, 2, "U", ref=parent.invite)
+    await add(
+        d, settings, key="referral", value=dict(currency="XTR", percent=10, first=2)
+    )
+    await add(d, providers, name="stars", enabled=True)
+    await add(
+        d,
+        tariffs,
+        plan="plan",
+        name="Test",
+        days=30,
+        devices=2,
+        cost=100,
+        prices={"stars": 100},
+        enabled=True,
+    )
+    await add(d, promos, code="A", percent=20)
+    monkeypatch.setattr(
+        hexapi,
+        "plans",
+        AsyncMock(
+            return_value=dict(
+                plans=[
+                    dict(
+                        plan_uuid="plan",
+                        days=30,
+                        devices=2,
+                        price_minor=100,
+                        managed_devices_available=True,
+                    )
+                ]
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        hexapi,
+        "balance",
+        AsyncMock(return_value=dict(spendable_minor=1000, spendable_usd="10.00")),
+    )
+    return u
+
+
+async def test_sale(monkeypatch):
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+        with pytest.raises(HTTPException):
+            await checkout(d, u.id, 1, "stars", "site")
+        order = await checkout(d, u.id, 1, "stars", "mini", "a")
+        assert order["amount"] == 80
+        with pytest.raises(HTTPException):
+            await checkout(d, u.id, 1, "stars", "mini", "A")
+        with pytest.raises(HTTPException):
+            await stars(d, u.tg, order["ref"], 79, "XTR", "wrong")
+        assert await count(d, payments) == 0
+        for _ in range(2):
+            await stars(d, u.tg, order["ref"], 80, "XTR", "charge")
+        assert await count(d, payments) == 1
+        o = await one(d, orders)
+        v = dict(
+            subscription_id="id",
+            subscription_url="https://example.invalid/test",
+            status="active",
+            end_date="2031-02-01T00:00:00Z",
+            devices=2,
+            plan_uuid="plan",
+            is_trial=False,
+        )
+        monkeypatch.setattr(hexapi, "issue", AsyncMock(side_effect=ProviderError()))
+        with pytest.raises(ProviderError):
+            await fulfill(d, o)
+        assert (await one(d, orders)).status == "paid"
+        monkeypatch.setattr(hexapi, "issue", AsyncMock(return_value=v))
+        await fulfill(d, o)
+        await fulfill(d, await one(d, orders))
+        await reward(d, o)
+        await reward(d, o)
+        assert (await one(d, rewards)).amount == 10 and await count(d, rewards) == 1
+        s = await one(d, subs)
+        assert (
+            s.link != v["subscription_url"] and reveal(s.link) == v["subscription_url"]
+        )
+        with pytest.raises(HTTPException):
+            await owned(d, 1, s.id)
+        monkeypatch.setattr(hexapi, "info", AsyncMock(return_value=v))
+        monkeypatch.setattr(hexapi, "quote", AsyncMock(return_value=100))
+        new = await checkout(d, u.id, 1, "stars", "mini", renew=s.id)
+        await stars(d, u.tg, new["ref"], 100, "XTR", "new")
+        v["end_date"] = "2032-01-01T00:00:00Z"
+        await fulfill(d, await one(d, orders, orders.c.ref == new["ref"]))
+        assert (await one(d, subs)).end > s.end and await count(d, subs) == 1
+
+
+async def test_hex():
+    for status, code in [
+        (401, "authorization"),
+        (429, "rate_limited"),
+        (503, "unavailable"),
+    ]:
+        client = HexPartnersClient(
+            httpx.MockTransport(lambda r: httpx.Response(status))
+        )
+        with pytest.raises(ProviderError) as e:
+            await client.balance()
+        assert e.value.code == code
+
+    def handler(r):
+        assert r.url.path == "/api/v1/vpn/subscriptions"
+        assert json.loads(r.content) == dict(
+            custom_id="key",
+            plan_uuid="p",
+            managed_devices=True,
+            max_charge_minor=100,
+            external_user_id="sba-1",
+        )
+        return httpx.Response(201, json={"subscription": {"subscription_id": "id"}})
+
+    from types import SimpleNamespace
+
+    assert (
+        await HexPartnersClient(httpx.MockTransport(handler)).issue(
+            SimpleNamespace(
+                ref="key",
+                uid=1,
+                cost=100,
+                renew=None,
+                snapshot=dict(trial=False, plan="p"),
+            )
+        )
+    )["subscription_id"] == "id"
+
+
+async def test_hooks(monkeypatch):
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+        await add(
+            d,
+            orders,
+            uid=u.id,
+            tid=1,
+            ref="ref",
+            status="pending",
+            amount=1000000,
+            currency="USDT",
+            method="usdt",
+            provider_id="8",
+        )
+    v = {
+        "items": [
+            dict(invoice_id=8, payload="ref", asset="USDT", amount="2", status="paid")
+        ]
+    }
+    monkeypatch.setattr(Crypto, "request", AsyncMock(return_value=v))
+    raw = b'{"payload":{"invoice_id":8}}'
+    sig = hmac.new(hashlib.sha256(b"test_only").digest(), raw, "sha256").hexdigest()
+    async with client() as c:
+
+        async def send(value):
+            return (
+                await c.post(
+                    "/api/hooks/crypto",
+                    content=raw,
+                    headers={"crypto-pay-api-signature": value},
+                )
+            ).status_code
+
+        assert await send("bad") == 403
+        assert await send(sig) == 409
+        v["items"][0]["amount"] = "1"
+        assert await send(sig) == await send(sig) == 200
+    async with db.begin() as d:
+        assert (
+            await count(d, payments) == 1
+            and await count(d, jobs, jobs.c.kind == "issue") == 1
+        )
+
+
+async def test_admin():
+    from fastapi import Response
+
+    from backend.auth import session
+
+    async with db.begin() as d:
+        u = await register(d, 1, "Owner")
+        await register(d, 2, "User")
+        rid = await add(d, roles, role="owner")
+        await add(d, admins, uid=u.id, role_id=rid, password="x", otp="x")
+        response = Response()
+        await session(d, response, u.id, "admin")
+    async with client("admin") as c:
+        c.headers["cookie"] = response.headers["set-cookie"].split(";")[0]
+        assert (await c.get("/api/admin/dashboard")).status_code == 200
+        assert (
+            await c.post("/api/admin/action/block", json={"id": 2})
+        ).status_code == 200
+    async with db.begin() as d:
+        assert (await one(d, users, users.c.id == 2)).blocked and await count(
+            d, audit
+        ) > 0
+
+
+async def test_scheduler(monkeypatch):
+    await schedule()
+    await schedule()
+    monkeypatch.setattr(
+        hexapi, "balance", AsyncMock(return_value={"spendable_usd": "10.00"})
+    )
+    assert await tick(None)
+    assert not await tick(None)
+
+
+async def test_yoo_rechecks_remote(monkeypatch):
+    from backend.integrations.payments import Yoo
+
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+        await add(
+            d,
+            orders,
+            uid=u.id,
+            tid=1,
+            ref="y",
+            status="pending",
+            amount=10050,
+            currency="RUB",
+            method="sbp",
+            provider_id="y1",
+        )
+    v = dict(
+        id="y1",
+        metadata={"order": "y"},
+        amount={"value": "100.50", "currency": "RUB"},
+        paid=False,
+        status="pending",
+    )
+    monkeypatch.setattr(Yoo, "request", AsyncMock(return_value=v))
+    async with client() as c:
+        payload = {"event": "payment.succeeded", "object": {"id": "y1", "paid": True}}
+        assert (await c.post("/api/hooks/yoo", json=payload)).status_code == 200
+        async with db.begin() as d:
+            assert not await count(d, payments)
+        v.update(
+            paid=True,
+            status="succeeded",
+            income_amount={"currency": "RUB", "value": "98.01"},
+        )
+        for _ in range(2):
+            assert (await c.post("/api/hooks/yoo", json=payload)).status_code == 200
+    async with db.begin() as d:
+        assert (await one(d, payments)).fee == 249 and await count(d, payments) == 1
+
+
+async def test_queue_retry(monkeypatch):
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+        await add(
+            d,
+            orders,
+            ref="retry",
+            uid=u.id,
+            tid=1,
+            method="free",
+            currency="FREE",
+            status="paid",
+            snapshot={"extra": 0},
+        )
+        await enqueue(d, "issue", 1)
+        await enqueue(d, "issue", 1)
+    monkeypatch.setattr(hexapi, "issue", AsyncMock(side_effect=ProviderError()))
+    assert await tick(None)
+    async with db.begin() as d:
+        j = await one(d, jobs)
+        assert j.attempts == 1 and not j.done and await count(d, jobs) == 1
+        await edit(d, jobs, j.id, due=0)
+    monkeypatch.setattr(
+        hexapi,
+        "issue",
+        AsyncMock(
+            return_value=dict(
+                subscription_id="id",
+                subscription_url="https://example.invalid/test",
+                status="active",
+                end_date="2031-02-01T00:00:00Z",
+                devices=2,
+            )
+        ),
+    )
+    assert await tick(None)
+    async with db.begin() as d:
+        assert (await one(d, orders)).status == "issued" and await count(d, subs) == 1
+
+
+async def test_expiry_and_consent(monkeypatch):
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+        await edit(d, users, u.id, marketing=True)
+        await add(d, casts, segment="all", body="test")
+        await add(
+            d,
+            subs,
+            uid=u.id,
+            tid=1,
+            remote="s",
+            status="active",
+            end=now() + 80000,
+            synced=now(),
+        )
+        i = await one(d, subs)
+        await edit(d, subs, i.id, created=now() - 7 * 86400)
+    await schedule()
+    await schedule()
+    async with db.begin() as d:
+        assert await count(d, notes) == 1 and await count(d, deliveries) == 1
+        assert (await one(d, deliveries)).uid == u.id
+
+
+async def test_admin_totp():
+    from backend.auth import PasswordHasher, pyotp
+
+    key = pyotp.random_base32()
+    async with db.begin() as d:
+        u = await register(d, 1, "Admin")
+        r = await add(d, roles, role="support")
+        await add(
+            d,
+            admins,
+            uid=u.id,
+            role_id=r,
+            password=PasswordHasher().hash("test-password"),
+            otp=seal(key),
+        )
+    async with client("admin") as c:
+
+        async def login(otp):
+            return await c.post(
+                "/api/login",
+                json={
+                    "data": await code_for(u.id),
+                    "password": "test-password",
+                    "otp": otp,
+                },
+            )
+
+        assert (await login("bad")).status_code == 403
+        assert (await login(pyotp.TOTP(key).now())).status_code == 200
+        assert (await c.get("/api/admin/dashboard")).status_code == 403
+        assert (await c.get("/api/admin/support_tickets")).status_code == 200
+
+
+async def test_hex_hook(monkeypatch):
+    monkeypatch.setenv("HEXPARTNERS_WEBHOOK_SECRET", "sample")
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+        await add(
+            d,
+            subs,
+            uid=u.id,
+            tid=1,
+            remote="s",
+            status="active",
+            end=now() + 80000,
+            synced=now(),
+        )
+    raw = b'{"event_id":"42","event":"subscription.expired","subscription":{"subscription_id":"s"}}'
+    async with client() as c:
+        for offset, status in [(400, 401), (0, 200), (0, 200)]:
+            t = str(now() - offset)
+            sig = hmac.new(b"sample", t.encode() + b"." + raw, "sha256").hexdigest()
+            r = await c.post(
+                "/api/hooks/hex",
+                headers={"X-Webhook-Timestamp": t, "X-Signature-V2": "sha256=" + sig},
+                content=raw,
+            )
+            assert r.status_code == status
+    async with db.begin() as d:
+        assert await count(d, jobs) == 1 and (await one(d, jobs)).kind == "sync"
+        assert (await one(d, subs)).status == "active"
+
+
+async def test_device_access(monkeypatch):
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+        await add(
+            d,
+            subs,
+            uid=u.id,
+            tid=1,
+            remote="s",
+            status="active",
+            end=now() + 80000,
+            synced=now(),
+        )
+    monkeypatch.setattr(
+        hexapi,
+        "devices",
+        AsyncMock(return_value=[dict(name="Linux", id=7, ip="private")]),
+    )
+    async with client() as c:
+        await c.post("/api/login", json={"data": await code_for(1)})
+        assert (await c.post("/api/sub/1/devices", json={})).status_code == 404
+        await c.post("/api/login", json={"data": await code_for(u.id)})
+        assert (await c.post("/api/sub/1/devices", json={})).json() == [
+            {"id": 7, "name": "Linux"}
+        ]
+
+
+async def test_concurrent_order(monkeypatch):
+    import asyncio
+
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+
+    async def make():
+        async with db.begin() as d:
+            return (await checkout(d, u.id, 1, "stars", "mini"))["ref"]
+
+    a, b = await asyncio.gather(make(), make())
+    assert a == b
+    async with db.begin() as d:
+        assert await count(d, orders) == 1
+
+
+async def test_price_review(monkeypatch):
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+        preview = await checkout(d, u.id, 1, "stars", "mini", preview=True)
+        token = preview["quote"]
+        await edit(d, tariffs, 1, prices={"stars": 120})
+        for bad in [token, "", token + "a"]:
+            with pytest.raises(HTTPException) as exc:
+                await checkout(d, u.id, 1, "stars", "mini", quote=bad)
+            assert exc.value.status_code == 409
+        assert not await count(d, orders)
+        await edit(d, tariffs, 1, prices={"stars": 100})
+        monkeypatch.setattr("backend.sales.now", lambda: int(token.split(".")[0]) + 1)
+        with pytest.raises(HTTPException):
+            await checkout(d, u.id, 1, "stars", "mini", quote=token)
+
+
+async def test_bot_quote_and_replay(monkeypatch):
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+        _, _, buttons = await page(d, u, "plan:1")
+        key = buttons[0][0].callback_data
+        assert len(key.encode()) <= 64
+        await page(d, u, key)
+        o = await one(d, orders)
+        await stars(d, u.tg, o.ref, 100, "XTR", "confirmed")
+        await page(d, u, key)
+        assert await count(d, orders) == 1
+
+
+async def test_session_control():
+    async with db.begin() as d:
+        a = await register(d, 1, "A")
+        b = await register(d, 2, "B")
+    async with client() as c, client() as second, client() as other:
+        for browser, uid in [(c, a.id), (second, a.id), (other, b.id)]:
+            assert (
+                await browser.post("/api/login", json={"data": await code_for(uid)})
+            ).status_code == 200
+        own = (await c.get("/api/sessions")).json()
+        assert (
+            len(own) == 2
+            and sum(x["current"] for x in own) == 1
+            and "digest" not in own[0]
+        )
+        external = (await other.get("/api/sessions")).json()[0]["id"]
+        assert (await c.post(f"/api/sessions/revoke?sid={external}")).json()[
+            "revoked"
+        ] == 0
+        assert (await c.post("/api/sessions/revoke")).json()["revoked"] == 1
+        for browser, expected in [(c, 200), (second, 401), (other, 200)]:
+            assert (await browser.get("/api/me")).status_code == expected
+
+
+async def test_large_queue(monkeypatch):
+    from sqlalchemy import insert
+
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+        await d.execute(
+            insert(orders),
+            [
+                dict(
+                    uid=u.id,
+                    tid=1,
+                    created=now(),
+                    ref=str(i),
+                    method="card",
+                    currency="RUB",
+                    status="pending",
+                    expires=now() + 1800,
+                )
+                for i in range(301)
+            ],
+        )
+    await schedule()
+    async with db.begin() as d:
+        from sqlalchemy import update
+
+        assert await count(d, jobs, jobs.c.kind == "check") == 300
+        await d.execute(update(jobs).values(done=True))
+    await schedule()
+    async with db.begin() as d:
+        assert await count(d, jobs, jobs.c.kind == "check", jobs.c.target == 301) == 1
+
+
+async def backup_owner(monkeypatch, recipient):
+    import pyotp
+    from fastapi import Response
+
+    from backend.auth import session
+
+    key = pyotp.random_base32()
+    monkeypatch.setenv("ADMIN_IDS", "100")
+    monkeypatch.setenv("BACKUP_OWNER_ID", "100")
+    monkeypatch.setenv("BACKUP_AGE_RECIPIENT", recipient)
+    async with db.begin() as d:
+        u = await register(d, 100, "Owner")
+        rid = await add(d, roles, role="owner")
+        await add(d, admins, uid=u.id, role_id=rid, password="unused", otp=seal(key))
+        response = Response()
+        await session(d, response, u.id, "admin")
+    return response.headers["set-cookie"].split(";")[0], pyotp.TOTP(key).now()
+
+
+async def test_backup_restrictions(monkeypatch):
+    from backend.backup import KIND, export_once
+
+    cookie, otp = await backup_owner(monkeypatch, "age1" + "q" * 58)
+    async with client("admin") as c:
+        c.headers["cookie"] = cookie
+        assert (
+            await c.post("/api/admin/backup", json={"otp": otp, "chat_id": 123})
+        ).status_code == 422
+        monkeypatch.setenv("BACKUP_OWNER_ID", "101")
+        assert (await c.post("/api/admin/backup", json={"otp": otp})).status_code == 403
+        monkeypatch.setenv("BACKUP_OWNER_ID", "100")
+        wrong = str((int(otp) + 1) % 1000000).zfill(6)
+        assert (
+            await c.post("/api/admin/backup", json={"otp": wrong})
+        ).status_code == 403
+        assert (await c.post("/api/admin/backup", json={"otp": otp})).status_code == 200
+        assert (await c.post("/api/admin/backup", json={"otp": otp})).status_code in (
+            409,
+            429,
+        )
+    monkeypatch.setenv("BACKUP_OWNER_ID", "101")
+    bot = AsyncMock()
+    await export_once(bot)
+    bot.send_document.assert_not_called()
+    async with db.begin() as d:
+        assert (await one(d, jobs, jobs.c.kind == KIND)).error == "failed"
+
+
+async def test_backup_roundtrip(monkeypatch, tmp_path):
+    import shutil
+    import subprocess
+
+    from backend.backup import export_once
+
+    if not all(shutil.which(x) for x in ["age-keygen", "pg_dump", "age", "pg_restore"]):
+        pytest.skip("install age and PostgreSQL client 17")
+    private = tmp_path / "private"
+    subprocess.run(["age-keygen", "-o", str(private)], check=True, capture_output=True)
+    recipient = subprocess.check_output(
+        ["age-keygen", "-y", str(private)], text=True
+    ).strip()
+    cookie, otp = await backup_owner(monkeypatch, recipient)
+    async with client("admin") as c:
+        c.headers["cookie"] = cookie
+        assert (await c.post("/api/admin/backup", json={"otp": otp})).status_code == 200
+    bot = AsyncMock()
+    monkeypatch.setattr("backend.backup.CHUNK", 25000)
+    await export_once(bot)
+    await export_once(bot)
+    calls = bot.send_document.await_args_list
+    assert len(calls) > 1
+    assert all(x.kwargs["chat_id"] == 100 for x in calls)
+    encrypted = b"".join(x.kwargs["document"].data for x in calls)
+    assert encrypted.startswith(b"age-encryption.org/v1")
+    raw = subprocess.check_output(["age", "-d", "-i", str(private)], input=encrypted)
+    manifest = subprocess.check_output(["pg_restore", "-l"], input=raw).decode()
+    assert (
+        "TABLE DATA public users" in manifest
+        and "TABLE DATA public payments" in manifest
+    )
+    async with db.begin() as d:
+        assert await count(d, audit, audit.c.action == "backup_sent") == 1

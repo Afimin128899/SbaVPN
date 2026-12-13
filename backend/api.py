@@ -1,0 +1,412 @@
+import base64
+import hmac
+import io
+import json
+
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
+from PIL import Image
+from pydantic import BaseModel, Field
+from sqlalchemy import delete, insert, select
+
+from backend.core import (
+    add,
+    cache,
+    count,
+    db,
+    edit,
+    enqueue,
+    env,
+    notify,
+    now,
+    one,
+    require,
+    reveal,
+    rows,
+    setting,
+)
+from backend.integrations.hexpartners import ProviderError, hexapi
+from backend.integrations.payments import adapters
+from backend.sales import catalog, checkout, credit, owned, reconcile, subvalues
+from backend.schema import (
+    devices,
+    logs,
+    messages,
+    orders,
+    promos,
+    refs,
+    subs,
+    tariffs,
+    tickets,
+    users,
+    uses,
+)
+
+from .admin import panel
+from .assets import manifest
+from .auth import A, D, U, router
+
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+app.include_router(router, prefix="/api")
+app.include_router(panel, prefix="/api/admin")
+
+
+@app.middleware("http")
+async def guard(req: Request, call_next):
+    try:
+        if req.method != "GET" and not req.url.path.startswith("/api/hooks/"):
+            if req.headers.get("x-sba") not in (
+                "site",
+                "admin",
+                "mini",
+            ) or req.headers.get("origin") != "https://" + env("DOMAIN"):
+                return Response(status_code=403)
+        if req.url.path != "/api/health":
+            key = f"http:{req.headers.get('x-real-ip', req.client.host)}:{now() // 60}"
+            if await cache.incr(key) == 1:
+                await cache.expire(key, 70)
+            if int(await cache.get(key) or 0) > 180:
+                return Response(status_code=429)
+        r = await call_next(req)
+        r.headers["Cache-Control"] = "no-store"
+        return r
+    except Exception as e:
+        print("api", type(e).__name__, flush=True)
+        return JSONResponse({"detail": "Временная ошибка сервиса"}, 503)
+
+
+@app.exception_handler(ProviderError)
+async def provider_error(req, exc):
+    async with db.begin() as d:
+        await add(d, logs, action="supplier", error=exc.code)
+    return JSONResponse({"detail": "Сервис временно недоступен"}, 503)
+
+
+from fastapi.exceptions import RequestValidationError
+from pydantic import ValidationError
+
+
+@app.exception_handler(ValidationError)
+@app.exception_handler(RequestValidationError)
+async def invalid(req, exc):
+    return JSONResponse({"detail": "Проверьте поля формы"}, 422)
+
+
+@app.get("/api/health")
+async def health(d=D):
+    await d.scalar(select(users.c.id).limit(1))
+    return {"ok": await cache.ping()}
+
+
+@app.get("/api/public")
+async def public(req: Request, d=D):
+    return dict(
+        bot=env("BOT_USERNAME"),
+        support=env("SUPPORT_USERNAME"),
+        news=env("NEWS_CHANNEL"),
+        images=await manifest(d),
+        tariffs=await catalog(d, req.headers.get("x-sba")),
+        content=await setting(d, "content"),
+    )
+
+
+@app.get("/api/network")
+async def network():
+    v = await hexapi.network()
+    return {
+        k: v.get(k)
+        for k in (
+            "available",
+            "status",
+            "servers_total",
+            "servers_up",
+            "countries_total",
+            "synced_at",
+        )
+    }
+
+
+async def profile(d, u):
+    plans = await rows(
+        d,
+        select(
+            subs.c.id,
+            subs.c.tid,
+            subs.c.created,
+            subs.c.status,
+            subs.c.end,
+            subs.c.devices,
+            subs.c.used,
+            subs.c.link,
+            tariffs.c.name,
+            tariffs.c.trial,
+        )
+        .join(tariffs)
+        .where(subs.c.uid == u.id)
+        .order_by(subs.c.id.desc())
+        .limit(100),
+    )
+    for s in plans:
+        s["link"] = (
+            reveal(s["link"]) if s["status"] == "active" and s["end"] > now() else ""
+        )
+    return dict(
+        user=dict(u),
+        subscriptions=plans,
+        minimum=(await setting(d, "referral")).get("minimum", 0),
+        invited=await count(d, refs, refs.c.parent == u.id),
+        ref="https://t.me/" + env("BOT_USERNAME") + "?start=ref_" + u.invite,
+        orders=await rows(
+            d,
+            select(
+                orders.c.id,
+                orders.c.ref,
+                orders.c.status,
+                orders.c.amount,
+                orders.c.currency,
+                orders.c.created,
+                orders.c.method,
+            )
+            .where(orders.c.uid == u.id)
+            .order_by(orders.c.id.desc())
+            .limit(100),
+        ),
+        tickets=await rows(
+            d,
+            select(tickets)
+            .where(tickets.c.uid == u.id)
+            .order_by(tickets.c.id.desc())
+            .limit(100),
+        ),
+        codes=list(
+            await d.scalars(
+                select(promos.c.code).where(
+                    promos.c.enabled,
+                    (promos.c.public | (promos.c.uid == u.id)),
+                    (promos.c.uid.is_(None) | (promos.c.uid == u.id)),
+                    (promos.c.expires == 0) | (promos.c.expires > now()),
+                    ~promos.c.id.in_(select(uses.c.pid).where(uses.c.uid == u.id)),
+                )
+            )
+        ),
+    )
+
+
+@app.post("/api/payout")
+async def payout(d=D, u=U):
+    user = await one(d, users, users.c.id == u.id, lock=True)
+    threshold = (await setting(d, "referral")).get("minimum", 0)
+    require(threshold and user.bonus >= threshold, "Недостаточный баланс")
+    await credit(d, u.id, -user.bonus, "payout_request")
+    return await message(
+        d,
+        u.id,
+        Message(
+            category="Выплата",
+            body=f"Зарезервировано бонусов для выплаты: {user.bonus}. Ожидаю проверки.",
+        ),
+    )
+
+
+@app.get("/api/me")
+async def me(d=D, u=U):
+    return await profile(d, u)
+
+
+@app.post("/api/preferences")
+async def prefs(alerts: bool, marketing: bool, d=D, u=U):
+    await edit(d, users, u.id, alerts=alerts, marketing=marketing)
+
+
+class Buy(BaseModel):
+    quote: str = Field("", max_length=40)
+    tid: int
+    method: str
+    code: str = Field("", max_length=64)
+    renew: int | None = None
+
+
+@app.post("/api/order")
+async def order(b: Buy, preview: bool = False, d=D, u=U):
+    require(u.channel != "admin")
+    return await checkout(d, u.id, channel=u.channel, preview=preview, **b.model_dump())
+
+
+@app.get("/api/order/{ref}")
+async def status(ref: str, d=D, u=U):
+    o = await one(d, orders, orders.c.uid == u.id, orders.c.ref == ref)
+    require(o)
+    return dict(
+        status=o.status,
+        amount=o.amount,
+        currency=o.currency,
+        name=o.snapshot.get("name", ""),
+        expires=o.expires,
+        number=o.id,
+        method=o.method,
+        url=o.url
+        if o.status == "pending"
+        and o.expires > now()
+        and (u.channel == "site") == (o.method != "stars")
+        else "",
+    )
+
+
+@app.post("/api/hooks/{kind}")
+async def hook(kind: str, req: Request, d=D):
+    raw = await req.body()
+    if kind == "hex":
+        ts = req.headers.get("x-webhook-timestamp", "")
+        key = env("HEXPARTNERS_WEBHOOK_SECRET")
+        require(
+            key
+            and ts.isascii()
+            and ts.isdigit()
+            and len(ts) <= 12
+            and abs(now() - int(ts)) <= 300,
+            "Неверная метка",
+            401,
+        )
+        signature = (
+            "sha256="
+            + hmac.new(key.encode(), ts.encode() + b"." + raw, "sha256").hexdigest()
+        )
+        require(
+            hmac.compare_digest(signature, req.headers.get("x-signature-v2", "")),
+            "Неверная подпись",
+            401,
+        )
+        event = json.loads(raw)
+        event_key = "hex:" + str(event["event_id"])
+        remote = (event.get("subscription") or {}).get("subscription_id")
+        if remote:
+            s = await one(d, subs, subs.c.remote == remote)
+            if s:
+                await enqueue(d, "sync", s.id, event_key)
+        elif event["event"] == "deposit.credited":
+            await enqueue(d, "balance", 0, event_key)
+        return {"ok": True}
+    if kind == "crypto":
+        adapters["ton"].verify(raw, req.headers.get("crypto-pay-api-signature", ""))
+        pid = str(json.loads(raw)["payload"]["invoice_id"])
+        ms = ["usdt", "ton"]
+    elif kind == "yoo":
+        pid = json.loads(raw)["object"]["id"]
+        ms = ["card", "sbp"]
+    else:
+        raise HTTPException(404)
+    o = await one(
+        d, orders, orders.c.provider_id == pid, orders.c.method.in_(ms), lock=True
+    )
+    if o and pid:
+        await reconcile(d, o)
+    return {"ok": True}
+
+
+@app.post("/api/sub/{sid}/{action}")
+async def manage(sid: int, action: str, device: int = 0, d=D, u=U):
+    s = await owned(d, u.id, sid, True)
+    if action == "devices":
+        result = [
+            dict(id=x["id"], name=x.get("name") or x.get("os") or str(x["id"]))
+            for x in await hexapi.devices(s.remote)
+        ]
+        await d.execute(delete(devices).where(devices.c.sid == s.id))
+        if result:
+            await d.execute(
+                insert(devices),
+                [
+                    dict(sid=s.id, remote=x["id"], name=x["name"], created=now())
+                    for x in result
+                ],
+            )
+        return result
+    if action == "remove":
+        await hexapi.remove(s.remote, device)
+        await d.execute(
+            delete(devices).where(devices.c.sid == s.id, devices.c.remote == device)
+        )
+    elif action == "invite":
+        return {"url": (await hexapi.change(s.remote, "device-enrollment"))["url"]}
+    elif action == "confirm":
+        await hexapi.change(s.remote, "device-enrollment/confirm")
+    else:
+        require(action == "sync")
+    await edit(d, subs, s.id, **subvalues(await hexapi.info(s.remote)))
+    return {}
+
+
+class Message(BaseModel):
+    category: str = Field("Общее", max_length=80)
+    body: str = Field(min_length=1, max_length=3000)
+    image: str = Field("", max_length=2800000)
+    ticket: int = 0
+
+
+def photo(data):
+    if not data:
+        return None
+    try:
+        im = Image.open(
+            io.BytesIO(base64.b64decode(data.split(",")[-1], validate=True))
+        )
+        require(im.width * im.height < 12000000)
+        buf = io.BytesIO()
+        im.convert("RGB").save(buf, "JPEG", quality=90)
+        return buf.getvalue()
+    except Exception:
+        raise HTTPException(400, "Недопустимое изображение")
+
+
+async def message(d, uid, b, staff=False):
+    i = b.ticket
+    if i:
+        t = await one(d, tickets, tickets.c.id == i, lock=True)
+        require(t and not t.closed and (staff or t.uid == uid))
+    else:
+        require(not staff)
+        i = await add(d, tickets, uid=uid, category=b.category)
+    mid = await add(d, messages, ticket=i, uid=uid, body=b.body, image=photo(b.image))
+    if staff:
+        await notify(d, t.uid, f"reply:{mid}", f"Ответ поддержки №{i}: " + b.body)
+    return i
+
+
+@app.post("/api/tickets")
+async def send(b: Message, d=D, u=U):
+    return await message(d, u.id, b)
+
+
+@app.post("/api/admin/reply")
+async def reply(b: Message, d=D, u=A):
+    return await message(d, u.id, b, True)
+
+
+@app.post("/api/tickets/{i}/close")
+async def close(i: int, d=D, u=U):
+    require(await one(d, tickets, tickets.c.id == i, tickets.c.uid == u.id))
+    await edit(d, tickets, i, closed=True)
+
+
+async def thread(d, i):
+    data = await rows(
+        d,
+        select(messages)
+        .where(messages.c.ticket == i)
+        .order_by(messages.c.id.desc())
+        .limit(30),
+    )
+    for x in data:
+        x["image"] = base64.b64encode(x["image"]).decode() if x["image"] else ""
+    return data[::-1]
+
+
+@app.get("/api/admin/messages/{i}")
+async def admin_messages(i: int, d=D, u=A):
+    return await thread(d, i)
+
+
+@app.get("/api/tickets/{i}")
+async def history(i: int, d=D, u=U):
+    require(await one(d, tickets, tickets.c.id == i, tickets.c.uid == u.id))
+    return await thread(d, i)

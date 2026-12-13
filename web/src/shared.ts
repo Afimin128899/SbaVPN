@@ -1,0 +1,61 @@
+export const mini = location.pathname.startsWith("/mini"),
+  admin = location.pathname.startsWith("/admin"),
+  channel = admin ? "admin" : mini ? "mini" : "site";
+export const tg = () => (window as any).Telegram?.WebApp;
+export async function api(path: string, body?: unknown) {
+  const r = await fetch("/api/" + path, {
+    method: body === undefined ? "GET" : "POST",
+    headers: { "X-Sba": channel, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const x = await r.json().catch(() => ({}));
+  if (!r.ok) throw Error(x.detail || "Сервис временно недоступен");
+  return x;
+}
+export const dt = (n: number) => new Date(n * 1000).toLocaleDateString("ru");
+export const money = (n: number, c: string) =>
+  c === "FREE" || !n
+    ? "Бесплатно"
+    : (n / ({ XTR: 1, RUB: 100, USDT: 1e6, TON: 1e9 }[c] || 1)).toLocaleString(
+        "ru",
+        { maximumFractionDigits: 9 },
+      ) +
+      " " +
+      ({ RUB: "₽", XTR: "★" }[c] || c);
+export const currency = {
+  stars: "XTR",
+  card: "RUB",
+  sbp: "RUB",
+  ton: "TON",
+  usdt: "USDT",
+};
+export const labels = {
+  stars: "Telegram Stars",
+  card: "Банковская карта",
+  sbp: "СБП",
+  ton: "TON",
+  usdt: "USDT",
+  pending: "Ожидает оплаты",
+  issued: "Выдано",
+  paid: "Выдаём подписку",
+  expired: "Срок истёк",
+  cancelled: "Отменено",
+  frozen: "Заморожена",
+  active: "Активна",
+};
+export function copy(text: string) {
+  navigator.clipboard.writeText(text).then(
+    () => alert("Скопировано"),
+    () => prompt("Скопируйте", text),
+  );
+}
+export function file(f: File): Promise<string> {
+  return new Promise((ok, no) => {
+    if (!f?.size) return ok("");
+    if (f.size > 2000000) return no(Error("Файл больше 2 МБ"));
+    const reader = new FileReader();
+    reader.onload = () => ok(String(reader.result));
+    reader.onerror = no;
+    reader.readAsDataURL(f);
+  });
+}

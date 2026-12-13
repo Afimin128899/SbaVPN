@@ -1,0 +1,11 @@
+**
+!requirements.txt
+!backend
+!bot
+!scripts
+!migrations
+!alembic.ini
+!pytest.ini
+!assets
+**/__pycache__
+**/*.pyc

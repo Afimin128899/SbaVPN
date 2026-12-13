@@ -1,0 +1,357 @@
+import asyncio
+from datetime import UTC, datetime
+
+from aiogram import Bot, Dispatcher, F
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.types import (
+    BotCommand,
+    CallbackQuery,
+    CopyTextButton,
+    FSInputFile,
+    InputMediaPhoto,
+    Message,
+    PreCheckoutQuery,
+    WebAppInfo,
+)
+from aiogram.types import InlineKeyboardButton as B
+from aiogram.types import InlineKeyboardMarkup as K
+from fastapi import HTTPException
+from sqlalchemy import select
+
+from backend.assets import manifest, root
+from backend.auth import code_for
+from backend.core import (
+    cache,
+    count,
+    db,
+    edit,
+    env,
+    now,
+    one,
+    register,
+    require,
+    reveal,
+    rows,
+    setting,
+)
+from backend.integrations.hexpartners import ProviderError, hexapi
+from backend.sales import catalog, checkout, owned, stars, subvalues
+from backend.schema import orders, refs, subs, tariffs, users
+
+dp = Dispatcher()
+commands = dict(
+    start="Начать",
+    menu="Главное меню",
+    profile="Профиль",
+    buy="Купить подписку",
+    subscriptions="Подписки",
+    help="Инструкция",
+    support="Поддержка",
+    settings="Настройки",
+    paysupport="Помощь с оплатой",
+    login="Код входа на сайт",
+)
+
+
+def button(text, key):
+    return B(text=text, callback_data=key)
+
+
+def mini(text, path):
+    return B(text=text, web_app=WebAppInfo(url=env("MINI_APP_URL") + "?page=" + path))
+
+
+def menu():
+    return [
+        [button("👑 Купить подписку", "buy")],
+        [
+            button("👤 Мой профиль", "profile"),
+            button("🔑 Мои подписки", "subscriptions"),
+        ],
+        [button("🌐 Подключиться", "connect"), mini("📱 Mini App", "home")],
+        [button("🎁 Пригласить друга", "referral"), button("🎟 Промокод", "promo")],
+        [button("💬 Поддержка", "support"), button("⚙️ Настройки", "settings")],
+        [button("📢 Новости", "news")],
+    ]
+
+
+def date(n):
+    return datetime.fromtimestamp(n, UTC).strftime("%d.%m.%Y")
+
+
+async def page(d, u, key):
+    parts = key.split(":")
+    p = parts[0]
+    args = parts[1:]
+    buttons = []
+    text = "SbaVPN"
+
+    def row(*bs):
+        buttons.append(list(bs))
+
+    if p in ("start", "menu", "home"):
+        return "home", "Добро пожаловать в SbaVPN! Выберите раздел.", menu()
+    if p == "profile":
+        text = f"{u.name} · ID {u.tg}\nС нами с {date(u.created)} · Аккаунт активен\nБонусы: {u.bonus}\nПриглашено: {await count(d, refs, refs.c.parent == u.id)}"
+        row(button("Подписки", "subscriptions"), mini("Платежи", "history"))
+        row(button("Код для входа на сайт", "login"))
+    elif p in ("subscriptions", "connect"):
+        text = "Выберите подписку"
+        for s in await rows(
+            d,
+            select(subs, tariffs.c.name)
+            .join(tariffs)
+            .where(subs.c.uid == u.id)
+            .order_by(subs.c.id.desc())
+            .limit(30),
+        ):
+            row(
+                button(
+                    f"{s['name']} · {date(s['end'])} · {s['status']}",
+                    "sub:" + str(s["id"]),
+                )
+            )
+        if not buttons:
+            text = "У вас пока нет подписок."
+            row(button("Выбрать тариф", "buy"))
+        row(mini("Инструкции и устройства", "connect"))
+    elif p == "sub":
+        s = await owned(d, u.id, int(args[0]))
+        t = await one(d, tariffs, tariffs.c.id == s.tid)
+        text = f"{t.name} · {s.status}\n{date(s.created)} — {date(s.end)} · {max(0, (s.end - now() + 86399) // 86400)} дн.\nУстройств: {s.devices} · Расход: {s.used} Б"
+        if s.link and s.status == "active" and s.end > now():
+            link = reveal(s.link)
+            row(B(text="Подключиться", url=link))
+            if len(link) <= 256:
+                row(B(text="Скопировать ссылку", copy_text=CopyTextButton(text=link)))
+        if not t.trial and s.status != "frozen":
+            row(button("Продлить", f"plan:{t.id}:{s.id}"))
+        row(
+            mini("QR, устройства и инструкция", "connect"),
+            button("Обновить", "sync:" + args[0]),
+        )
+        p = "subscriptions"
+    elif p == "sync":
+        s = await owned(d, u.id, int(args[0]), True)
+        await edit(d, subs, s.id, **subvalues(await hexapi.info(s.remote)))
+        return await page(d, u, "sub:" + args[0])
+    elif p == "buy":
+        text = "Выберите тариф, срок и число устройств"
+        for t in await catalog(d, "mini"):
+            if t["trial"] or "stars" in t["prices"]:
+                row(
+                    button(
+                        f"{t['name']} · {t['days']} дн. · {t['devices']} устр.",
+                        "plan:" + str(t["id"]),
+                    )
+                )
+        if not buttons:
+            text = "Продажи пока недоступны."
+        row(mini("Тарифы и промокоды", "plans"))
+    elif p in ("plan", "pay"):
+        tid = int(args[0])
+        renew = (int(args[1]) or None) if len(args) > 1 else None
+        if p == "pay":
+            require(len(args) == 3, "Выберите тариф заново")
+        code = await cache.get("promo:" + str(u.id)) or ""
+        v = await checkout(
+            d,
+            u.id,
+            tid,
+            "stars",
+            "mini",
+            code,
+            renew,
+            preview=p == "plan",
+            quote=args[2] if p == "pay" else None,
+        )
+        if p == "pay":
+            await cache.delete("promo:" + str(u.id))
+            return await page(d, u, "order:" + v["ref"])
+        t = await one(d, tariffs, tariffs.c.id == tid)
+        text = f"{t.name} · {t.days} дн. · {t.devices} устр.\n{t.description[:400]}\nИтого: {v['amount']} ⭐ · Доп. дней: {v['extra']}"
+        row(
+            button(
+                "Оплатить Stars" if v["amount"] else "Активировать",
+                f"pay:{tid}:{renew or 0}:{v['quote']}",
+            )
+        )
+        row(button("Промокод", "promo"))
+        p = "payment"
+    elif p == "order":
+        o = await one(d, orders, orders.c.ref == args[0], orders.c.uid == u.id)
+        require(o)
+        text = {
+            "pending": "Готовим счёт. Обновите статус через несколько секунд.",
+            "issued": "Подписка выдана",
+            "paid": "Выполняется выдача",
+            "expired": "Срок оплаты истёк",
+            "cancelled": "Платёж отменён",
+        }.get(o.status, "Проверьте историю")
+        if (
+            o.status == "pending"
+            and o.method == "stars"
+            and o.url
+            and o.expires > now()
+        ):
+            text = "Счёт готов"
+            row(B(text=f"Оплатить {o.amount} ⭐", url=o.url))
+        if o.status in ("pending", "paid"):
+            row(button("Обновить статус", key))
+        row(button("Подписки", "subscriptions"))
+        p = {
+            "issued": "active",
+            "paid": "success",
+            "expired": "error",
+            "cancelled": "error",
+        }.get(o.status, "waiting")
+    elif p == "promo":
+        await cache.set("input:" + str(u.id), "promo", ex=180)
+        text = "Отправьте промокод следующим сообщением и выберите тариф. Для сброса отправьте «-»."
+    elif p == "referral":
+        text = f"https://t.me/{env('BOT_USERNAME')}?start=ref_{u.invite}\nПриглашено: {await count(d, refs, refs.c.parent == u.id)} · Бонусы: {u.bonus}"
+    elif p in ("paysupport", "support", "help"):
+        text = "Для подключения импортируйте ссылку в совместимый VPN-клиент. Не передавайте ссылку другим людям."
+        row(mini("Создать обращение", "support"), mini("Инструкции", "connect"))
+        p = "support"
+    elif p == "news":
+        text = (await setting(d, "content")).get("news", "Новых публикаций пока нет.")[
+            :900
+        ]
+        if env("NEWS_CHANNEL"):
+            row(B(text="Канал", url="https://t.me/" + env("NEWS_CHANNEL")))
+    elif p == "settings":
+        text = "Уведомления"
+        for k, title in [("alerts", "О сроке действия"), ("marketing", "Рассылки")]:
+            row(button(title + (" ✓" if u[k] else " —"), "toggle:" + k))
+    elif p == "toggle":
+        require(args[0] in ("alerts", "marketing"))
+        await edit(d, users, u.id, **{args[0]: not u[args[0]]})
+        return await page(d, await one(d, users, users.c.id == u.id), "settings")
+    else:
+        return await page(d, u, "menu")
+    row(button("← Главное меню", "menu"))
+    return p, text, buttons
+
+
+async def display(m, u, key, editing):
+    async with db.begin() as d:
+        user = await register(
+            d,
+            u.id,
+            u.first_name,
+            u.username,
+            key[10:] if key.startswith("start ref_") else "",
+        )
+        key = key.split()[0]
+        if key == "login":
+            code = await code_for(user.id)
+            await m.answer(
+                f"Код на 2 минуты для {env('DOMAIN')}:\n{code}\nНикому не сообщайте код.",
+                protect_content=True,
+            )
+            return
+        if key == "input" and await cache.getdel("input:" + str(user.id)):
+            if m.text == "-":
+                await cache.delete("promo:" + str(user.id))
+            else:
+                await cache.set("promo:" + str(user.id), m.text.strip()[:64], ex=900)
+            key = "buy"
+        section, text, buttons = await page(d, user, key)
+        file = root / (await manifest(d))[section]
+    ck = f"photo:{m.bot.id}:{file.name}:{file.stat().st_mtime_ns}"
+    cached = await cache.get(ck)
+    for photo in ([cached] if cached else []) + [FSInputFile(file)]:
+        try:
+            kb = K(inline_keyboard=buttons)
+            if editing:
+                r = await m.edit_media(
+                    InputMediaPhoto(media=photo, caption=text), reply_markup=kb
+                )
+            else:
+                r = await m.answer_photo(photo, caption=text, reply_markup=kb)
+            if isinstance(r, Message) and r.photo:
+                await cache.set(ck, r.photo[-1].file_id)
+            return
+        except TelegramBadRequest as e:
+            if "not modified" in e.message:
+                return
+            if not isinstance(photo, str):
+                if editing:
+                    await m.answer_photo(
+                        FSInputFile(file), caption=text, reply_markup=kb
+                    )
+                else:
+                    raise
+
+
+async def route(m, u, key, editing=False):
+    if m.chat.type != "private":
+        return
+    if not await cache.set("click:" + str(u.id), "1", nx=True, px=450):
+        return
+    try:
+        await display(m, u, key, editing)
+    except (HTTPException, ProviderError) as e:
+        await m.answer(
+            e.detail if isinstance(e, HTTPException) else "Сервис временно недоступен",
+            reply_markup=K(
+                inline_keyboard=[[button("Промокод", "promo"), button("Меню", "menu")]]
+            ),
+        )
+
+
+@dp.message(F.successful_payment)
+async def payment(m: Message):
+    p = m.successful_payment
+    async with db.begin() as d:
+        await stars(
+            d,
+            m.from_user.id,
+            p.invoice_payload,
+            p.total_amount,
+            p.currency,
+            p.telegram_payment_charge_id,
+        )
+
+
+@dp.pre_checkout_query()
+async def pre(q: PreCheckoutQuery):
+    try:
+        async with db.begin() as d:
+            await stars(
+                d, q.from_user.id, q.invoice_payload, q.total_amount, q.currency
+            )
+    except Exception:
+        return await q.answer(ok=False, error_message="Счёт недействителен")
+    await q.answer(ok=True)
+
+
+@dp.callback_query()
+async def click(q: CallbackQuery):
+    await q.answer()
+    if isinstance(q.message, Message):
+        await route(q.message, q.from_user, q.data or "menu", True)
+
+
+@dp.message(F.text)
+async def msg(m: Message):
+    await route(
+        m,
+        m.from_user,
+        m.text[1:].replace("@" + env("BOT_USERNAME"), "")
+        if m.text.startswith("/")
+        else "input",
+    )
+
+
+async def main():
+    async with Bot(env("BOT_TOKEN")) as bot:
+        await bot.set_my_commands(
+            [BotCommand(command=k, description=v) for k, v in commands.items()]
+        )
+        await dp.start_polling(bot, handle_as_tasks=False)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

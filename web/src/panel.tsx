@@ -1,0 +1,571 @@
+import React, { useEffect, useState } from "react";
+import { api } from "./shared";
+const actions = {
+  import: ["Импортировать тарифы", {}],
+  tariffs: [
+    "Тариф",
+    {
+      name: "",
+      description: "",
+      plan: "",
+      days: 30,
+      devices: 1,
+      cost: 0,
+      traffic: 0,
+      prices: {},
+      enabled: false,
+      discount: 0,
+      trial: false,
+      position: 0,
+    },
+  ],
+  promo_codes: [
+    "Промокод",
+    {
+      code: "",
+      percent: 0,
+      fixed: 0,
+      currency: "",
+      extra: 0,
+      quota: 1,
+      expires: 0,
+      tid: null,
+      uid: null,
+      public: false,
+      enabled: true,
+    },
+  ],
+  provider: ["Платёжный метод", { name: "stars", enabled: false }],
+  referral: [
+    "Реферальные условия",
+    {
+      percent: 0,
+      currency: "RUB",
+      fixed: 0,
+      first: 0,
+      renew: 0,
+      hold: 0,
+      minimum: 0,
+      limit: 0,
+    },
+  ],
+  rates: ["Курсы за доллар", {}],
+  content: [
+    "Публикации",
+    {
+      news: "",
+      contacts: "",
+      terms: "",
+      privacy: "",
+      refund: "",
+      Android: "",
+      iOS: "",
+      Windows: "",
+      macOS: "",
+      Linux: "",
+      "Android TV": "",
+    },
+  ],
+  image: ["Изображение", { section: "home", file: "home.png" }],
+  broadcast: [
+    "Рассылка",
+    { body: "", segment: "all", send_at: 0, image: "", button: "", url: "" },
+  ],
+  cancel: ["Отменить рассылку", {}],
+  block: ["Блокировка", {}],
+  unblock: ["Разблокировка", {}],
+  credit: ["Бонусы", { amount: 0 }],
+  grant: ["Выдача по ID пользователя", { tid: 0, renew: null }],
+  notify: ["Сообщение", { body: "" }],
+  freeze: ["Заморозить", {}],
+  unfreeze: ["Разморозить", {}],
+  sync: ["Синхронизация", {}],
+  "rotate-link": ["Сменить ссылку", {}],
+  admin: ["Администратор", { role_id: 1, enabled: false }],
+  retry: ["Повтор задачи", {}],
+};
+export function Panel({ Ticket }) {
+  const [stats, S] = useState<any>(),
+    [name, N] = useState("support_tickets"),
+    [q, Q] = useState(""),
+    [page, P] = useState(0),
+    [list, L] = useState<any[]>([]),
+    [sort, R] = useState("id"),
+    [asc, H] = useState(false),
+    [op, O] = useState("import"),
+    [id, I] = useState(0),
+    [data, D] = useState("{}"),
+    [ticket, T] = useState<any>(),
+    [status, F] = useState(""),
+    [uid, U] = useState(""),
+    [preview, V] = useState<any>();
+  const load = async () =>
+    L(
+      await api(
+        "admin/" +
+          name +
+          "?" +
+          new URLSearchParams({
+            q,
+            page: String(page),
+            sort,
+            asc: String(asc),
+            status,
+            uid: uid || "0",
+          }),
+      ),
+    );
+  const dashboard = () =>
+    api("admin/dashboard")
+      .then(S)
+      .catch(() => S({ resources: ["support_tickets"] }));
+  useEffect(() => {
+    dashboard();
+  }, []);
+  useEffect(() => {
+    load();
+  }, [name, page, sort, asc]);
+  function choose(k, i = 0, v = actions[k][1]) {
+    O(k);
+    I(i);
+    D(JSON.stringify(v, null, 2));
+    V(null);
+  }
+  function exportData() {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(
+      new Blob([JSON.stringify({ stats, list }, null, 2)], {
+        type: "application/json",
+      }),
+    );
+    a.download = name + ".json";
+    a.click();
+    URL.revokeObjectURL(a.href);
+  }
+  return (
+    <>
+      <h2>Управление</h2>
+      {stats?.backup && (
+        <DatabaseBackup backup={stats.backup} refresh={dashboard} />
+      )}
+      <div className="cards">
+        {Object.entries(stats || {})
+          .filter(
+            ([k]) => !["files", "resources", "sales", "backup"].includes(k),
+          )
+          .map(([k, v]) => (
+            <article key={k}>
+              <small>{k}</small>
+              <h3>{String(v ?? "—")}</h3>
+            </article>
+          ))}
+      </div>
+      {stats?.sales?.map((x) => (
+        <article key={x.currency}>
+          {x.currency} · Продаж {x.sales} · Выручка {x.gross} · Комиссии{" "}
+          {x.fees ?? "—"} · Затраты ¢{x.cost_usd_cent} · Прибыль{" "}
+          {x.profit_minor ?? "—"}
+        </article>
+      ))}
+      <div className="row">
+        <select
+          value={name}
+          onChange={(e) => {
+            N(e.target.value);
+            R("id");
+            P(0);
+            Q("");
+            F("");
+            U("");
+            T(null);
+          }}
+        >
+          {stats?.resources?.map((k) => (
+            <option key={k}>{k}</option>
+          ))}
+        </select>
+        <input
+          placeholder="Поиск"
+          value={q}
+          onChange={(e) => Q(e.target.value)}
+        />
+        <input
+          placeholder="Статус"
+          value={status}
+          onChange={(e) => F(e.target.value)}
+        />
+        <input
+          placeholder="ID пользователя"
+          type="number"
+          value={uid}
+          onChange={(e) => U(e.target.value)}
+        />
+        <button
+          onClick={() => {
+            P(0);
+            if (!page) load();
+          }}
+        >
+          Найти
+        </button>
+        <button onClick={exportData}>Экспорт</button>
+      </div>
+      <div className="overflow-auto">
+        <table>
+          <thead>
+            <tr>
+              {Object.keys(list[0] || {}).map((k) => (
+                <th
+                  key={k}
+                  onClick={() => {
+                    R(k);
+                    H(!asc);
+                  }}
+                >
+                  {k} ↕
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {list.map((x) => (
+              <tr
+                key={x.id}
+                onClick={() => {
+                  if (name === "support_tickets") T(x);
+                  else if (["tariffs", "promo_codes"].includes(name)) {
+                    const { id, created, ...rest } = x;
+                    choose(name, id, rest);
+                  } else if (name === "settings") choose(x.key, x.id, x.value);
+                  else I(x.id);
+                }}
+              >
+                {Object.values(x).map((v, i) => (
+                  <td key={i}>
+                    {typeof v === "object" ? JSON.stringify(v) : String(v)}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="row">
+        <button disabled={!page} onClick={() => P(page - 1)}>
+          ←
+        </button>
+        {page + 1}
+        <button disabled={list.length < 50} onClick={() => P(page + 1)}>
+          →
+        </button>
+      </div>
+      {ticket && (
+        <Ticket key={ticket.id} staff i={ticket.id} closed={ticket.closed} />
+      )}
+      {stats?.resources?.length > 1 && (
+        <article>
+          <h3>Операция</h3>
+          <select value={op} onChange={(e) => choose(e.target.value)}>
+            {Object.entries(actions).map(([k, v]) => (
+              <option key={k} value={k}>
+                {String(v[0])}
+              </option>
+            ))}
+          </select>
+          <label>
+            ID объекта · 0 для создания
+            <input
+              type="number"
+              value={id}
+              onChange={(e) => I(+e.target.value)}
+            />
+          </label>
+          <Fields
+            data={data}
+            onChange={(value) => {
+              D(value);
+              V(null);
+            }}
+            op={op}
+            files={stats.files}
+          />
+          <details open={op === "rates"}>
+            <summary>JSON · дополнительные параметры</summary>
+            <textarea
+              rows={11}
+              className="font-mono"
+              value={data}
+              onChange={(e) => {
+                D(e.target.value);
+                V(null);
+              }}
+            />
+          </details>
+          {op === "broadcast" && !preview ? (
+            <button onClick={() => V(JSON.parse(data))}>Предпросмотр</button>
+          ) : (
+            <>
+              {preview && (
+                <section>
+                  {preview.image && <img src={"/assets/" + preview.image} />}
+                  <p>{preview.body}</p>
+                  {preview.button}
+                </section>
+              )}
+              <button
+                onClick={async () => {
+                  if (confirm(String(actions[op][0]) + " · ID " + id + "?")) {
+                    await api("admin/action/" + op, {
+                      id,
+                      data: JSON.parse(data),
+                    });
+                    await load();
+                    await dashboard();
+                    alert("Выполнено");
+                  }
+                }}
+              >
+                Выполнить
+              </button>
+            </>
+          )}
+        </article>
+      )}
+    </>
+  );
+}
+const fieldNames = {
+  name: "Название",
+  description: "Описание",
+  plan: "UUID поставщика",
+  days: "Дней",
+  devices: "Устройств",
+  traffic: "Трафик в байтах",
+  cost: "Себестоимость, центы USD",
+  prices: "Розничные цены в минимальных единицах",
+  position: "Порядок",
+  trial: "Пробный",
+  enabled: "Включено",
+  discount: "Скидка, %",
+  code: "Код",
+  public: "Показывать в профиле",
+  percent: "Процент",
+  fixed: "Фиксированная сумма",
+  currency: "Валюта",
+  extra: "Бонусные дни",
+  quota: "Лимит",
+  expires: "Истекает, Unix",
+  uid: "ID пользователя",
+  tid: "ID тарифа",
+  first: "За первую оплату",
+  renew: "Продление",
+  hold: "Удержание, дней",
+  minimum: "Минимум для заявки",
+  limit: "Максимум начислений",
+  segment: "Сегмент",
+  body: "Текст",
+  send_at: "Время отправки, Unix",
+  button: "Подпись кнопки",
+  url: "Ссылка HTTPS",
+  image: "Баннер",
+  amount: "Сумма",
+  file: "Файл",
+  section: "Раздел",
+  role_id: "ID роли",
+  terms: "Соглашение",
+  privacy: "Конфиденциальность",
+  refund: "Возвраты",
+  contacts: "Контакты",
+  news: "Новости",
+};
+function Fields({ data, onChange, op, files }) {
+  let values;
+  try {
+    values = JSON.parse(data);
+  } catch {
+    return <p>Проверьте синтаксис JSON</p>;
+  }
+  if (!values || Array.isArray(values) || typeof values !== "object")
+    return null;
+  const set = (k, v) =>
+    onChange(JSON.stringify({ ...values, [k]: v }, null, 2));
+  const modes = ["stars", "card", "sbp", "usdt", "ton"];
+  return (
+    <div className="fields">
+      {Object.entries(values).map(([k, v]: any) => {
+        const options = ["file", "image"].includes(k)
+          ? ["", ...files]
+          : op === "provider" && k === "name"
+            ? modes
+            : null;
+        const optional =
+          ["uid", "tid"].includes(k) || (k === "renew" && op === "grant");
+        return (
+          <label key={k}>
+            {fieldNames[k] || k}
+            {k === "prices" ? (
+              <div className="row">
+                {modes.map((m) => (
+                  <label key={m}>
+                    {m}
+                    <input
+                      type="number"
+                      min="1"
+                      value={v?.[m] ?? ""}
+                      onChange={(e) => {
+                        const prices = { ...v };
+                        if (e.target.value) prices[m] = +e.target.value;
+                        else delete prices[m];
+                        set(k, prices);
+                      }}
+                    />
+                  </label>
+                ))}
+              </div>
+            ) : options ? (
+              <select value={v} onChange={(e) => set(k, e.target.value)}>
+                {options.map((x) => (
+                  <option key={x}>{x}</option>
+                ))}
+              </select>
+            ) : typeof v === "boolean" ? (
+              <input
+                type="checkbox"
+                checked={v}
+                onChange={(e) => set(k, e.target.checked)}
+              />
+            ) : op === "content" || ["body", "description"].includes(k) ? (
+              <textarea
+                rows={4}
+                value={v}
+                onChange={(e) => set(k, e.target.value)}
+              />
+            ) : typeof v === "number" || optional ? (
+              <input
+                type="number"
+                value={v ?? ""}
+                onChange={(e) =>
+                  set(k, optional && !e.target.value ? null : +e.target.value)
+                }
+              />
+            ) : (
+              <input
+                value={String(v)}
+                onChange={(e) => set(k, e.target.value)}
+              />
+            )}
+          </label>
+        );
+      })}
+    </div>
+  );
+}
+
+function DatabaseBackup({ backup, refresh }) {
+  const [active, setActive] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState("");
+  const [state, setState] = useState(backup.state);
+  useEffect(() => {
+    setState(backup.state);
+  }, [backup.state]);
+  useEffect(() => {
+    if (!["queued", "running"].includes(state)) return;
+    const id = setInterval(() => refresh(), 6000);
+    return () => clearInterval(id);
+  }, [state]);
+  if (!backup.enabled)
+    return (
+      <details>
+        <summary>Резервная копия базы</summary>
+        <p>
+          Для отправки владелец сервера должен задать BACKUP_OWNER_ID и открытый
+          ключ BACKUP_AGE_RECIPIENT. Инструкция находится в README.
+        </p>
+      </details>
+    );
+  return (
+    <article>
+      <small>POSTGRESQL · AGE</small>
+      <h3>Резервная копия базы</h3>
+      <p>
+        Получатель — ваш личный чат с ботом · Telegram ID {backup.tg}. В файл
+        войдут все таблицы, включая данные клиентов и вложения. Для
+        восстановления нужен ваш закрытый ключ age.
+      </p>
+      {state && (
+        <p role="status">
+          {
+            {
+              queued: "Запрос в очереди",
+              running: "Готовим и отправляем архив",
+              sent: "Telegram принял все части архива",
+              failed:
+                "Выгрузка не завершена. Проверьте конфигурацию и доступность чата.",
+            }[state]
+          }{" "}
+          {backup.time ? new Date(backup.time * 1000).toLocaleString("ru") : ""}
+        </p>
+      )}
+      {!active ? (
+        <button
+          disabled={state === "queued" || sending}
+          onClick={() => setActive(true)}
+        >
+          Отправить базу в Telegram
+        </button>
+      ) : (
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (sending) return;
+            const form = e.currentTarget;
+            const otp = String(new FormData(form).get("otp"));
+            form.reset();
+            setError("");
+            setSending(true);
+            try {
+              await api("admin/backup", { otp });
+              setState("queued");
+              setActive(false);
+              await refresh();
+            } catch (err) {
+              setError(err.message);
+            } finally {
+              setSending(false);
+            }
+          }}
+        >
+          <label>
+            Введите новый код TOTP после смены кода входа
+            <input
+              required
+              type="password"
+              autoComplete="off"
+              name="otp"
+              inputMode="numeric"
+              pattern="[0-9]{6}"
+              maxLength={6}
+            />
+          </label>
+          {error && <p role="alert">{error}</p>}
+          <div className="row">
+            <button disabled={sending} className="primary">
+              Подтвердить отправку
+            </button>
+            <button
+              type="button"
+              disabled={sending}
+              onClick={() => {
+                setActive(false);
+                setError("");
+              }}
+            >
+              Отмена
+            </button>
+          </div>
+        </form>
+      )}
+    </article>
+  );
+}

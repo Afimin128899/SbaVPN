@@ -1,0 +1,96 @@
+name: sbavpn
+x-base: &base
+ restart: unless-stopped
+ mem_limit: 512m
+ cpus: 1
+ stop_grace_period: 45s
+ logging:
+  options: {max-size: 10m, max-file: "3"}
+x-app: &app
+ <<: *base
+ image: sbavpn-api:local
+ env_file: .env
+ depends_on:
+  migrate: {condition: service_completed_successfully}
+  redis: {condition: service_healthy}
+x-web: &web
+ <<: *base
+ image: sbavpn-ui:local
+ healthcheck:
+  test: ["CMD","wget","-Y","off","-q","--spider","http://127.0.0.1/"]
+  interval: 20s
+services:
+ postgres:
+  <<: *base
+  image: postgres:17-alpine
+  mem_limit: 1g
+  environment:
+   POSTGRES_USER: sba
+   POSTGRES_DB: sba
+   POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+  volumes: [pg:/var/lib/postgresql/data]
+  healthcheck:
+   test: ["CMD","pg_isready","-U","sba"]
+   interval: 5s
+ redis:
+  <<: *base
+  image: redis:7-alpine
+  command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy noeviction
+  volumes: [cache:/data]
+  healthcheck:
+   test: ["CMD","redis-cli","ping"]
+   interval: 5s
+ migrate:
+  <<: *base
+  image: sbavpn-api:local
+  build: .
+  restart: "no"
+  env_file: .env
+  command: alembic upgrade head
+  depends_on:
+   postgres: {condition: service_healthy}
+ backend:
+  <<: *app
+  healthcheck:
+   test: ["CMD","python","-c","import urllib.request;urllib.request.build_opener(urllib.request.ProxyHandler({})).open('http://127.0.0.1:8000/api/health')"]
+   interval: 15s
+ bot:
+  <<: *app
+  command: python -m bot.main
+  healthcheck:
+   test: ["CMD","python","-c","import os;os.kill(1,0)"]
+ worker:
+  <<: *app
+  command: python -m backend.workers.main worker
+  healthcheck:
+   test: ["CMD","python","-c","from redis import Redis;assert Redis(host='redis').exists('worker')"]
+ scheduler:
+  <<: *app
+  command: python -m backend.workers.main scheduler
+  healthcheck:
+   test: ["CMD","python","-c","from redis import Redis;assert Redis(host='redis').exists('scheduler')"]
+ website:
+  <<: *web
+  build: {context: ., dockerfile: web/Dockerfile}
+ miniapp: *web
+ admin: *web
+ nginx:
+  <<: *base
+  image: nginx:stable-alpine
+  ports: ["80:80","443:443"]
+  environment:
+   DOMAIN: ${DOMAIN:?}
+  volumes:
+   - ./nginx/site.conf.template:/etc/nginx/templates/default.conf.template:ro
+   - /etc/letsencrypt:/etc/letsencrypt:ro
+   - ./certs:/var/www/acme:ro
+  depends_on:
+   backend: {condition: service_healthy}
+   website: {condition: service_healthy}
+   miniapp: {condition: service_healthy}
+   admin: {condition: service_healthy}
+  healthcheck:
+   test: ["CMD","nginx","-t"]
+volumes:
+ pg:
+ cache:

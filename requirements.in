@@ -1,0 +1,16 @@
+fastapi
+uvicorn[standard]
+sqlalchemy[asyncio]
+asyncpg
+alembic
+redis
+aiogram
+httpx
+argon2-cffi
+pyotp
+cryptography
+pillow
+pytest
+pytest-asyncio
+aiosqlite
+ruff

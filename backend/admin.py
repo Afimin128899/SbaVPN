@@ -1,0 +1,352 @@
+from uuid import uuid4
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy import String, cast, delete, func, or_, select
+
+from backend.core import (
+    add,
+    cache,
+    count,
+    edit,
+    notify,
+    now,
+    one,
+    require,
+    rows,
+    setting,
+)
+from backend.integrations.hexpartners import hexapi
+from backend.integrations.payments import currencies
+from backend.sales import checkout, credit, subvalues
+from backend.schema import (
+    admins,
+    assets,
+    audit,
+    casts,
+    deliveries,
+    events,
+    jobs,
+    ledger,
+    logs,
+    orders,
+    payments,
+    promos,
+    providers,
+    refs,
+    rewards,
+    roles,
+    sessions,
+    settings,
+    subs,
+    tariffs,
+    tickets,
+    users,
+    uses,
+)
+
+from .assets import files, images
+from .auth import A, D
+from .backup import KIND, allowed, request_export
+
+panel = APIRouter()
+tables = [
+    users,
+    subs,
+    tariffs,
+    orders,
+    payments,
+    events,
+    providers,
+    refs,
+    rewards,
+    promos,
+    uses,
+    ledger,
+    tickets,
+    casts,
+    deliveries,
+    admins,
+    roles,
+    audit,
+    logs,
+    settings,
+    assets,
+    jobs,
+]
+resources = {t.name: t for t in tables}
+
+
+class ExportRequest(BaseModel):
+    otp: str = Field(pattern="^[0-9]{6}$")
+    model_config = {"extra": "forbid"}
+
+
+@panel.post("/backup")
+async def backup_request(b: ExportRequest, d=D, u=A):
+    return await request_export(d, u.id, b.otp)
+
+
+@panel.get("/dashboard")
+async def stats(d=D, u=A):
+    n = await count(d, users)
+    buyers = await d.scalar(
+        select(func.count(func.distinct(orders.c.uid))).select_from(
+            orders.join(payments)
+        )
+    )
+    sales = await rows(
+        d,
+        select(
+            payments.c.currency,
+            func.count().label("sales"),
+            func.sum(payments.c.amount).label("gross"),
+            func.sum(payments.c.fee).label("fees"),
+            func.count(payments.c.fee).label("known_fees"),
+            func.sum(orders.c.cost).label("cost_usd_cent"),
+        )
+        .join(orders)
+        .group_by(payments.c.currency),
+    )
+    rates = await setting(d, "rates")
+    for row in sales:
+        rate = rates.get(row["currency"])
+        row["profit_minor"] = (
+            int(row["gross"] - row["fees"] - row["cost_usd_cent"] * rate // 100)
+            if rate and row["known_fees"] == row["sales"]
+            else None
+        )
+    latest = (
+        (
+            await d.execute(
+                select(jobs)
+                .where(jobs.c.kind == KIND, jobs.c.target == u.id)
+                .order_by(jobs.c.id.desc())
+                .limit(1)
+            )
+        )
+        .mappings()
+        .first()
+    )
+    return dict(
+        backup=dict(
+            enabled=allowed(u.tg),
+            tg=str(u.tg),
+            state=(latest.error or ("sent" if latest.done else "queued"))
+            if latest
+            else "",
+            time=latest.created if latest else 0,
+        ),
+        users=n,
+        new24h=await count(d, users, users.c.created >= now() - 86400),
+        conversion_bp=10000 * buyers // max(1, n),
+        active=await count(d, subs, subs.c.status == "active", subs.c.end > now()),
+        expired=await count(d, subs, subs.c.status == "expired"),
+        sales=sales,
+        errors=await count(d, logs, logs.c.created > now() - 86400),
+        pending=await count(d, jobs, ~jobs.c.done),
+        worker=await cache.get("worker"),
+        scheduler=await cache.get("scheduler"),
+        balance=await cache.get("balance"),
+        files=sorted(files),
+        resources=list(resources),
+    )
+
+
+@panel.get("/{name}")
+async def listing(
+    name: str,
+    page: int = 0,
+    q: str = "",
+    sort: str = "id",
+    asc: bool = False,
+    uid: int = 0,
+    status: str = "",
+    d=D,
+    u=A,
+):
+    require(name in resources and 0 <= page <= 100000)
+    t = resources[name]
+    cols = [
+        col
+        for col in t.c
+        if col.name not in ("password", "otp", "link", "url", "snapshot")
+    ]
+    require(sort in {col.name for col in cols})
+    query = select(*cols)
+    if uid and "uid" in t.c:
+        query = query.where(t.c.uid == uid)
+    if status and "status" in t.c:
+        query = query.where(t.c.status == status)
+    if q:
+        query = query.where(
+            or_(*(cast(col, String).ilike("%" + q[:64] + "%") for col in cols))
+        )
+    return await rows(
+        d,
+        query.order_by(t.c[sort].asc() if asc else t.c[sort].desc())
+        .limit(50)
+        .offset(page * 50),
+    )
+
+
+class Plan(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    description: str = ""
+    plan: str
+    days: int = Field(gt=0)
+    devices: int = Field(gt=0)
+    traffic: int = Field(0, ge=0)
+    cost: int = Field(ge=0)
+    discount: int = Field(0, ge=0, le=99)
+    position: int = 0
+    enabled: bool = False
+    trial: bool = False
+    prices: dict[str, int]
+
+
+class Promo(BaseModel):
+    code: str = Field(pattern="^[A-Za-z0-9_-]{1,48}$")
+    percent: int = Field(0, ge=0, le=100)
+    fixed: int = Field(0, ge=0)
+    currency: str = ""
+    extra: int = 0
+    quota: int = Field(1, gt=0)
+    expires: int = 0
+    tid: int | None = None
+    uid: int | None = None
+    enabled: bool = True
+    public: bool = False
+
+
+class Cast(BaseModel):
+    body: str = Field(min_length=1, max_length=900)
+    segment: str = Field(pattern="^(all|active|inactive|ids:[0-9,]+)$")
+    send_at: int = 0
+    image: str = ""
+    button: str = ""
+    url: str = ""
+
+
+class Action(BaseModel):
+    id: int = 0
+    data: dict = {}
+
+
+@panel.post("/action/{op}")
+async def act(op: str, b: Action, d=D, u=A):
+    i, v = b.id, b.data
+    await add(d, audit, uid=u.id, action=op, target=str(i))
+    if op in ("tariffs", "promo_codes"):
+        table = resources[op]
+        if table is tariffs:
+            x = Plan(**v)
+            require(
+                all(
+                    m in currencies
+                    and 0 < p <= 10**15
+                    and p * (100 - x.discount) >= 100
+                    for m, p in x.prices.items()
+                )
+            )
+            require(not x.trial or x.cost == 0)
+            if i:
+                old = await one(d, tariffs, tariffs.c.id == i)
+                require(old and old.plan == x.plan and old.trial == x.trial)
+        else:
+            x = Promo(**v)
+            x.code = x.code.upper()
+            require(x.extra == 0 or 3 <= x.extra <= 360)
+            require(not x.fixed or x.currency in currencies.values())
+        if i:
+            await edit(d, table, i, **x.model_dump())
+        else:
+            i = await add(d, table, **x.model_dump())
+    elif op == "import":
+        data = await hexapi.plans()
+        for p in data["plans"] + (
+            [data["trial"]] if data.get("trial", {}).get("available") else []
+        ):
+            trial = p == data.get("trial")
+            if not trial and not p["managed_devices_available"]:
+                continue
+            if not await one(d, tariffs, tariffs.c.plan == p["plan_uuid"]):
+                await add(
+                    d,
+                    tariffs,
+                    plan=p["plan_uuid"],
+                    days=p["days"],
+                    devices=p["devices"],
+                    name=p["name"],
+                    cost=p.get("price_minor", 0),
+                    traffic=p.get("traffic_limit_bytes") or 0,
+                    trial=trial,
+                )
+    elif op in ("block", "unblock"):
+        require(i != u.id)
+        await edit(d, users, i, blocked=op == "block")
+        await d.execute(delete(sessions).where(sessions.c.uid == i))
+    elif op == "grant":
+        return await checkout(
+            d, i, int(v["tid"]), "free", "admin", renew=v.get("renew"), manual=True
+        )
+    elif op == "credit":
+        await credit(d, i, int(v["amount"]), "admin")
+    elif op == "notify":
+        await notify(d, i, str(uuid4()), v["body"][:3000])
+    elif op in ("freeze", "unfreeze", "rotate-link", "sync"):
+        s = await one(d, subs, subs.c.id == i, lock=True)
+        if op != "sync":
+            await hexapi.change(s.remote, op)
+        await edit(d, subs, i, **subvalues(await hexapi.info(s.remote)))
+    elif op == "broadcast":
+        x = Cast(**v)
+        require(
+            (not x.image or x.image in files)
+            and (not x.button or x.url.startswith("https://"))
+        )
+        i = await add(d, casts, **x.model_dump())
+    elif op == "cancel":
+        await edit(d, casts, i, cancelled=True)
+    elif op == "retry":
+        j = await one(d, jobs, jobs.c.id == i, lock=True)
+        require(j and not j.done)
+        await edit(d, jobs, i, due=now())
+    elif op == "admin":
+        require(await one(d, admins, admins.c.id == i, admins.c.uid != u.id))
+        await edit(d, admins, i, enabled=bool(v["enabled"]), role_id=int(v["role_id"]))
+    elif op == "provider":
+        require(v["name"] in currencies)
+        p = await one(d, providers, providers.c.name == v["name"])
+        if p:
+            await edit(d, providers, p.id, enabled=bool(v["enabled"]))
+        else:
+            await add(d, providers, name=v["name"], enabled=bool(v["enabled"]))
+    elif op == "image":
+        require(v["section"] in images and v["file"] in files)
+        a = await one(d, assets, assets.c.section == v["section"])
+        if a:
+            await edit(d, assets, a.id, file=v["file"])
+        else:
+            await add(d, assets, section=v["section"], file=v["file"])
+    elif op in ("rates", "content", "referral"):
+        if op != "content":
+            require(
+                all(
+                    isinstance(n, int) and 0 <= n <= 10**15
+                    for k, n in v.items()
+                    if k != "currency"
+                )
+                and v.get("percent", 0) <= 100
+                and v.get("hold", 0) <= 365
+            )
+        else:
+            require(all(isinstance(n, str) for n in v.values()))
+        a = await one(d, settings, settings.c.key == op)
+        if a:
+            await edit(d, settings, a.id, value=v)
+        else:
+            await add(d, settings, key=op, value=v)
+    else:
+        raise HTTPException(404)
+    return {"id": i}

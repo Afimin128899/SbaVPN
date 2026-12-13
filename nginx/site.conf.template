@@ -1,0 +1,30 @@
+limit_req_zone $binary_remote_addr zone=api:10m rate=10r/s;
+server {
+ listen 80;
+ server_name ${DOMAIN};
+ location /.well-known/acme-challenge/ { root /var/www/acme; }
+ location / {return 301 https://${DOMAIN}$request_uri;}
+}
+server {
+ listen 443 ssl;
+ http2 on;
+ server_name ${DOMAIN};
+ ssl_certificate /etc/letsencrypt/live/${DOMAIN}/fullchain.pem;
+ ssl_certificate_key /etc/letsencrypt/live/${DOMAIN}/privkey.pem;
+ ssl_protocols TLSv1.2 TLSv1.3;
+ access_log off;
+ error_log /dev/stderr crit;
+ client_max_body_size 3m;
+ add_header Strict-Transport-Security "max-age=31536000" always;
+ add_header X-Content-Type-Options nosniff always;
+ add_header Referrer-Policy no-referrer always;
+ add_header Content-Security-Policy "default-src 'self'; script-src 'self' https://telegram.org; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'self' https://web.telegram.org https://*.telegram.org; object-src 'none'; base-uri 'none'" always;
+ proxy_set_header Host $host;
+ proxy_set_header X-Real-IP $remote_addr;
+ proxy_set_header X-Forwarded-Proto https;
+ resolver 127.0.0.11 valid=10s ipv6=off;
+ location /api/ {limit_req zone=api burst=40 nodelay; set $up backend:8000; proxy_pass http://$up;}
+ location /admin/ {set $up admin; proxy_pass http://$up;}
+ location /mini/ {set $up miniapp; proxy_pass http://$up;}
+ location / {set $up website; proxy_pass http://$up;}
+}

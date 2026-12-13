@@ -1,0 +1,437 @@
+import hmac
+import json
+from datetime import datetime
+from uuid import UUID, uuid4
+
+from sqlalchemy import delete, select, update
+
+from backend.core import (
+    add,
+    count,
+    digest,
+    edit,
+    enqueue,
+    notify,
+    now,
+    one,
+    require,
+    rows,
+    seal,
+    setting,
+)
+from backend.schema import (
+    events,
+    ledger,
+    orders,
+    payments,
+    promos,
+    providers,
+    refs,
+    rewards,
+    subs,
+    tariffs,
+    users,
+    uses,
+)
+
+from .integrations.hexpartners import hexapi
+from .integrations.payments import adapters, configured, currencies, match
+
+
+async def methods(d, channel):
+    return [
+        m
+        for m in (await d.scalars(select(providers.c.name).where(providers.c.enabled)))
+        if configured(m) and (m == "stars") == (channel != "site")
+    ]
+
+
+async def catalog(d, channel):
+    allowed = await methods(d, channel)
+    plans = await rows(
+        d, select(tariffs).where(tariffs.c.enabled).order_by(tariffs.c.position)
+    )
+    for t in plans:
+        t.pop("cost")
+        t.pop("plan")
+        t["prices"] = {m: p for m, p in t["prices"].items() if m in allowed}
+    return plans
+
+
+async def owned(d, uid, sid, lock=False):
+    s = await one(d, subs, subs.c.uid == uid, subs.c.id == sid, lock=lock)
+    require(s, "Подписка не найдена", 404)
+    return s
+
+
+async def checkout(
+    d,
+    uid,
+    tid,
+    method,
+    channel,
+    code="",
+    renew=None,
+    preview=False,
+    manual=False,
+    quote=None,
+):
+    u = await one(d, users, users.c.id == uid, lock=True)
+    require(u and not u.blocked)
+    t = await one(d, tariffs, tariffs.c.id == tid, tariffs.c.enabled)
+    require(t, "Тариф недоступен")
+    s = await owned(d, uid, renew, True) if renew else None
+    if s:
+        require(
+            s.tid == tid and not t.trial and s.status != "frozen",
+            "Продление недоступно",
+        )
+    if quote and not preview:
+        # Only the original user can retrieve a previously committed order on retry.
+        replay_ref = str(
+            UUID(hex=digest(f"order:{uid}:{channel}:{quote}")[:32], version=4)
+        )
+        previous = await one(d, orders, orders.c.uid == uid, orders.c.ref == replay_ref)
+        if previous:
+            return dict(
+                ref=previous.ref,
+                amount=previous.amount,
+                currency=previous.currency,
+                extra=previous.snapshot["extra"],
+            )
+    if t.trial:
+        require(
+            not await count(
+                d,
+                orders,
+                orders.c.tid == tid,
+                orders.c.uid == uid,
+                orders.c.status.in_(["paid", "issued"]),
+            ),
+            "Пробный период уже использован",
+        )
+    if t.trial or manual:
+        method = "free"
+    else:
+        require(
+            method in t.prices and method in await methods(d, channel),
+            "Способ оплаты недоступен",
+        )
+    currency = currencies.get(method, "FREE")
+    price = t.prices.get(method, 0) * (100 - t.discount) // 100
+    p = None
+    if code:
+        p = await one(
+            d,
+            promos,
+            promos.c.code == code.upper().strip(),
+            promos.c.enabled,
+            lock=True,
+        )
+        require(
+            p
+            and not t.trial
+            and p.tid in (None, tid)
+            and p.uid in (None, uid)
+            and (not p.expires or p.expires > now())
+            and (not p.fixed or p.currency == currency),
+            "Промокод не подходит",
+        )
+        require(
+            not await count(d, uses, uses.c.pid == p.id, uses.c.uid == uid)
+            and await count(d, uses, uses.c.pid == p.id) < p.quota,
+            "Лимит промокода исчерпан",
+        )
+        price = max(0, price * (100 - p.percent) // 100 - p.fixed)
+    snap = dict(
+        name=t.name,
+        trial=t.trial,
+        plan=t.plan,
+        remote=s.remote if s else "",
+        extra=p.extra if p else 0,
+    )
+    result = dict(amount=price, currency=currency, extra=snap["extra"])
+
+    # Bind the reviewed price and service parameters to the user and channel.
+    def sign(expires):
+        terms = [
+            uid,
+            channel,
+            tid,
+            renew,
+            method,
+            code.strip().upper(),
+            snap,
+            t.days,
+            t.devices,
+            t.traffic,
+            result,
+            expires,
+        ]
+        return digest("checkout:" + json.dumps(terms, sort_keys=True))[:24]
+
+    if preview:
+        expiry = now() + 600
+        return dict(result, quote=f"{expiry}.{sign(expiry)}")
+    if quote is not None:
+        stamp, _, signature = quote.partition(".")
+        require(
+            stamp.isascii()
+            and stamp.isdigit()
+            and len(stamp) == 10
+            and int(stamp) > now()
+            and signature.isascii()
+            and hmac.compare_digest(signature, sign(int(stamp))),
+            "Расчёт устарел или условия изменились. Проверьте стоимость ещё раз.",
+            409,
+        )
+    if not manual:
+        require(
+            await count(d, orders, orders.c.uid == uid, orders.c.created > now() - 60)
+            < 5,
+            "Слишком много заказов",
+            429,
+        )
+        pending = await one(
+            d,
+            orders,
+            orders.c.uid == uid,
+            orders.c.tid == tid,
+            orders.c.renew == renew,
+            orders.c.method == method,
+            orders.c.snapshot["extra"].as_integer() == snap["extra"],
+            orders.c.amount == price,
+            orders.c.status == "pending",
+            orders.c.expires > now(),
+        )
+        if pending and not code and not await count(d, uses, uses.c.oid == pending.id):
+            return dict(result, ref=pending.ref)
+    data = await hexapi.plans()
+    plan = (
+        data.get("trial")
+        if t.trial
+        else next(
+            (
+                a
+                for a in data["plans"]
+                if a["plan_uuid"] == t.plan and a["managed_devices_available"]
+            ),
+            None,
+        )
+    )
+    require(
+        plan
+        and plan["plan_uuid"] == t.plan
+        and plan["days"] == t.days
+        and plan["devices"] == t.devices
+        and (plan.get("traffic_limit_bytes") or 0) == t.traffic,
+        "Обновите параметры тарифа",
+    )
+    if t.trial:
+        require(plan["available"])
+    else:
+        if s:
+            current = await hexapi.info(s.remote)
+            require(
+                current["plan_uuid"] == t.plan
+                and current["status"] != "frozen"
+                and not current["is_trial"]
+            )
+        cost = await hexapi.quote(s.remote) if s else plan["price_minor"]
+        require(
+            cost == t.cost and (await hexapi.balance())["spendable_minor"] >= cost,
+            "Продажи временно приостановлены",
+            503,
+        )
+    ref = replay_ref if quote else str(uuid4())
+    oid = await add(
+        d,
+        orders,
+        uid=uid,
+        tid=tid,
+        renew=renew,
+        ref=ref,
+        method=method,
+        amount=price,
+        currency=currency,
+        cost=t.cost,
+        status="pending" if price else "paid",
+        expires=now() + 1800,
+        snapshot=snap,
+    )
+    if p:
+        await add(d, uses, pid=p.id, uid=uid, oid=oid)
+    await add(d, events, oid=oid, event="created" if price else "grant")
+    await enqueue(d, "invoice" if price else "issue", oid)
+    return dict(result, ref=ref)
+
+
+async def paid(d, o, charge, value, currency, fee=None):
+    match(o, value, currency)
+    existing = await one(d, payments, payments.c.oid == o.id)
+    if existing:
+        if existing.charge != charge:
+            await add(
+                d, events, oid=o.id, event="duplicate_charge_review", detail=charge
+            )
+        return
+    require(o.amount > 0)
+    await add(
+        d,
+        payments,
+        oid=o.id,
+        charge=charge,
+        amount=o.amount,
+        currency=currency,
+        fee=fee,
+    )
+    await add(d, events, oid=o.id, event="paid")
+    await edit(d, orders, o.id, status="paid")
+    await enqueue(d, "issue", o.id)
+    await notify(d, o.uid, "pay:" + o.ref, "Оплата получена. Подготавливаем подписку.")
+
+
+async def stars(d, tg, ref, total, currency, charge=None):
+    o = await one(d, orders, orders.c.ref == ref, orders.c.method == "stars", lock=True)
+    require(o and await one(d, users, users.c.tg == tg, users.c.id == o.uid))
+    match(o, total, currency)
+    if charge:
+        await paid(d, o, "stars:" + charge, total, currency)
+    else:
+        require(
+            o.status == "pending"
+            and o.expires > now()
+            and o.amount > 0
+            and not (await one(d, users, users.c.id == o.uid)).blocked
+        )
+        require(
+            not await count(
+                d,
+                events,
+                events.c.oid == o.id,
+                events.c.event == "precheckout",
+                events.c.created > now() - 120,
+            )
+        )
+        await add(d, events, oid=o.id, event="precheckout")
+
+
+async def reconcile(d, o):
+    if (
+        o.status not in ("pending", "expired")
+        or o.method == "stars"
+        or not o.provider_id
+    ):
+        return
+    status, fee = await adapters[o.method].check(o)
+    if status == "paid":
+        from .integrations.payments import amount
+
+        await paid(d, o, o.method + ":" + o.provider_id, amount(o), o.currency, fee)
+    elif status in ("cancelled", "expired"):
+        await cancel(d, o, status)
+
+
+async def cancel(d, o, status):
+    await edit(d, orders, o.id, status=status)
+    await add(d, events, oid=o.id, event=status)
+    await d.execute(delete(uses).where(uses.c.oid == o.id))
+
+
+def subvalues(v):
+    link = v.get("subscription_url")
+    return dict(
+        status=v["status"],
+        end=int(datetime.fromisoformat(v["end_date"]).timestamp()),
+        devices=v["devices"],
+        synced=now(),
+        link=seal(link)
+        if link
+        and link.startswith("https://")
+        and v.get("device_enrollment") != "transition_pending"
+        else "",
+        **(
+            {"used": v["traffic_used_bytes"]}
+            if v.get("traffic_used_bytes") != None
+            else {}
+        ),
+    )
+
+
+async def fulfill(d, o):
+    if o.status != "paid":
+        return
+    if o.renew:
+        await owned(d, o.uid, o.renew, True)
+    v = await hexapi.issue(o)
+    sid = v["subscription_id"]
+    if o.renew:
+        require(sid == o.snapshot["remote"])
+    if o.renew:
+        await edit(d, subs, o.renew, **subvalues(v))
+    i = o.renew or await add(d, subs, uid=o.uid, tid=o.tid, remote=sid, **subvalues(v))
+    await edit(d, orders, o.id, status="issued", issued=i)
+    await add(d, events, oid=o.id, event="issued")
+    await notify(
+        d,
+        o.uid,
+        "issue:" + o.ref,
+        "Подписка "
+        + ("продлена" if o.renew else "активирована")
+        + ". Откройте /subscriptions для подключения.",
+    )
+    if o.snapshot["extra"]:
+        await enqueue(d, "extra", o.id)
+    if o.amount:
+        await enqueue(d, "reward", o.id)
+
+
+async def reward(d, o):
+    r = await one(d, refs, refs.c.uid == o.uid)
+    cfg = await setting(d, "referral")
+    if (
+        not r
+        or not cfg
+        or not o.amount
+        or not await one(d, payments, payments.c.oid == o.id)
+    ):
+        return
+    parent = await one(d, users, users.c.id == r.parent, lock=True)
+    if parent.blocked or await count(d, rewards, rewards.c.oid == o.id):
+        return
+    if (
+        cfg.get("limit")
+        and await count(d, rewards, rewards.c.uid == r.parent) >= cfg["limit"]
+    ):
+        return
+    first = not await count(
+        d,
+        payments.join(orders),
+        orders.c.uid == o.uid,
+        payments.c.id < (await one(d, payments, payments.c.oid == o.id)).id,
+    )
+    bonus = (
+        cfg.get("fixed", 0)
+        + (cfg.get("first", 0) if first else 0)
+        + (cfg.get("renew", 0) if o.renew else 0)
+    )
+    if cfg.get("currency") == o.currency:
+        bonus += o.amount * cfg.get("percent", 0) // 100
+    if bonus:
+        i = await add(
+            d,
+            rewards,
+            uid=r.parent,
+            oid=o.id,
+            amount=bonus,
+            release=now() + 86400 * cfg.get("hold", 0),
+        )
+        await enqueue(d, "release", i, due=now() + 86400 * cfg.get("hold", 0))
+
+
+async def credit(d, uid, n, reason):
+    await d.execute(
+        update(users).where(users.c.id == uid).values(bonus=users.c.bonus + n)
+    )
+    i = await add(d, ledger, uid=uid, amount=n, reason=reason)
+    await notify(d, uid, f"credit:{i}", f"Изменение бонусного баланса: {n:+d}")

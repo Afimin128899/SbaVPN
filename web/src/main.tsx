@@ -1,0 +1,1131 @@
+import React, { useEffect, useState } from "react";
+import { createRoot } from "react-dom/client";
+import {
+  ArrowUpRight,
+  ArrowRight,
+  House,
+  Layers,
+  Power,
+  User,
+  Check,
+  Copy,
+  ChevronRight,
+  Menu,
+  X,
+  Globe,
+  Clock,
+  Headphones,
+  Plus,
+} from "lucide-react";
+import { QRCodeSVG } from "qrcode.react";
+import {
+  mini,
+  admin,
+  tg,
+  api,
+  dt,
+  money,
+  currency,
+  labels,
+  copy,
+  file,
+} from "./shared";
+import { Panel } from "./panel";
+import "./style.css";
+const titles = {
+  home: "Главная",
+  about: "Возможности",
+  plans: "Тарифы",
+  buy: "Купить VPN",
+  profile: "Личный кабинет",
+  subscriptions: "Подписки",
+  connect: "Подключение",
+  faq: "FAQ",
+  support: "Поддержка",
+  contacts: "Контакты",
+  privacy: "Политика конфиденциальности",
+  terms: "Пользовательское соглашение",
+  refund: "Условия возврата",
+  history: "Платежи",
+  referral: "Пригласить друга",
+  promo: "Промокоды",
+  settings: "Настройки",
+  news: "Новости",
+  server: "Сеть",
+  order: "Заказ",
+  login: "Вход",
+};
+const devices = ["Android", "iOS", "Windows", "macOS", "Linux", "Android TV"];
+const hash = () => {
+  const key = location.hash.slice(1).split(/[?&]/)[0];
+  if (Object.hasOwn(titles, key)) return key;
+  const route = new URLSearchParams(location.search).get("page");
+  return route && Object.hasOwn(titles, route) ? route : "home";
+};
+const go = (path: string) => {
+  location.hash = path;
+  tg()?.HapticFeedback?.selectionChanged();
+};
+function Links({ items }: { items: string[] }) {
+  return (
+    <>
+      {items.map((k) => (
+        <a key={k} href={"#" + k}>
+          {titles[k]}
+        </a>
+      ))}
+    </>
+  );
+}
+function Login({ pub, done }) {
+  return (
+    <form
+      onSubmit={async (e) => {
+        e.preventDefault();
+        await api("login", Object.fromEntries(new FormData(e.currentTarget)));
+        await done();
+      }}
+    >
+      <h2>{admin ? "Администрирование" : "Вход через Telegram"}</h2>
+      <p>
+        Запросите код командой /login в{" "}
+        <a
+          className="underline"
+          target="_blank"
+          rel="noreferrer"
+          href={"https://t.me/" + pub.bot}
+        >
+          @{pub.bot}
+        </a>
+        . Он действует 2 минуты.
+      </p>
+      <input
+        required
+        name="data"
+        placeholder="Одноразовый код"
+        autoComplete="one-time-code"
+      />
+      {admin && (
+        <>
+          <input
+            required
+            type="password"
+            placeholder="Пароль"
+            name="password"
+          />
+          <input required placeholder="Код TOTP" name="otp" />
+        </>
+      )}
+      <button className="primary">
+        Войти <ArrowRight />
+      </button>
+    </form>
+  );
+}
+function Ticket({ i, staff = false, closed = false, reload = async () => {} }) {
+  const [list, set] = useState<any[]>([]),
+    url = staff ? "admin/messages/" : "tickets/";
+  async function load() {
+    if (i) set(await api(url + i));
+  }
+  useEffect(() => {
+    load();
+  }, [i]);
+  return (
+    <article>
+      {list.map((x) => (
+        <section key={x.id}>
+          <small>
+            #{x.uid} · {dt(x.created)}
+          </small>
+          <p>{x.body}</p>
+          {x.image && (
+            <img
+              className="max-w-xs w-full"
+              src={"data:image/jpeg;base64," + x.image}
+            />
+          )}
+        </section>
+      ))}
+      {!closed && (
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            const f = e.currentTarget,
+              d = new FormData(f);
+            await api(staff ? "admin/reply" : "tickets", {
+              ticket: i,
+              category: d.get("category") || "Общее",
+              body: d.get("body"),
+              image: await file(d.get("image") as File),
+            });
+            f.reset();
+            await load();
+            await reload();
+          }}
+        >
+          {!i && (
+            <select name="category">
+              <option>Подключение</option>
+              <option>Оплата</option>
+              <option>Другое</option>
+            </select>
+          )}
+          <textarea
+            required
+            name="body"
+            placeholder="Опишите проблему без паролей и ключей"
+            maxLength={3000}
+          />
+          <input type="file" name="image" accept="image/*" />
+          <button>Отправить</button>
+        </form>
+      )}
+      {!staff && !!i && !closed && (
+        <button
+          onClick={async () => {
+            await api("tickets/" + i + "/close", {});
+            await reload();
+          }}
+        >
+          Закрыть обращение
+        </button>
+      )}
+    </article>
+  );
+}
+function SessionList() {
+  const [sessions, set] = useState<any[]>([]);
+  const load = () => api("sessions").then(set);
+  useEffect(() => {
+    load();
+  }, []);
+  async function revoke(id = 0) {
+    if (
+      !confirm(
+        id
+          ? "Завершить выбранный сеанс?"
+          : "Завершить все сеансы, кроме текущего?",
+      )
+    )
+      return;
+    await api("sessions/revoke?sid=" + id, {});
+    await load();
+  }
+  return (
+    <article>
+      <h3>Активные сеансы</h3>
+      {sessions.map((s) => (
+        <div className="session" key={s.id}>
+          <div>
+            <strong>
+              {
+                {
+                  site: "Сайт",
+                  mini: "Telegram Mini App",
+                  admin: "Админ-панель",
+                }[s.channel]
+              }
+            </strong>
+            <p>{new Date(s.created * 1000).toLocaleString("ru")}</p>
+          </div>
+          {s.current ? (
+            <small>ТЕКУЩИЙ</small>
+          ) : (
+            <button onClick={() => revoke(s.id)}>Завершить</button>
+          )}
+        </div>
+      ))}
+      {sessions.some((s) => !s.current) && (
+        <button onClick={() => revoke()}>Завершить остальные сеансы</button>
+      )}
+    </article>
+  );
+}
+function App() {
+  const [duration, Duration] = useState(0),
+    [seats, Seats] = useState(0);
+  const [page, setPage] = useState(hash()),
+    [pub, P] = useState<any>(),
+    [me, M] = useState<any>(),
+    [err, E] = useState(""),
+    [open, O] = useState(false),
+    [busy, B] = useState(true),
+    [choice, C] = useState<any>(),
+    [code, K] = useState(""),
+    [quote, Q] = useState<any>(),
+    [order, S] = useState<any>(),
+    [device, V] = useState(devices[0]),
+    [network, N] = useState<any>(),
+    [list, L] = useState<any>({}),
+    [method, F] = useState("");
+  const banner =
+    page === "order"
+      ? {
+          pending: "waiting",
+          issued: "active",
+          paid: "success",
+          cancelled: "error",
+          expired: "error",
+        }[order?.status] || "waiting"
+      : page === "buy" && choice?.renew
+        ? "renew"
+        : page === "buy" && choice
+          ? { card: "card", sbp: "sbp", ton: "crypto", usdt: "crypto" }[
+              method
+            ] || "payment"
+          : page;
+  const reload = async () => M(await api("me"));
+  async function init() {
+    B(true);
+    try {
+      P(await api("public"));
+      if (mini) {
+        await api("login", { data: tg()?.initData || "" });
+        await reload();
+      } else {
+        try {
+          await reload();
+        } catch {
+          M(null);
+        }
+      }
+    } catch (e) {
+      E(e.message);
+    } finally {
+      B(false);
+    }
+  }
+  useEffect(() => {
+    const change = () => {
+      setPage(hash());
+      O(false);
+      E("");
+      window.scrollTo(0, 0);
+      if (me && !admin) reload();
+    };
+    const error = (e: PromiseRejectionEvent) => {
+      E(e.reason.message || "Ошибка соединения");
+      B(false);
+    };
+    window.addEventListener("hashchange", change);
+    window.addEventListener("unhandledrejection", error);
+    return () => {
+      window.removeEventListener("hashchange", change);
+      window.removeEventListener("unhandledrejection", error);
+    };
+  }, [me]);
+  useEffect(() => {
+    tg()?.ready();
+    tg()?.expand();
+    init();
+  }, []);
+  useEffect(() => {
+    if (page === "server") api("network").then(N);
+    if (page !== "order" || !order?.ref) return;
+    const ref = order.ref;
+    let alive = true;
+    let failures = 0;
+    async function poll() {
+      let next;
+      try {
+        next = await api("order/" + ref);
+        if (failures) E("");
+        failures = 0;
+      } catch (e) {
+        if (!alive) return;
+        failures++;
+        if (failures > 5) {
+          E(
+            "Не удалось обновить заказ. Откройте его снова в истории платежей.",
+          );
+          return;
+        }
+        E("Восстанавливаем связь. Повторно оплачивать заказ не нужно.");
+        timer = window.setTimeout(poll, Math.min(30000, 2000 * 2 ** failures));
+        return;
+      }
+      if (!alive) return;
+      S({ ...next, ref });
+      if (["pending", "paid"].includes(next.status))
+        timer = window.setTimeout(poll, 2600);
+      else await reload();
+    }
+    let timer = window.setTimeout(poll, 100);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [page, order?.ref]);
+  if (!pub || busy)
+    return (
+      <main>
+        <h2>SbaVPN</h2>
+        {err || "Загрузка…"}
+        {err && <button onClick={init}>Повторить</button>}
+      </main>
+    );
+  const content = pub.content,
+    plans = pub.tariffs,
+    subs = me?.subscriptions || [],
+    active = subs.filter(
+      (s) => s.status === "active" && s.end > Date.now() / 1000,
+    ),
+    img = (k: string) => "/assets/" + pub.images[k];
+  const logout = async () => {
+    await api("logout", {});
+    M(null);
+    go("home");
+  };
+  const login = (
+    <Login
+      pub={pub}
+      done={async () => {
+        await reload();
+        E("");
+      }}
+    />
+  );
+  const brand = (
+    <a className="brand" href="#home">
+      <img src={img("logo")} />
+      SbaVPN
+    </a>
+  );
+  const toast = err && (
+    <aside onClick={() => E("")}>
+      {err} <X />
+    </aside>
+  );
+  if (mini && !me)
+    return (
+      <main>
+        <h2>SbaVPN</h2>
+        <p>{err || "Откройте приложение через Telegram заново."}</p>
+      </main>
+    );
+  if (admin)
+    return (
+      <main>
+        {toast}
+        <header>
+          {brand}
+          {me && <button onClick={logout}>Выйти</button>}
+        </header>
+        {me ? <Panel Ticket={Ticket} /> : login}
+      </main>
+    );
+  const pick = (t, renew = null) => {
+    if (!t) return E("Тариф временно недоступен");
+    C({ ...t, renew });
+    Q(null);
+    F(t.trial ? "free" : Object.keys(t.prices)[0]);
+    go("buy");
+  };
+  const cards = (
+    <>
+      {plans.length > 1 && (
+        <div className="row">
+          <select
+            aria-label="Срок"
+            value={duration}
+            onChange={(e) => {
+              Duration(+e.target.value);
+              Seats(0);
+            }}
+          >
+            <option value="0">Любой срок</option>
+            {Array.from(new Set<number>(plans.map((t) => t.days)))
+              .sort((a, b) => a - b)
+              .map((n) => (
+                <option key={n} value={n}>
+                  {n} дн.
+                </option>
+              ))}
+          </select>
+          <select
+            aria-label="Количество устройств"
+            value={seats}
+            onChange={(e) => Seats(+e.target.value)}
+          >
+            <option value="0">Все устройства</option>
+            {Array.from(
+              new Set<number>(
+                plans
+                  .filter((t) => !duration || duration === t.days)
+                  .map((t) => t.devices),
+              ),
+            ).map((n) => (
+              <option key={n} value={n}>
+                {n} устр.
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+      <div className="cards">
+        {plans
+          .filter(
+            (t) =>
+              (!duration || duration === t.days) &&
+              (!seats || seats === t.devices),
+          )
+          .map((t) => {
+            const m = Object.keys(t.prices)[0];
+            return (
+              <article key={t.id}>
+                <small>
+                  {t.days} ДНЕЙ · {t.devices} УСТР.
+                </small>
+                <h2>{t.name}</h2>
+                <p>{t.description}</p>
+                {!!t.traffic && <p>{(t.traffic / 2 ** 30).toFixed(1)} ГБ</p>}
+                <h3>
+                  {t.trial
+                    ? "Пробный период"
+                    : m
+                      ? money(
+                          Math.floor((t.prices[m] * (100 - t.discount)) / 100),
+                          currency[m],
+                        )
+                      : "Оплата недоступна"}
+                </h3>
+                {(t.trial || m) && (
+                  <button className="primary" onClick={() => pick(t)}>
+                    Выбрать <ArrowUpRight />
+                  </button>
+                )}
+              </article>
+            );
+          })}
+        {!plans.length && <p>Пока нет доступных тарифов.</p>}
+      </div>
+    </>
+  );
+  const features = (
+    <div className="cards">
+      {[
+        [
+          Globe,
+          "Состояние сети",
+          "Смотрите доступность серверов перед подключением.",
+          "server",
+        ],
+        [
+          Clock,
+          "Контроль срока",
+          "Заранее узнавайте об окончании подписки.",
+          "settings",
+        ],
+        [
+          Headphones,
+          "Помощь с настройкой",
+          "Задавайте вопросы и следите за ответами в кабинете.",
+          "support",
+        ],
+      ].map(([Icon, name, description, target]: any) => (
+        <article key={name}>
+          <Icon size={28} />
+          <h3>{name}</h3>
+          <p>{description}</p>
+          <a href={"#" + target}>
+            Открыть <ChevronRight />
+          </a>
+        </article>
+      ))}
+    </div>
+  );
+  const steps = {
+    Android:
+      "Установите Happ из Google Play. Скопируйте ссылку в разделе «Подписки», откройте Happ и добавьте подписку из буфера обмена. При первом подключении разрешите VPN.",
+    iOS: "Установите Happ из App Store, скопируйте ссылку и импортируйте её из буфера обмена. Подтвердите добавление конфигурации VPN в iOS.",
+    Windows:
+      "Установите Happ для Windows с официального сайта. Добавьте подписку из буфера обмена и выберите нужный сервер в окне приложения.",
+    macOS:
+      "Установите сборку Happ для macOS, импортируйте ссылку из буфера обмена. Подтвердите запрошенные системой сетевые разрешения.",
+    Linux:
+      "На странице Happ выберите пакет для вашей системы. Откройте клиент в графическом сеансе, добавьте скопированную ссылку подписки, обновите список и выберите сервер.",
+    "Android TV":
+      "Установите Happ на телевизор и телефон. Подключите их к одной локальной сети. Импортируйте подписку на телефоне. Отсканируйте в мобильном Happ QR-код с экрана телевизора и передайте подписку.",
+  };
+  const instruction = (
+    <article>
+      <h2>Как подключиться</h2>
+      <div className="row">
+        {devices.map((k) => (
+          <button
+            key={k}
+            className={device === k ? "primary" : ""}
+            onClick={() => V(k)}
+          >
+            {k}
+          </button>
+        ))}
+      </div>
+      <p>{content[device] || steps[device]}</p>
+      <a href="https://www.happ.su/" rel="noreferrer" target="_blank">
+        Скачать Happ ↗
+      </a>
+      <p>
+        Храните ссылку и QR-код в секрете. Для автоматического импорта в
+        v2RayTun нужен установленный клиент. Если система не открывает его,
+        используйте копирование.
+      </p>
+      <a href="#support">Помощь с настройкой →</a>
+    </article>
+  );
+  const subscriptions = (
+    <>
+      {!subs.length && (
+        <article>
+          Подписок пока нет. <a href="#plans">Выбрать тариф →</a>
+        </article>
+      )}
+      {subs.map((s) => {
+        const run = async (action, device = 0) => {
+          const v = await api(
+            "sub/" + s.id + "/" + action + "?device=" + device,
+            {},
+          );
+          if (action === "devices") L({ ...list, [s.id]: v });
+          else if (action === "invite")
+            prompt("Одноразовое приглашение", v.url);
+          else {
+            L({});
+            await reload();
+          }
+        };
+        return (
+          <article key={s.id}>
+            <small>
+              {labels[s.status]} · #{s.id}
+            </small>
+            <h2>{s.name}</h2>
+            <p>
+              {dt(s.created)} — {dt(s.end)} ·{" "}
+              {Math.max(0, Math.ceil((s.end - Date.now() / 1000) / 86400))} дн.
+            </p>
+            <p>
+              Устройства: {s.devices} · Трафик: {(s.used / 2 ** 30).toFixed(2)}{" "}
+              ГБ
+            </p>
+            {s.link && (
+              <>
+                <details>
+                  <summary>QR-код и ссылка</summary>
+                  <QRCodeSVG value={s.link} size={210} marginSize={4} />
+                  <p>{s.link}</p>
+                </details>
+                <a href={"v2raytun://import/" + s.link}>Открыть в v2RayTun ↗</a>
+                <button onClick={() => copy(s.link)}>
+                  <Copy /> Скопировать ссылку
+                </button>
+              </>
+            )}
+            <div className="row">
+              {!s.trial && s.status !== "frozen" && (
+                <button
+                  onClick={() =>
+                    pick(
+                      plans.find((t) => t.id === s.tid),
+                      s.id,
+                    )
+                  }
+                >
+                  Продлить
+                </button>
+              )}
+              <button onClick={() => run("sync")}>Обновить</button>
+              <button onClick={() => run("devices")}>Устройства</button>
+              <a href="#connect">Инструкция</a>
+            </div>
+            {!s.link && s.status === "active" && (
+              <div className="row">
+                <button onClick={() => run("invite")}>Приглашение</button>
+                <button onClick={() => run("confirm")}>
+                  Проверить переход
+                </button>
+              </div>
+            )}
+            {list[s.id]?.map((d) => (
+              <button
+                key={d.id}
+                onClick={() =>
+                  confirm("Отключить устройство?") && run("remove", d.id)
+                }
+              >
+                {d.name} ×
+              </button>
+            ))}
+            {list[s.id]?.length === 0 && <p>Нет устройств</p>}
+          </article>
+        );
+      })}
+    </>
+  );
+  const body = () => {
+    if (
+      !me &&
+      [
+        "profile",
+        "login",
+        "history",
+        "referral",
+        "settings",
+        "promo",
+        "support",
+        "subscriptions",
+        "buy",
+        "order",
+      ].includes(page)
+    )
+      return login;
+    switch (page) {
+      case "home":
+        return (
+          <>
+            {mini ? (
+              <>
+                <img className="banner" src={img("home")} />
+                <article>
+                  <small>ЛИЧНЫЙ КАБИНЕТ</small>
+                  <h2>{me?.user.name}</h2>
+                  <p>Активных подписок: {active.length}</p>
+                  <a className="primary" href="#plans">
+                    Выбрать тариф <ArrowRight />
+                  </a>
+                </article>
+                <div className="gridLinks">
+                  <Links
+                    items={[
+                      "history",
+                      "promo",
+                      "referral",
+                      "support",
+                      "news",
+                      "settings",
+                    ]}
+                  />
+                </div>
+              </>
+            ) : (
+              <>
+                <section className="hero">
+                  <div>
+                    <small>SBAVPN &nbsp; / &nbsp; VPN-СЕРВИС</small>
+                    <h1>
+                      Ваш VPN.
+                      <br />
+                      <span>Ваши правила.</span>
+                    </h1>
+                    <p>
+                      Выберите срок и количество устройств. Управляйте подпиской
+                      на сайте и в Telegram с одного аккаунта.
+                    </p>
+                    <div className="row">
+                      <a className="primary" href="#plans">
+                        Выбрать тариф <ArrowUpRight />
+                      </a>
+                      <a href="#connect">
+                        Как подключиться <ArrowRight />
+                      </a>
+                    </div>
+                  </div>
+                  <div className="metal">
+                    <img src={img("orbit")} />
+                    <img src={img("logo")} />
+                  </div>
+                </section>
+                {features}
+                <h2>Тарифы</h2>
+                {cards}
+              </>
+            )}
+          </>
+        );
+      case "plans":
+        return cards;
+      case "about":
+        return features;
+      case "buy":
+        if (!choice) return cards;
+        return (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              B(true);
+              try {
+                const result = await api("order?preview=" + !quote, {
+                  quote: quote?.quote || "",
+                  tid: choice.id,
+                  method,
+                  code,
+                  renew: choice.renew,
+                });
+                if (!quote) Q(result);
+                else {
+                  S(result);
+                  go("order");
+                  K("");
+                  Q(null);
+                }
+              } catch (e) {
+                Q(null);
+                E(e.message);
+              } finally {
+                B(false);
+              }
+            }}
+          >
+            <h2>
+              {choice.name} · {choice.days} дн.
+            </h2>
+            <p>Устройств: {choice.devices}</p>
+            {!choice.trial && (
+              <>
+                <select
+                  value={method}
+                  required
+                  onChange={(e) => {
+                    F(e.target.value);
+                    Q(null);
+                  }}
+                >
+                  {Object.keys(choice.prices).map((m) => (
+                    <option key={m} value={m}>
+                      {labels[m]}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  placeholder="Промокод"
+                  value={code}
+                  onChange={(e) => {
+                    K(e.target.value);
+                    Q(null);
+                  }}
+                />
+              </>
+            )}
+            {quote && (
+              <h3>
+                Итого: {money(quote.amount, quote.currency)} · +{quote.extra}{" "}
+                дн.
+              </h3>
+            )}
+            <button className="primary">
+              {quote ? "Оформить заказ" : "Рассчитать стоимость"}
+            </button>
+            <a href="#terms">Условия использования</a>
+          </form>
+        );
+      case "order":
+        if (!order?.ref)
+          return <a href="#history">Открыть историю платежей →</a>;
+        return (
+          <article>
+            {order?.number && <small>ЗАКАЗ № {order.number}</small>}
+            <h2>{labels[order?.status] || "Проверяем заказ…"}</h2>
+            {order?.name && (
+              <h3>
+                {order.name} · {money(order.amount, order.currency)}
+              </h3>
+            )}
+            {order?.status === "pending" && (
+              <p>
+                {order.expires * 1000 < Date.now()
+                  ? "Время оплаты истекло. Проверяем итоговый статус."
+                  : order.url
+                    ? "Счёт доступен до " +
+                      new Date(order.expires * 1000).toLocaleTimeString("ru")
+                    : "Готовим счёт. Статус обновится автоматически."}
+              </p>
+            )}
+            {order?.status === "paid" && (
+              <p>
+                Платёж получен. Повторно оплачивать заказ не нужно. После
+                активации вы получите сообщение в Telegram.
+              </p>
+            )}
+            {order?.status === "issued" && (
+              <a className="primary" href="#connect">
+                Подключить устройство
+              </a>
+            )}
+            {order?.status && order.status !== "issued" && (
+              <a href="#support">Помощь с заказом →</a>
+            )}
+            {order?.url && (
+              <button
+                className="primary"
+                onClick={() =>
+                  mini
+                    ? tg().openInvoice(order.url)
+                    : location.assign(order.url)
+                }
+              >
+                Перейти к оплате
+              </button>
+            )}
+            <a href="#subscriptions">Мои подписки →</a>
+          </article>
+        );
+      case "profile":
+        return (
+          <article>
+            <small>
+              ID {me.user.tg} · С {dt(me.user.created)} · Аккаунт активен
+            </small>
+            <h2>{me.user.name}</h2>
+            <p>
+              Активных подписок: {active.length} · Бонусы: {me.user.bonus}
+            </p>
+            <div className="gridLinks">
+              <Links
+                items={[
+                  "subscriptions",
+                  "plans",
+                  "history",
+                  "referral",
+                  "promo",
+                  "support",
+                  "settings",
+                  "news",
+                ]}
+              />
+            </div>
+            {!mini && <button onClick={logout}>Выйти</button>}
+          </article>
+        );
+      case "history":
+        return me.orders.length ? (
+          me.orders.map((o) => (
+            <button
+              key={o.id}
+              onClick={() => {
+                S(o);
+                go("order");
+              }}
+            >
+              #{o.id} · {dt(o.created)} · {money(o.amount, o.currency)} ·{" "}
+              {labels[o.status]} <ChevronRight />
+            </button>
+          ))
+        ) : (
+          <p>Покупок пока нет</p>
+        );
+      case "subscriptions":
+        return subscriptions;
+      case "connect":
+        return (
+          <>
+            {me && subscriptions}
+            {instruction}
+          </>
+        );
+      case "support":
+        return (
+          <>
+            <Ticket i={0} reload={reload} />
+            {me.tickets.map((t) => (
+              <details key={t.id}>
+                <summary>
+                  #{t.id} · {t.category} · {t.closed ? "Закрыто" : "Открыто"}
+                </summary>
+                <Ticket i={t.id} reload={reload} closed={t.closed} />
+              </details>
+            ))}
+          </>
+        );
+      case "referral":
+        return (
+          <article>
+            <h3>
+              Приглашено: {me.invited} · Бонусы: {me.user.bonus}
+            </h3>
+            <p>{me.ref}</p>
+            {me.minimum > 0 && (
+              <>
+                <p>Минимум для заявки: {me.minimum}</p>
+                <button
+                  disabled={me.user.bonus < me.minimum}
+                  onClick={async () => {
+                    if (
+                      confirm(
+                        "Зарезервировать весь баланс для выплаты через поддержку?",
+                      )
+                    ) {
+                      await api("payout", {});
+                      await reload();
+                      go("support");
+                    }
+                  }}
+                >
+                  Запросить выплату
+                </button>
+              </>
+            )}
+            <button onClick={() => copy(me.ref)}>Скопировать ссылку</button>
+          </article>
+        );
+      case "promo":
+        return (
+          <article>
+            <p>{me.codes.join(" · ") || "Введите код при оформлении заказа"}</p>
+            <input
+              placeholder="Промокод"
+              value={code}
+              onChange={(e) => {
+                K(e.target.value);
+                Q(null);
+              }}
+            />
+            <a href="#plans">Выбрать тариф →</a>
+          </article>
+        );
+      case "settings":
+        return (
+          <>
+            <article>
+              <h3>Уведомления</h3>
+              {["alerts", "marketing"].map((k) => (
+                <button
+                  key={k}
+                  onClick={async () => {
+                    const v = { ...me.user, [k]: !me.user[k] };
+                    await api(
+                      "preferences?alerts=" +
+                        v.alerts +
+                        "&marketing=" +
+                        v.marketing,
+                      {},
+                    );
+                    await reload();
+                  }}
+                >
+                  {k === "alerts"
+                    ? "Напоминания о сроке"
+                    : "Рекламные сообщения"}{" "}
+                  · {me.user[k] ? "Вкл" : "Выкл"}
+                </button>
+              ))}
+            </article>
+            <SessionList />
+          </>
+        );
+      case "server":
+        return (
+          <article>
+            {network
+              ? network.available
+                ? "Доступно серверов: " +
+                  network.servers_up +
+                  " / " +
+                  network.servers_total
+                : "Нет данных"
+              : "Загрузка…"}
+          </article>
+        );
+      case "contacts":
+        return (
+          <article>
+            <a href={"https://t.me/" + (pub.support || pub.bot)}>
+              Telegram · @{pub.support || pub.bot}
+            </a>
+            <p>{content.contacts}</p>
+          </article>
+        );
+      case "faq":
+        return (
+          <>
+            <details>
+              <summary>Как войти?</summary>Отправьте /login боту и введите код
+              на сайте.
+            </details>
+            <details>
+              <summary>Где найти ссылку?</summary>Откройте «Подписки» после
+              активации заказа.
+            </details>
+            <details>
+              <summary>
+                Что делать, если оплата прошла, но подписки нет?
+              </summary>
+              Проверьте историю платежей. Сообщите номер заказа поддержке, не
+              оплачивайте его повторно.
+            </details>
+          </>
+        );
+      default:
+        return (
+          <article>
+            <p>{content[page] || "Информация ещё не опубликована."}</p>
+          </article>
+        );
+    }
+  };
+  return (
+    <div className={mini ? "mini" : ""}>
+      {toast}
+      <main>
+        {!mini && (
+          <header>
+            {brand}
+            <nav className={open ? "show" : ""}>
+              <Links items={["about", "plans", "connect", "faq", "support"]} />
+            </nav>
+            <a className="pill" href="#profile">
+              <User /> Кабинет
+            </a>
+            <button className="hamb" onClick={() => O(!open)}>
+              {open ? <X /> : <Menu />}
+            </button>
+          </header>
+        )}
+        <div key={page} className="enter">
+          {page !== "home" && (
+            <>
+              {pub.images[banner] && (
+                <img className="banner" src={img(banner)} />
+              )}
+              <h2>{titles[page]}</h2>
+            </>
+          )}
+          {body()}
+        </div>
+        {!mini && (
+          <footer>
+            {brand}
+            <Links items={["contacts", "privacy", "terms", "refund", "news"]} />
+          </footer>
+        )}
+      </main>
+      {mini && (
+        <nav className="bottom">
+          {[House, Layers, Power, User].map((Icon, i) => {
+            const k = ["home", "subscriptions", "connect", "profile"][i];
+            return (
+              <button
+                key={k}
+                className={page === k ? "on" : ""}
+                onClick={() => go(k)}
+              >
+                <Icon />
+                {i === 3 ? "Профиль" : titles[k]}
+              </button>
+            );
+          })}
+        </nav>
+      )}
+    </div>
+  );
+}
+function mount() {
+  createRoot(document.getElementById("root")!).render(<App />);
+}
+if (mini) {
+  const s = document.createElement("script");
+  s.src = "https://telegram.org/js/telegram-web-app.js";
+  s.onload = mount;
+  s.onerror = mount;
+  document.head.appendChild(s);
+} else mount();
