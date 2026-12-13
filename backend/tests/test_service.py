@@ -999,7 +999,7 @@ async def test_inner_buttons_and_text(monkeypatch):
             )
             if key == "plan:1":
                 assert "&lt;test&gt; &amp;" in caption
-                assert rows[-2][0].callback_data == "buy"
+                assert rows[-2][0].callback_data == "term:30"
         await cache.set("promo:" + str(u.id), "invalid", ex=30)
         section, caption, rows = await page(d, u, "plan:1")
         assert section == "promo" and "не подходит" in caption
@@ -1113,7 +1113,7 @@ async def test_catalog_cli(monkeypatch):
                     b
                     for r in (await page(d, u, "buy"))[2]
                     for b in r
-                    if (b.callback_data or "").startswith("plan:")
+                    if (b.callback_data or "").startswith(("plan:", "terms"))
                 ]
             )
             == 2
@@ -1414,3 +1414,133 @@ async def test_sandbox_simulate(monkeypatch):
         await c.advance("s", 700)
     with pytest.raises(HTTPException):
         await c.call("subscriptions", "POST", {}, simulate="slow")
+
+
+async def test_storefront_lifetime(monkeypatch):
+    from bot.storefront import activation
+    from scripts.tariffs import setup as publish
+
+    monkeypatch.setenv("ADMIN_IDS", "1")
+    monkeypatch.setenv("VPN_API_KEY", "fake_live")
+    async with db.begin() as d:
+        u = await register(d, 1, "Owner")
+    life = dict(
+        available=True,
+        plan_uuid="forever",
+        name="Навсегда",
+        devices=15,
+        limited_traffic_bytes=75 * 2**30,
+        price_minor=999,
+    )
+    monkeypatch.setattr(
+        hexapi, "plans", AsyncMock(return_value=dict(plans=[], lifetime=life))
+    )
+    monkeypatch.setattr(
+        hexapi, "balance", AsyncMock(return_value=dict(spendable_minor=2000))
+    )
+    await publish(markup=30)
+    life["price_minor"] = 1001
+    await publish(markup=30)
+    async with db.begin() as d:
+        _, text, rows = await page(d, u, "buy")
+        assert "Навсегда" in text and rows[0][0].callback_data == "term:0"
+        _, text, rows = await page(d, u, "term:0")
+        assert "75 ГБ" in text and "1001 ⭐" in text
+        _, text, rows = await page(d, u, rows[0][0].callback_data)
+        assert "Навсегда" in text
+        await page(d, u, rows[0][0].callback_data)
+        o = await one(d, orders)
+        assert (
+            o.amount == 1001
+            and o.snapshot["vpn_request"]["body"]["max_charge_minor"] == 1001
+        )
+        assert "managed_devices" not in o.snapshot["vpn_request"]["body"]
+        await add(
+            d,
+            subs,
+            uid=u.id,
+            tid=o.tid,
+            remote="forever",
+            status="active",
+            end=4102444800,
+            devices=15,
+            link=seal("https://example.invalid/s"),
+        )
+        s = await one(d, subs)
+        text, buttons = activation(s, await one(d, tariffs), False)
+        assert "2100" not in text and buttons[0][0].url
+        _, text, rows = await page(d, u, "sub:1")
+        assert "2100" not in text and not any(
+            b.text == "Продлить" for row in rows for b in row
+        )
+        with pytest.raises(HTTPException):
+            await checkout(d, u.id, o.tid, "stars", "mini", renew=s.id)
+
+
+async def test_storefront_term(monkeypatch):
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+        await add(
+            d,
+            tariffs,
+            name="Премиум",
+            plan="p2",
+            days=30,
+            devices=15,
+            traffic=30 * 2**30,
+            prices={"stars": 200},
+            discount=10,
+            enabled=True,
+        )
+        _, _, buttons = await page(d, u, "buy")
+        assert buttons[0][0].callback_data == "terms"
+        _, _, buttons = await page(d, u, "terms")
+        _, body, buttons = await page(d, u, buttons[0][0].callback_data)
+        assert "30 ГБ" in body and "180 ⭐" in body
+        assert (
+            buttons[1][0].style == "primary" and buttons[-2][0].callback_data == "terms"
+        )
+
+
+async def test_trial_card(monkeypatch):
+    from scripts.tariffs import setup as publish
+
+    monkeypatch.setenv("ADMIN_IDS", "42")
+    async with db.begin() as d:
+        u = await register(d, 42, "Owner")
+    trial = dict(
+        available=True, plan_uuid="trial", days=3, devices=1, traffic_limit_bytes=2**30
+    )
+    monkeypatch.setattr(
+        hexapi, "plans", AsyncMock(return_value=dict(plans=[], trial=trial))
+    )
+    await publish(markup=30, include_trial=True)
+    async with db.begin() as d:
+        _, text, buttons = await page(d, u, "buy")
+        assert "Пробный доступ" in text
+        _, _, preview = await page(d, u, buttons[0][0].callback_data)
+        await page(d, u, preview[0][0].callback_data)
+        o = await one(d, orders)
+        assert not o.amount
+        monkeypatch.setattr(
+            hexapi,
+            "issue",
+            AsyncMock(
+                return_value=dict(
+                    subscription_id="s",
+                    status="active",
+                    end_date="2032-01-01T00:00:00Z",
+                    devices=1,
+                    subscription_url="https://example.invalid/s",
+                )
+            ),
+        )
+        await fulfill(d, o)
+        section, caption, rows = await page(d, u, "order:" + o.ref)
+        assert (
+            section == "active"
+            and "Пробный период активирован" in caption
+            and "1 ГБ" in caption
+        )
+        assert rows[0][0].url and rows[2][0].web_app
+        assert "Пробный доступ" not in (await page(d, u, "buy"))[1]

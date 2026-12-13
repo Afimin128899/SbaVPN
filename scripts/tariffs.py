@@ -20,7 +20,7 @@ def stars_price(cents, markup):
     return price
 
 
-async def setup(ask=input, *, markup=None):
+async def setup(ask=input, *, markup=None, include_trial=False):
     owner = env("ADMIN_IDS", "").split(",")[0].strip()
     require(owner.isdigit(), "Укажите Telegram ID владельца первым в ADMIN_IDS.")
     async with db.begin() as d:
@@ -28,7 +28,7 @@ async def setup(ask=input, *, markup=None):
         require(
             u and not u.blocked, "Отправьте /start боту с первого аккаунта ADMIN_IDS."
         )
-        plans = await import_catalog(d)
+        plans = await import_catalog(d, reprice=markup is not None)
         await add(d, audit, uid=u.id, action="cli_import", target=str(len(plans)))
     print("Подходящих предложений HexPartners:", len(plans))
     if markup is None:
@@ -42,7 +42,11 @@ async def setup(ask=input, *, markup=None):
     selected = []
     for t in sorted(plans, key=lambda t: (not t["trial"], t["days"], t["devices"])):
         if markup is not None:
-            if t["trial"] or t["discount"] or (not t["enabled"] and t["prices"]):
+            if (
+                (t["trial"] and not include_trial)
+                or t["discount"]
+                or (not t["enabled"] and t["prices"])
+            ):
                 print(
                     "Пропуск пробного, скидочного или ранее отключённого тарифа:",
                     t["id"],
@@ -51,10 +55,12 @@ async def setup(ask=input, *, markup=None):
         elif t["enabled"] or t["prices"] or t["discount"]:
             print("Уже настроен, пропускаем:", t["id"], t["name"])
             continue
-        label = f"#{t['id']} {t['name']} · {t['days']} дн. · {t['devices']} устр."
-        print(label, f"· себестоимость ${t['cost'] // 100}.{t['cost'] % 100:02d}")
+        period = f"{t['days']} дн." if t["days"] else "Навсегда"
+        label = f"#{t['id']} {t['name']} · {period} · {t['devices']} устр."
+        cost = t.get("quoted_cost", t["cost"])
+        print(label, f"· себестоимость ${cost // 100}.{cost % 100:02d}")
         if markup is not None:
-            selected.append((t, label, stars_price(t["cost"], markup)))
+            selected.append((t, label, 0 if t["trial"] else stars_price(cost, markup)))
             continue
         while True:
             value = (
@@ -102,12 +108,16 @@ async def setup(ask=input, *, markup=None):
         return
     async with db.begin() as d:
         for t, _, price in selected:
+            cost = t.pop("quoted_cost", t["cost"])
             current = await one(d, tariffs, tariffs.c.id == t["id"], lock=True)
             require(
                 current and dict(current) == t, "Тариф изменился. Повторите настройку."
             )
             data = dict(
-                t, enabled=True, prices={**t["prices"], "stars": price} if price else {}
+                t,
+                cost=cost,
+                enabled=True,
+                prices={**t["prices"], "stars": price} if price else {},
             )
             await act("tariffs", Action(id=t["id"], data=data), d, u)
         if paid:
@@ -123,8 +133,13 @@ if __name__ == "__main__":
             type=int,
             help="Сразу опубликовать платные тарифы Stars с указанной наценкой в процентах",
         )
+        parser.add_argument(
+            "--include-trial",
+            action="store_true",
+            help="Вместе с --markup включить доступный пробный тариф",
+        )
         args = parser.parse_args()
-        asyncio.run(setup(markup=args.markup))
+        asyncio.run(setup(markup=args.markup, include_trial=args.include_trial))
     except ProviderError as e:
         raise SystemExit("HexPartners: " + e.code)
     except HTTPException as e:

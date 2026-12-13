@@ -161,7 +161,7 @@ async def checkout(
         if s.transition:
             raise ProviderError("unsupported_for_product")
         require(
-            s.tid == tid and not t.trial and s.status != "frozen",
+            s.tid == tid and t.days > 0 and not t.trial and s.status != "frozen",
             "Продление недоступно",
         )
     if quote and not preview:
@@ -213,6 +213,7 @@ async def checkout(
         require(
             p
             and not t.trial
+            and (t.days > 0 or not p.extra)
             and p.tid in (None, tid)
             and p.uid in (None, uid)
             and (not p.expires or p.expires > now())
@@ -228,6 +229,7 @@ async def checkout(
     snap = dict(
         name=t.name,
         trial=t.trial,
+        lifetime=t.days == 0,
         plan=t.plan,
         remote=s.remote if s else "",
         extra=p.extra if p else 0,
@@ -303,6 +305,15 @@ async def checkout(
             None,
         )
     )
+    if not t.days:
+        lifetime = data.get("lifetime") or {}
+        require(
+            lifetime.get("available") and not t.trial,
+            "Бессрочная подписка временно недоступна",
+        )
+        plan = dict(
+            lifetime, days=0, traffic_limit_bytes=lifetime["limited_traffic_bytes"]
+        )
     require(
         plan
         and plan["plan_uuid"] == t.plan
@@ -327,7 +338,7 @@ async def checkout(
         if (await hexapi.balance())["spendable_minor"] < cost:
             raise ProviderError("insufficient_balance")
         require(
-            cost == t.cost,
+            cost <= t.cost if not t.days else cost == t.cost,
             "Продажи временно приостановлены",
             503,
         )

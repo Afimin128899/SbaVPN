@@ -563,11 +563,11 @@ function App() {
             }}
           >
             <option value="0">Любой срок</option>
-            {Array.from(new Set<number>(plans.map((t) => t.days)))
+            {Array.from(new Set<number>(plans.map((t) => t.days || -1)))
               .sort((a, b) => a - b)
               .map((n) => (
                 <option key={n} value={n}>
-                  {n} дн.
+                  {n === -1 ? "Навсегда" : n + " дн."}
                 </option>
               ))}
           </select>
@@ -580,7 +580,7 @@ function App() {
             {Array.from(
               new Set<number>(
                 plans
-                  .filter((t) => !duration || duration === t.days)
+                  .filter((t) => !duration || duration === (t.days || -1))
                   .map((t) => t.devices),
               ),
             ).map((n) => (
@@ -595,7 +595,7 @@ function App() {
         {plans
           .filter(
             (t) =>
-              (!duration || duration === t.days) &&
+              (!duration || duration === (t.days || -1)) &&
               (!seats || seats === t.devices),
           )
           .map((t) => {
@@ -603,7 +603,7 @@ function App() {
             return (
               <article key={t.id}>
                 <small>
-                  {t.days} ДНЕЙ · {t.devices} УСТР.
+                  {t.days ? t.days + " ДНЕЙ" : "НАВСЕГДА"} · {t.devices} УСТР.
                 </small>
                 <h2>{t.name}</h2>
                 <p>{t.description}</p>
@@ -751,8 +751,15 @@ function App() {
             </small>
             <h2>{s.name}</h2>
             <p>
-              {dt(s.created)} — {dt(s.end)} ·{" "}
-              {Math.max(0, Math.ceil((s.end - Date.now() / 1000) / 86400))} дн.
+              {!s.days ? (
+                "Без срока окончания"
+              ) : (
+                <>
+                  {dt(s.created)} — {dt(s.end)} ·{" "}
+                  {Math.max(0, Math.ceil((s.end - Date.now() / 1000) / 86400))}{" "}
+                  дн.
+                </>
+              )}
             </p>
             <p>
               Устройства: {s.devices} · Трафик: {(s.used / 2 ** 30).toFixed(2)}{" "}
@@ -772,18 +779,21 @@ function App() {
               </>
             )}
             <div className="row">
-              {!s.trial && !s.transition && s.status !== "frozen" && (
-                <button
-                  onClick={() =>
-                    pick(
-                      plans.find((t) => t.id === s.tid),
-                      s.id,
-                    )
-                  }
-                >
-                  Продлить
-                </button>
-              )}
+              {!!s.days &&
+                !s.trial &&
+                !s.transition &&
+                s.status !== "frozen" && (
+                  <button
+                    onClick={() =>
+                      pick(
+                        plans.find((t) => t.id === s.tid),
+                        s.id,
+                      )
+                    }
+                  >
+                    Продлить
+                  </button>
+                )}
               <button onClick={() => run("sync")}>Обновить</button>
               <button onClick={() => run("devices")}>Устройства</button>
               <a href="#connect">Инструкция</a>
@@ -934,7 +944,7 @@ function App() {
             }}
           >
             <h2>
-              {choice.name} · {choice.days} дн.
+              {choice.name} · {choice.days ? choice.days + " дн." : "Навсегда"}
             </h2>
             <p>Устройств: {choice.devices}</p>
             {!choice.trial && (

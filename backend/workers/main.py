@@ -12,7 +12,7 @@ from aiogram.types import FSInputFile, InlineKeyboardButton, InlineKeyboardMarku
 from fastapi import HTTPException
 from sqlalchemy import delete, func, select
 
-from backend.assets import root
+from backend.assets import manifest, root
 from backend.backup import KIND, export_loop
 from backend.core import (
     add,
@@ -25,7 +25,6 @@ from backend.core import (
     now,
     one,
     require,
-    reveal,
 )
 from backend.integrations.hexpartners import ProviderError, api_key, hexapi, sandbox
 from backend.integrations.payments import adapters
@@ -50,13 +49,16 @@ from backend.schema import (
     rewards,
     sessions,
     subs,
+    tariffs,
     users,
 )
 from backend.wallet import refresh_rate
 from bot import icons
+from bot.storefront import activation
 
 
 async def deliver(d, bot, j):
+    card = None
     ads = j.kind == "ad"
     obj = await one(
         d, deliveries if ads else notes, (deliveries if ads else notes).c.id == j.target
@@ -83,11 +85,14 @@ async def deliver(d, bot, j):
             s = await one(d, subs, subs.c.id == int(sid), subs.c.uid == u.id)
             if not s or s.end != int(end) or s.status == "frozen":
                 return
-            from backend.schema import tariffs
 
             t = await one(d, tariffs, tariffs.c.id == s.tid)
             can_renew = (
-                t.enabled and not t.trial and not s.transition and "stars" in t.prices
+                t.enabled
+                and t.days
+                and not t.trial
+                and not s.transition
+                and "stars" in t.prices
             )
             kb = InlineKeyboardMarkup(
                 inline_keyboard=[
@@ -104,13 +109,13 @@ async def deliver(d, bot, j):
         if obj.key.startswith("issue:"):
             o = await one(d, orders, orders.c.ref == obj.key[6:])
             s = await owned(d, u.id, o.issued)
-            if s.link and not s.transition and s.status == "active":
-                kb = InlineKeyboardMarkup(
-                    inline_keyboard=[
-                        [InlineKeyboardButton(text="Подключиться", url=reveal(s.link))],
-                        [InlineKeyboardButton(text="Инструкция", callback_data="help")],
-                    ]
-                )
+            t = await one(d, tariffs, tariffs.c.id == s.tid)
+            if s.status == "active" and s.end > now():
+                caption, rows = activation(s, t, o.renew)
+                card = root / (await manifest(d))["active"]
+                kb = InlineKeyboardMarkup(inline_keyboard=rows)
+            else:
+                return
     await asyncio.sleep(0.065)
     if not await cache.set(f"send:{u.id}", 1, nx=True, ex=1):
         raise ProviderError("telegram_limit", 2)
@@ -118,7 +123,25 @@ async def deliver(d, bot, j):
 
     async def send(rows, custom):
         markup = InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
-        if ads and b.image:
+        if card:
+            key = f"photo:{bot.id}:{card.name}:{card.stat().st_mtime_ns}"
+            cached = await cache.get(key)
+            try:
+                sent = await bot.send_photo(
+                    u.tg,
+                    cached or FSInputFile(card),
+                    caption=caption,
+                    reply_markup=markup,
+                )
+            except TelegramBadRequest as exc:
+                if not cached or "file" not in exc.message.lower():
+                    raise
+                sent = await bot.send_photo(
+                    u.tg, FSInputFile(card), caption=caption, reply_markup=markup
+                )
+            if sent.photo:
+                await cache.set(key, sent.photo[-1].file_id)
+        elif ads and b.image:
             await bot.send_photo(
                 u.tg, FSInputFile(root / b.image), caption=b.body, reply_markup=markup
             )

@@ -60,6 +60,8 @@ async def load_icons(bot, owner=None):
 
 actions = dict(
     buy="crown",
+    terms="clock",
+    term="layers",
     subscriptions="key",
     balance="wallet",
     promo="promo",
@@ -103,6 +105,10 @@ def decorate(rows, custom=True):
                 if b.text == "Подключиться"
                 else "bell"
             )
+        if b.callback_data == "term:0":
+            key = "infinity"
+        if b.text.startswith("Подключить VPN"):
+            key = "signal"
         if b.text == "Продлить":
             key = "arrows"
         if b.text == "Активировать":

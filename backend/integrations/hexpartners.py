@@ -34,7 +34,7 @@ def purchase(ref, uid, cost, snapshot, telegram=None):
             path += "/trial"
         else:
             body["plan_uuid"] = snapshot["plan"]
-            if not sandbox():
+            if not sandbox() and not snapshot.get("lifetime"):
                 body["managed_devices"] = True
     if not snapshot["trial"]:
         body["max_charge_minor"] = cost

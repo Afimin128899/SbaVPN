@@ -50,6 +50,7 @@ from backend.sales import (
 from backend.schema import orders, refs, subs, tariffs, users
 from backend.wallet import summary
 from bot import icons
+from bot.storefront import activation, details, period, shop, traffic
 
 dp = Dispatcher()
 commands = dict(
@@ -173,7 +174,7 @@ async def page(d, u, key):
         )
         for s in await rows(
             d,
-            select(subs, tariffs.c.name)
+            select(subs, tariffs.c.name, tariffs.c.days)
             .join(tariffs)
             .where(subs.c.uid == u.id)
             .order_by(subs.c.id.desc())
@@ -188,7 +189,7 @@ async def page(d, u, key):
             }.get(s["status"], "Проверить")
             row(
                 button(
-                    f"{s['name']} · {date(s['end'])} · {status}",
+                    f"{s['name']} · {date(s['end']) if s['days'] else 'Навсегда'} · {status}",
                     "sub:" + str(s["id"]),
                 )
             )
@@ -224,7 +225,12 @@ async def page(d, u, key):
             "expired": "Истекла",
             "frozen": "Приостановлена",
         }.get(s.status, "Уточните статус в поддержке")
-        text = f"{t.name} · {status}\n{date(s.created)} — {date(s.end)} · {max(0, (s.end - now() + 86399) // 86400)} дн.\nУстройств: {s.devices} · Расход: {s.used} Б"
+        until = (
+            "Без срока окончания"
+            if not t.days
+            else f"До {date(s.end)} · {max(0, (s.end - now() + 86399) // 86400)} дн."
+        )
+        text = f"{t.name} · {status}\n{until}\nУстройств · {s.devices}\nЛимитный трафик · {traffic(t.traffic)}"
         if s.transition:
             text += "\n\nЗавершите переход на новую сеть. В разделе устройств получите приглашение, импортируйте ссылку в VPN-клиент, обновите профиль и нажмите «Проверить переход»."
         if s.link and not s.transition and s.status == "active" and s.end > now():
@@ -233,7 +239,7 @@ async def page(d, u, key):
             row(B(text="Подключиться", url=link))
             if len(link) <= 256:
                 row(B(text="Скопировать ссылку", copy_text=CopyTextButton(text=link)))
-        if not t.trial and not s.transition and s.status != "frozen":
+        if t.days and not t.trial and not s.transition and s.status != "frozen":
             row(button("Продлить", f"plan:{t.id}:{s.id}"))
         row(
             mini("QR, устройства и инструкция", "connect"),
@@ -244,22 +250,25 @@ async def page(d, u, key):
         s = await owned(d, u.id, int(args[0]), True)
         await edit(d, subs, s.id, **subvalues(await hexapi.info(s.remote)))
         return await page(d, u, "sub:" + args[0])
-    elif p == "buy":
-        text = "Выберите подписку\n\nСрок и количество устройств указаны для каждого тарифа. Перед оплатой можно применить промокод."
-        for t in await catalog(d, "mini"):
-            if t["trial"] or "stars" in t["prices"]:
-                price = (
-                    "Пробный"
-                    if t["trial"]
-                    else str(t["prices"]["stars"] * (100 - t["discount"]) // 100)
-                    + " ⭐"
-                )
-                row(
-                    button(
-                        f"{t['name']} · {t['days']} дн. · {t['devices']} устр. · {price}",
-                        "plan:" + str(t["id"]),
+    elif p in ("buy", "terms", "term"):
+        plans = await catalog(d, "mini")
+        if any(t["trial"] for t in plans):
+            used = set(await d.scalars(select(subs.c.tid).where(subs.c.uid == u.id)))
+            used.update(
+                await d.scalars(
+                    select(orders.c.tid).where(
+                        orders.c.uid == u.id, orders.c.status.in_(["paid", "issued"])
                     )
                 )
+            )
+            plans = [t for t in plans if not t["trial"] or t["id"] not in used]
+        if key == "term:0":
+            icon = "infinity"
+        choice = None if p == "buy" else "terms" if p == "terms" else int(args[0])
+        title, text, buttons, back = shop(plans, choice)
+        if p != "buy" and not buttons:
+            return await page(d, u, "buy")
+        p = "buy"
         if not buttons:
             text = "Сейчас нет доступных тарифов для Telegram. Если вы уже оплатили подписку, проверьте историю платежей или напишите в поддержку."
             row(button("Помощь с оплатой", "paysupport"))
@@ -293,7 +302,14 @@ async def page(d, u, key):
             await cache.delete("promo:" + str(u.id))
             return await page(d, u, "order:" + v["ref"])
         t = await one(d, tariffs, tariffs.c.id == tid)
-        text = f"{t.name} · {t.days} дн. · {t.devices} устр.\n{t.description[:400]}\nИтого: {v['amount']} ⭐ · Доп. дней: {v['extra']}"
+        if not t.trial:
+            back = f"term:{t.days}"
+        text = f"{t.name} · {period(t.days)}\n{details(t)}"
+        if t.description:
+            text += "\n\n" + t.description[:350]
+        if v["extra"]:
+            text += f"\nДополнительных дней · {v['extra']}"
+        text += f"\n\nИтого · {v['amount']} ⭐" if v["amount"] else "\n\nБесплатно"
         row(
             button(
                 "Оплатить Stars" if v["amount"] else "Активировать",
@@ -310,17 +326,30 @@ async def page(d, u, key):
             if v["amount"]
             else "\n\nОплата не требуется. Нажмите «Активировать», чтобы оформить подписку."
         )
-        row(
-            button(
-                "Изменить промокод" if code else "Промокод", f"promo:{tid}:{renew or 0}"
+        if not t.trial:
+            row(
+                button(
+                    "Изменить промокод" if code else "Промокод",
+                    f"promo:{tid}:{renew or 0}",
+                )
             )
-        )
         if code:
             row(button("Убрать промокод", f"clear:{tid}:{renew or 0}"))
         p = "renew" if renew else "plans"
     elif p == "order":
         o = await one(d, orders, orders.c.ref == args[0], orders.c.uid == u.id)
         require(o)
+        if o.status == "issued" and o.issued:
+            s = await owned(d, u.id, o.issued)
+            if s.status == "active" and s.end > now():
+                t = await one(d, tariffs, tariffs.c.id == s.tid)
+                body, actions = activation(s, t, o.renew)
+                heading, _, rest = body.partition("\n\n")
+                return (
+                    "active",
+                    f"{icons.glyph('check')} <b>{escape(heading)}</b>\n\n{escape(rest)}",
+                    actions,
+                )
         text = {
             "pending": "Готовим счёт. Обновите статус через несколько секунд.",
             "issued": "Подписка активирована. Откройте «Подписки», выберите тариф и скопируйте личную ссылку для подключения.",
@@ -538,7 +567,7 @@ async def click(q: CallbackQuery):
         await route(q.message, q.from_user, q.data or "menu", True)
 
 
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 
 
 def is_admin(m):

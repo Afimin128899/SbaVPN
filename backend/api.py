@@ -155,6 +155,7 @@ async def profile(d, u):
             subs.c.transition,
             tariffs.c.name,
             tariffs.c.trial,
+            tariffs.c.days,
         )
         .join(tariffs)
         .where(subs.c.uid == u.id)

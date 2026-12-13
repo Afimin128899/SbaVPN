@@ -220,7 +220,7 @@ class Plan(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     description: str = ""
     plan: str
-    days: int = Field(gt=0)
+    days: int = Field(ge=0)
     devices: int = Field(gt=0)
     traffic: int = Field(0, ge=0)
     cost: int = Field(ge=0)
@@ -284,10 +284,15 @@ async def act(op: str, b: Action, d=D, u=A):
                     for m, p in x.prices.items()
                 )
             )
-            require(not x.trial or x.cost == 0)
+            require(not x.trial or (x.days > 0 and x.cost == 0))
             if i:
                 old = await one(d, tariffs, tariffs.c.id == i)
-                require(old and old.plan == x.plan and old.trial == x.trial)
+                require(
+                    old
+                    and old.plan == x.plan
+                    and old.trial == x.trial
+                    and bool(old.days) == bool(x.days)
+                )
         else:
             x = Promo(**v)
             x.code = x.code.upper()
@@ -372,21 +377,28 @@ async def act(op: str, b: Action, d=D, u=A):
     return {"id": i}
 
 
-async def import_catalog(d):
+async def import_catalog(d, *, reprice=False):
     """Import drafts; only return plans still matching current supplier terms."""
     data = await hexapi.plans()
     trial = data.get("trial") or {}
     available = []
-    for p in data["plans"] + ([trial] if trial.get("available") else []):
+    lifetime = data.get("lifetime") or {}
+    for p in (
+        data["plans"]
+        + ([trial] if trial.get("available") else [])
+        + ([lifetime] if lifetime.get("available") else [])
+    ):
         free = p is trial
-        if not free and not p["managed_devices_available"]:
+        if p is not lifetime and not free and not p["managed_devices_available"]:
             continue
         terms = dict(
             plan=p["plan_uuid"],
-            days=p["days"],
+            days=0 if p is lifetime else p["days"],
             devices=p["devices"],
             cost=p.get("price_minor", 0) if free else p["price_minor"],
-            traffic=p.get("traffic_limit_bytes") or 0,
+            traffic=p["limited_traffic_bytes"]
+            if p is lifetime
+            else p.get("traffic_limit_bytes") or 0,
             trial=free,
         )
         t = await one(d, tariffs, tariffs.c.plan == terms["plan"])
@@ -398,6 +410,28 @@ async def import_catalog(d):
                 **terms,
             )
             t = await one(d, tariffs, tariffs.c.id == i)
+        if (
+            p is lifetime
+            and not t.days
+            and not t.trial
+            and (
+                (not t.enabled and not t.prices)
+                or (
+                    reprice
+                    and t.enabled
+                    and not t.discount
+                    and set(t.prices) == {"stars"}
+                    and t.devices == terms["devices"]
+                    and t.traffic == terms["traffic"]
+                )
+            )
+        ):
+            if t.enabled:
+                # The CLI updates the cap and Stars together after locking the row.
+                available.append(dict(t, quoted_cost=terms["cost"]))
+                continue
+            await edit(d, tariffs, t.id, **terms)
+            t = await one(d, tariffs, tariffs.c.id == t.id)
         if all(t[k] == v for k, v in terms.items()) and (not free or t.cost == 0):
             available.append(dict(t))
     return available
