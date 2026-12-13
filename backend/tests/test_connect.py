@@ -27,6 +27,9 @@ async def test_connect_flow(monkeypatch):
     monkeypatch.setattr(cache, "get", AsyncMock(return_value=1))
 
     db = create_async_engine("sqlite+aiosqlite://")
+    monkeypatch.setattr(
+        "backend.connect.resolve_public", AsyncMock(return_value="192.0.2.1")
+    )
     original = seal(UPSTREAM)
     expiry = now() + 3600
     async with db.begin() as d:
@@ -118,7 +121,17 @@ async def test_connect_flow(monkeypatch):
             assert (
                 "location" not in opened.headers and "set-cookie" not in opened.headers
             )
-            assert len(upstream_calls) == 1 and str(upstream_calls[0].url) == UPSTREAM
+            assert len(upstream_calls) == 1
+            outbound = upstream_calls[0]
+            assert (
+                outbound.url.host == "192.0.2.1"
+                and outbound.url.path == urlsplit(UPSTREAM).path
+            )
+            assert (
+                outbound.headers["host"]
+                == outbound.extensions["sni_hostname"]
+                == urlsplit(UPSTREAM).hostname
+            )
             upstream_status = 403
             assert (await client.get(url, headers=device)).status_code == 403
             upstream_status = 302
@@ -163,3 +176,27 @@ async def test_connect_flow(monkeypatch):
     finally:
         app.dependency_overrides.pop(connection, None)
         await db.dispose()
+
+
+@pytest.mark.asyncio
+async def test_reject_private_dns(monkeypatch):
+    import asyncio
+
+    from backend.connect import resolve_public
+
+    for ip in (
+        "127.0.0.1",
+        "169.254.169.254",
+        "10.0.0.1",
+        "::1",
+        "fc00::1",
+        "::ffff:127.0.0.1",
+        "224.0.0.1",
+    ):
+        monkeypatch.setattr(
+            asyncio.get_running_loop(),
+            "getaddrinfo",
+            AsyncMock(return_value=[(0, 0, 0, "", (ip, 443))]),
+        )
+        with pytest.raises(ValueError):
+            await resolve_public("provider.example.invalid")

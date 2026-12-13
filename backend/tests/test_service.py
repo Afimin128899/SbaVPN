@@ -1468,7 +1468,9 @@ async def test_storefront_lifetime(monkeypatch):
         )
         s = await one(d, subs)
         text, buttons = activation(s, await one(d, tariffs), False)
-        assert "2100" not in text and buttons[0][0].web_app.url.endswith("?page=connect&sid=1")
+        assert "2100" not in text and buttons[0][0].web_app.url.endswith(
+            "?page=connect&sid=1"
+        )
         assert buttons[1][0].copy_text.text == "https://example.invalid/s"
         _, text, rows = await page(d, u, "sub:1")
         assert "2100" not in text and not any(
@@ -1562,7 +1564,17 @@ async def test_trial_card(monkeypatch):
             and "Пробный период активирован" in caption
             and "1 ГБ" in caption
         )
-        assert rows[0][0].url and rows[2][0].web_app
+        assert rows[0][0].web_app.url == env("MINI_APP_URL") + "?page=connect&sid=1"
+        assert rows[1][0].copy_text.text == "https://example.invalid/s"
+        assert rows[2][0].callback_data == "buy"
+        assert rows[3][0].callback_data == "subscriptions"
+        monkeypatch.setenv("SUBSCRIPTION_CONNECT_PAGE", "1")
+        monkeypatch.setenv("SUBSCRIPTION_PUBLIC_ORIGIN", "https://vpn.test")
+        monkeypatch.setenv("SUBSCRIPTION_UPSTREAM_HOSTS", "example.invalid")
+        link = (await profile(d, u))["subscriptions"][0]["link"]
+        assert link.startswith("https://vpn.test/api/connect/1/")
+        assert (await page(d, u, "order:" + o.ref))[2][1][0].copy_text.text == link
+        assert (await page(d, u, "sub:1"))[2][0][0].copy_text.text == link
         assert "Пробный доступ" not in (await page(d, u, "buy"))[1]
 
 
@@ -1899,3 +1911,39 @@ async def test_site_pricing_owner_and_invoice_jobs(monkeypatch):
             assert await count(d, orders) == 3
             assert not await count(d, payments)
             assert not await count(d, jobs, jobs.c.kind == "issue")
+
+
+async def test_separate_subscription_gateway(monkeypatch):
+    from backend.gateway import app as gateway
+    from backend.gateway import preflight
+
+    monkeypatch.setenv("SUBSCRIPTION_CONNECT_PAGE", "1")
+    monkeypatch.setenv("SUBSCRIPTION_PUBLIC_ORIGIN", "https://vpn.test")
+    monkeypatch.setenv("SUBSCRIPTION_UPSTREAM_HOSTS", "example.invalid")
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+        await add(
+            d,
+            subs,
+            uid=u.id,
+            tid=1,
+            remote="s",
+            status="active",
+            end=now() + 3600,
+            link=seal("https://example.invalid/private"),
+        )
+        link = (await page(d, u, "sub:1"))[2][0][0].copy_text.text
+    await preflight()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=gateway), base_url="https://vpn.test"
+    ) as c:
+        assert (await c.get("/api/connect/health")).status_code == 204
+        assert (await c.get("/api/me")).status_code == 404
+        assert (await c.get("/api/admin/dashboard")).status_code == 404
+        page_html = (await c.get(link)).text
+        assert "incy://import/" + link in page_html and "Happ" in page_html
+        assert "example.invalid" not in page_html
+    monkeypatch.setenv("SUBSCRIPTION_UPSTREAM_HOSTS", "unlisted.invalid")
+    with pytest.raises(SystemExit) as exc:
+        await preflight()
+    assert "/private" not in str(exc.value)

@@ -1,14 +1,18 @@
 """Private subscription URLs that preserve device binding on the upstream."""
 
 import asyncio
+import base64
 import hmac
+import ipaddress
 import re
+import socket
 from html import escape
+from pathlib import Path
+from secrets import token_urlsafe
 from urllib.parse import urlsplit
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request, Response
-from fastapi.responses import HTMLResponse
 from sqlalchemy import select
 
 from backend.auth import D
@@ -108,15 +112,67 @@ def connect_url(sid, encrypted_link):
     return f"{public}/api/connect/{sid}/{token_for(sid, url)}"
 
 
+_LANDING = (
+    Path(__file__)
+    .with_name("connect.html")
+    .read_text()
+    .replace(
+        "__LOGO__", base64.b64encode(Path("assets/28_logo.png").read_bytes()).decode()
+    )
+)
+
+
+def landing(link):
+    nonce = token_urlsafe()
+    policy = (
+        "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; "
+        f"img-src data:; style-src 'nonce-{nonce}'; script-src 'nonce-{nonce}'"
+    )
+    return Response(
+        _LANDING.replace("__NONCE__", nonce).replace("__LINK__", link),
+        media_type="text/html",
+        headers={**PRIVATE, "Content-Security-Policy": policy},
+    )
+
+
+async def resolve_public(host):
+    addresses = await asyncio.get_running_loop().getaddrinfo(
+        host, 443, type=socket.SOCK_STREAM
+    )
+    ips = [ipaddress.ip_address(row[4][0]) for row in addresses]
+    if not ips or any(
+        not ip.is_global
+        or ip.is_multicast
+        or ip.is_reserved
+        or (ip.version == 6 and (ip.ipv4_mapped or ip.sixtofour or ip.teredo))
+        for ip in ips
+    ):
+        raise ValueError("Недопустимый IP")
+    # Prefer IPv4 on Docker networks without IPv6 connectivity.
+    return str(min(ips, key=lambda ip: ip.version))
+
+
 async def forward(url, headers):
     try:
+        async with asyncio.timeout(12):
+            host = urlsplit(url).hostname
+            ip = await resolve_public(host)
+            return await download(httpx.URL(url).copy_with(host=ip), host, headers)
+    except (OSError, ValueError, httpx.HTTPError, TimeoutError):
+        raise HTTPException(502) from None
+
+
+async def download(url, host, headers):
+    try:
         async with (
-            asyncio.timeout(12),
             httpx.AsyncClient(
                 follow_redirects=False, trust_env=False, timeout=8
             ) as client,
             client.stream(
-                "GET", url, headers={**headers, "accept-encoding": "identity"}
+                "GET",
+                url,
+                headers={**headers, "host": host, "accept-encoding": "identity"},
+                extensions={"sni_hostname": host},
             ) as upstream,
         ):
             if not (
@@ -125,6 +181,11 @@ async def forward(url, headers):
             ):
                 raise HTTPException(502)
             # Do not let an upstream response execute as HTML or set browser cookies.
+            if (
+                upstream.headers.get("content-encoding", "identity").lower()
+                != "identity"
+            ):
+                raise HTTPException(502)
             body = bytearray()
             async for chunk in upstream.aiter_bytes(chunk_size=65536):
                 if len(body) + len(chunk) > MAX_BODY:
@@ -148,7 +209,7 @@ async def forward(url, headers):
 @router.api_route("/api/connect/{sid}/{token}", methods=["GET", "HEAD"])
 async def connection(sid: int, token: str, req: Request, d=D):
     public = origin()
-    if not public or not CONNECT_PATH.fullmatch(req.url.path):
+    if not public or sid > 2147483647 or not CONNECT_PATH.fullmatch(req.url.path):
         raise HTTPException(404)
     item = (
         await d.execute(
@@ -170,17 +231,7 @@ async def connection(sid: int, token: str, req: Request, d=D):
         return Response(headers=PRIVATE)
     if not req.headers.get("x-hwid", "").strip():
         own = escape(f"{public}{req.url.path}", quote=True)
-        return HTMLResponse(
-            '<!doctype html><html lang="ru"><meta charset="utf-8">'
-            '<meta name="viewport" content="width=device-width, initial-scale=1">'
-            "<title>Подключение SbaVPN</title><main><h1>Подключение SbaVPN</h1>"
-            "<p>Скопируйте личную ссылку и импортируйте её в VPN-клиент "
-            "с поддержкой идентификатора устройства.</p>"
-            f'<p><input aria-label="Личная ссылка подписки" value="{own}" readonly></p>'
-            f'<p><a href="v2raytun://import/{own}">Открыть в v2RayTun</a></p>'
-            "<p>Не пересылайте эту ссылку.</p></main></html>",
-            headers=PRIVATE,
-        )
+        return landing(own)
     # The provider decides whether this device can enroll; never synthesize identity.
     headers = {
         name: req.headers[name] for name in REQUEST_HEADERS if name in req.headers

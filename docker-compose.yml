@@ -54,6 +54,30 @@ services:
   healthcheck:
    test: ["CMD","python","-c","import urllib.request;urllib.request.build_opener(urllib.request.ProxyHandler({})).open('http://127.0.0.1:8000/api/health')"]
    interval: 15s
+ links:
+  <<: *base
+  image: sbavpn-api:local
+  profiles: [links]
+  environment:
+   APP_SECRET: ${APP_SECRET:-}
+   DATABASE_URL: ${DATABASE_URL:-}
+   REDIS_URL: ${REDIS_URL:-}
+   SUBSCRIPTION_CONNECT_PAGE: "1"
+   SUBSCRIPTION_PUBLIC_ORIGIN: ${SUBSCRIPTION_PUBLIC_ORIGIN:-}
+   SUBSCRIPTION_UPSTREAM_HOSTS: ${SUBSCRIPTION_UPSTREAM_HOSTS:-api.relayhub.surf}
+  command: uvicorn backend.gateway:app --host 0.0.0.0 --port 8000 --no-access-log --no-proxy-headers --limit-concurrency 48
+  ports: ["127.0.0.1:18443:8000"]
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  depends_on:
+   migrate: {condition: service_completed_successfully}
+   redis: {condition: service_healthy}
+  healthcheck:
+   test: ["CMD","python","-c","import urllib.request;urllib.request.build_opener(urllib.request.ProxyHandler({})).open('http://127.0.0.1:8000/api/connect/health',timeout=4)"]
+   interval: 10s
+   timeout: 5s
+   retries: 5
  bot:
   <<: *app
   command: python -m bot.main
