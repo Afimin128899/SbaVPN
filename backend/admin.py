@@ -281,10 +281,10 @@ async def act(op: str, b: Action, d=D, u=A):
     await add(d, audit, uid=u.id, action=op, target=str(i))
     if op in ("payout_paid", "payout_reject"):
         return await review_payout(d, u.id, i, op == "payout_paid")
-    if op == "issue_crypto":
-        from .wallet import issue_crypto
+    if op in ("issue_crypto", "issue_invoice"):
+        from .wallet import issue_invoice
 
-        await issue_crypto(d, u.id, i, v.get("url"))
+        await issue_invoice(d, u.id, i, v.get("url"))
         return {"id": i}
     if op in ("approve_sbp", "reject_sbp"):
         return await review(

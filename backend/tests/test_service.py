@@ -1113,7 +1113,7 @@ async def test_catalog_cli(monkeypatch):
                     b
                     for r in (await page(d, u, "buy"))[2]
                     for b in r
-                    if (b.callback_data or "").startswith(("plan:", "terms"))
+                    if (b.callback_data or "").startswith(("plan:", "category:"))
                 ]
             )
             == 2
@@ -1496,7 +1496,7 @@ async def test_storefront_term(monkeypatch):
             enabled=True,
         )
         _, _, buttons = await page(d, u, "buy")
-        assert buttons[0][0].callback_data == "terms"
+        assert buttons[0][0].callback_data.startswith("category:")
         _, _, buttons = await page(d, u, "terms")
         _, body, buttons = await page(d, u, buttons[0][0].callback_data)
         assert "30 ГБ" in body and "180 ⭐" in body
@@ -1647,7 +1647,8 @@ async def test_bot_category_catalog_and_return(monkeypatch):
             enabled=True,
         )
         _, _, rows = await page(d, u, "buy")
-        assert [b.callback_data for b in rows[0]] == ["terms", "term:0"]
+        assert [b.callback_data for b in rows[0]] == ["term:0"]
+        assert not any(b.callback_data == "terms" for row in rows for b in row)
         choices = [
             b
             for row in icons.decorate(rows)
@@ -1679,7 +1680,7 @@ async def test_bot_category_catalog_and_return(monkeypatch):
         assert not await count(d, orders)
         await edit(d, tariffs, 1, enabled=False)
         _, _, fallback = await page(d, u, "category:1")
-        assert fallback[0][0].callback_data == "terms"
+        assert fallback[0][0].callback_data == "term:0"
 
 
 async def test_trial_only_publication_and_new_user(monkeypatch):
@@ -2147,15 +2148,37 @@ async def test_chat_sbp_and_ruble_purchase(monkeypatch):
         for bad in ["-200", "0", "9", "100001", "100.5"]:
             with pytest.raises(HTTPException):
                 parse_amount(bad)
+        from backend.wallet import issue_invoice
+
+        role = await add(d, roles, role="owner")
+        await add(d, admins, uid=1, role_id=role, password="x", otp="x")
         methods = (await page(d, u, "sum:500"))[2]
         confirm = (await page(d, u, callback(methods, "sbprub")))[2]
         _, text, _ = await page(d, u, callback(confirm, "sbpcreate"))
-        assert "Банк тест" in text and await balance(d, u.id) == 0
+        assert (
+            "Банк тест" not in text
+            and "Заявка отправлена" in text
+            and await balance(d, u.id) == 0
+        )
         with pytest.raises(HTTPException):
             await page(d, u, "sbpcreate:500")
         with pytest.raises(HTTPException):
             await page(d, await one(d, users, users.c.id == 1), "sbpinfo:1")
         assert await count(d, topups) == 1
+        with pytest.raises(HTTPException):
+            await review(d, 1, 1, True, "BANK-2222", "")
+        for uid, url in [
+            (2, "https://example.invalid/pay"),
+            (1, "http://example.invalid/pay"),
+        ]:
+            with pytest.raises(HTTPException):
+                await issue_invoice(d, uid, 1, url)
+        url = "https://example.invalid/pay"
+        await issue_invoice(d, 1, 1, url)
+        assert (await page(d, u, "sbpinfo:1"))[2][0][0].url == url
+        assert await balance(d, u.id) == 0
+        with pytest.raises(HTTPException):
+            await issue_invoice(d, 1, 1, url)
         await review(d, 1, 1, True, "BANK-2222", "")
         assert await balance(d, u.id) == 50000
         pay = callback((await page(d, u, "plan:1"))[2], "rubpay")
@@ -2241,7 +2264,7 @@ async def test_manual_crypto_and_deposit_program(monkeypatch):
     from backend.admin import Action, act
     from backend.referrals import referral_info, statistics
     from backend.schema import topups
-    from backend.wallet import balance, issue_crypto, review
+    from backend.wallet import balance, issue_invoice, review
 
     async with db.begin() as d:
         u = await chat_payments(d, monkeypatch)
@@ -2269,10 +2292,10 @@ async def test_manual_crypto_and_deposit_program(monkeypatch):
         t = await one(d, topups)
         assert not t.invoice and await one(d, notes, notes.c.key == "crypto:1:3")
         with pytest.raises(HTTPException):
-            await issue_crypto(d, u.id, t.id, "https://example.invalid/pay")
+            await issue_invoice(d, u.id, t.id, "https://example.invalid/pay")
         with pytest.raises(HTTPException):
             await review(d, owner.id, t.id, True, "TX01", "")
-        await issue_crypto(d, owner.id, t.id, "https://example.invalid/pay")
+        await issue_invoice(d, owner.id, t.id, "https://example.invalid/pay")
         assert (await page(d, u, "sbpinfo:1"))[2][0][
             0
         ].url == "https://example.invalid/pay"
@@ -2299,6 +2322,7 @@ async def test_manual_crypto_and_deposit_program(monkeypatch):
         assert await balance(d, u.id) == 12500
         assert (await referral_info(d, 1))["available"] == 3400
         await page(d, u, "sbpcreate:10")
+        await issue_invoice(d, owner.id, 2, "https://example.invalid/sbp")
         await review(d, owner.id, 2, True, "TX02", "")
         assert await balance(d, u.id) == 13500
         stats = await statistics(d, 1)
@@ -2311,6 +2335,10 @@ async def test_manual_crypto_and_deposit_program(monkeypatch):
             section, caption, buttons = await page(
                 d, await one(d, users, users.c.id == 1), key
             )
+            if key == "referral":
+                assert "Доходы по типам" not in caption and "Ваша ссылка" in caption
+            if key == "refstats":
+                assert "Доходы по типам" in caption
             assert section == "referral" and buttons and len(caption) < 1024
 
 
@@ -2341,7 +2369,7 @@ async def test_ruble_editor_and_access(monkeypatch):
         )
         with pytest.raises(HTTPException):
             await page(d, u, "sum:29")
-        assert callback((await page(d, u, "fund"))[2], "sum") == "sum:30"
+        assert callback((await page(d, u, "amount:fx"))[2], "fx") == "fx:30"
         assert not any(
             b.callback_data == "login"
             for row in (await page(d, u, "profile"))[2]
@@ -2449,7 +2477,7 @@ async def test_stars_alongside_rubles(monkeypatch):
         u = await chat_payments(d, monkeypatch)
         assert callback((await page(d, u, "fund"))[2], "starpack") == "starpack"
         choices = (await page(d, u, "sum:10"))[2]
-        for method in ["starpack", "fl", "fx", "fu", "ft", "sbprub"]:
+        for method in ["starpack", "fl", "fx", "fu", "ft"]:
             callback(choices, method)
         assert "100 ⭐ → 130.00 ₽" in [
             b.text for row in (await page(d, u, "starpack"))[2] for b in row
@@ -2588,7 +2616,8 @@ async def test_payment_wizard():
     assert "XROCKET_WEBHOOK_SECRET='test$secret'" in data
     assert "TOPUP_USDT_PER_USD='1.01'" in data
     assert configure(data, selected, lambda _: "") == (data, selected)
-    for bad in ["", "a\nB=2", "x'y"]:
+    assert configure("", ["sbp"], lambda _: "") == ("", ["sbp"])
+    for bad in ["a\nB=2", "x'y"]:
         with pytest.raises(SystemExit):
             configure("", ["sbp"], lambda _: bad)
     with pytest.raises(SystemExit):
@@ -2621,7 +2650,23 @@ async def test_payment_setup_selected(monkeypatch, capsys):
     async with db.begin() as d:
         assert (await one(d, tariffs)).prices == before
         u = await one(d, users, users.c.id == 2)
-        info = (await page(d, u, "fund"))[1]
+        from bot.rubles import amount_target
+
+        monkeypatch.delenv("SBP_INSTRUCTIONS", raising=False)
+        _, caption, rows = await page(d, u, "fund")
+        assert "Выберите способ оплаты" in caption
+        info = " ".join(b.text for row in rows for b in row)
+        assert callback(rows, "amount") == "amount:sbprub"
+        assert not any(
+            (b.callback_data or "").startswith("sum:") for row in rows for b in row
+        )
+        for method in ("sbprub", "fx", "fu"):
+            amounts = (await page(d, u, "amount:" + method))[2]
+            assert callback(amounts, method) == method + ":10"
+            await page(d, u, callback(amounts, "customrub"))
+            assert (
+                amount_target(await cache.getdel("input:2"), "77", 10) == method + ":77"
+            )
         assert all(
             label in info for label in ("СБП через администратора", "xRocket", "@send")
         )
@@ -2632,4 +2677,4 @@ async def test_payment_setup_selected(monkeypatch, capsys):
             d, providers, providers.c.name == "ton", providers.c.enabled
         )
         await page(d, u, "sbpcreate:10")
-        assert await one(d, notes, notes.c.key == "sbp:1:1")
+        assert await one(d, notes, notes.c.key == "sbp_link:1:1")

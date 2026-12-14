@@ -1,3 +1,8 @@
+0.9.13 · scripts/test.sh · PostgreSQL + Redis
+No new upgrade operations detected.
+89 passed in 16.68s
+Web npm run build OK. Реальных переводов не было.
+
 0.9.12 · scripts/test.sh · PostgreSQL + Redis
 No new upgrade operations detected.
 89 passed in 16.85s

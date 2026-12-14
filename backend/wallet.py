@@ -78,7 +78,9 @@ async def request_topup(d, uid, n, method="sbp"):
     minimum = await minimum_rub(d)
     require(minimum * 100 <= n <= 10000000, f"Сумма от {minimum} до 100 000 ₽")
     owners = await operators(d, uid)
-    if method == "crypto":
+    if method == "sbp_link":
+        require(owners, "Нет доступного администратора для СБП", 503)
+    elif method == "crypto":
         require(
             owners and (await setting(d, "funding")).get("manual_crypto", True),
             "Сейчас нет доступного администратора",
@@ -101,10 +103,11 @@ async def request_topup(d, uid, n, method="sbp"):
     i = await add(
         d, topups, uid=uid, amount=n, ref=uuid4().hex, status="pending", method=method
     )
+    label = "Крипта" if method == "crypto" else "СБП"
     for a in owners:
         prompt = (
-            f"Крипта · заявка №{i} · {display(n, None)} · пользователь #{uid}. Для выдачи отправьте команду с настоящей ссылкой на счёт\n/bill {i} HTTPS_ССЫЛКА"
-            if method == "crypto"
+            f"{label} · заявка №{i} · {display(n, None)} · пользователь #{uid}. Для выдачи отправьте команду с настоящей ссылкой на счёт\n/bill {i} HTTPS_ССЫЛКА"
+            if method in ("crypto", "sbp_link")
             else f"Заявка СБП №{i} · {display(n, None)} · пользователь #{uid}. Проверьте выписку в банке."
         )
         await notify(d, a, f"{method}:{i}:{a}", prompt)
@@ -117,7 +120,7 @@ async def review(d, reviewer, i, approve, reference, comment):
     require(t.uid != reviewer, "Свои заявки подтверждать нельзя", 403)
     reference = reference.strip().upper()
     if approve:
-        require(t.method != "crypto" or t.invoice, "Сначала выдайте счёт")
+        require(t.method == "sbp" or t.invoice, "Сначала выдайте счёт")
         require(4 <= len(reference) <= 100, "Укажите номер операции из выписки")
         await one(d, users, users.c.id == t.uid, lock=True)
         await d.execute(
@@ -129,7 +132,8 @@ async def review(d, reviewer, i, approve, reference, comment):
             "Этот перевод уже учтён",
             409,
         )
-        await credit_topup(d, t.uid, t.amount, t.method + ":" + t.ref)
+        kind = "crypto" if t.method == "crypto" else "sbp"
+        await credit_topup(d, t.uid, t.amount, kind + ":" + t.ref)
     status = "approved" if approve else "rejected"
     await edit(
         d,
@@ -146,7 +150,7 @@ async def review(d, reviewer, i, approve, reference, comment):
         d,
         t.uid,
         f"sbp-result:{i}",
-        f"Заявка {'СБП' if t.method == 'sbp' else 'Крипта'} №{i}. {text}. {comment[:200]}",
+        f"Заявка {'СБП' if t.method != 'crypto' else 'Крипта'} №{i}. {text}. {comment[:200]}",
     )
     return {"status": status}
 
@@ -231,14 +235,17 @@ async def operators(d, uid):
     )
 
 
-async def issue_crypto(d, reviewer, i, url):
+async def issue_invoice(d, reviewer, i, url):
     from .connect import https_url
     from .core import seal
     from .schema import audit
 
     t = await one(d, topups, topups.c.id == i, lock=True)
     require(
-        t and t.method == "crypto" and t.status == "pending" and not t.invoice,
+        t
+        and t.method in ("crypto", "sbp_link")
+        and t.status == "pending"
+        and not t.invoice,
         "Нет ожидающей заявки или счёт уже выдан",
     )
     require(reviewer in await operators(d, t.uid), "Нет прав на выдачу", 403)
@@ -247,7 +254,13 @@ async def issue_crypto(d, reviewer, i, url):
         "Нужна HTTPS-ссылка на счёт",
     )
     await edit(d, topups, i, invoice=seal(url))
-    await add(d, audit, uid=reviewer, action="issue_crypto", target=str(i))
+    await add(
+        d,
+        audit,
+        uid=reviewer,
+        action="issue_crypto" if t.method == "crypto" else "issue_sbp",
+        target=str(i),
+    )
     await notify(
         d,
         t.uid,

@@ -68,11 +68,9 @@ async def screen(d, u, p, args):
     else:
         r = await referral_info(d, u.id)
         s = await statistics(d, u.id)
-        text = f"Ваша статистика\n· Приглашено пользователей · {s['invited']}\n· Сделали первое пополнение · {s['funded']}\n· Активных рефералов · {s['active']}\n· Конверсия в пополнение · {s['conversion']}%\n· Заработано всего · {rub(s['total'])}\n· За 30 дней · {rub(s['month'])}"
         if p == "refstats":
             title = "Аналитика"
-            text += "\n\nАктивные рефералы — друзья с действующей подпиской. Конверсия показывает долю приглашённых, пополнивших баланс."
-        else:
+            text = f"Приглашено · {s['invited']}\nПополнили баланс · {s['funded']} ({s['conversion']}%)\nС подпиской · {s['active']}\nЗа 30 дней · {rub(s['month'])}"
             text += "\n\nКак работают награды"
             if r["on_deposit"]:
                 text += f"\n· Первое пополнение от {r['threshold']} ₽ даёт другу {r['welcome']} ₽, вам {r['inviter']} ₽\n· С каждого пополнения · {r['deposit_percent']}%"
@@ -82,7 +80,9 @@ async def screen(d, u, p, args):
                 text += "\nПроцент пока не настроен."
             if r["limit"]:
                 text += f"\n· Лимит начислений · {r['limit']}"
-            text += f"\n\nСсылка на бота\n{link}\nВаш код · ref_{u.invite}"
+            text += f"\n\nДоходы по типам\n· Пополнения · {rub(s['commissions'])}\n· Первые пополнения · {rub(s['bonuses'])}\n· Покупки · {rub(s['purchases'])}\n\nДоступно к выводу · {rub(r['available'])}\nНа удержании · {rub(r['pending'])} ({r['hold']} дн.)\nВывод от {r['minimum'] // 100} ₽"
+        else:
+            text = f"Приглашено · {s['invited']}\nЗаработано · {rub(s['total'])}\nК выводу · {rub(r['available'])}\n\nВаша ссылка\n{link}"
             buttons.extend(
                 [
                     [btn(label, k)]
@@ -94,7 +94,6 @@ async def screen(d, u, p, args):
                     )
                 ]
             )
-        text += f"\n\nДоходы по типам\n· Пополнения · {rub(s['commissions'])}\n· Первые пополнения · {rub(s['bonuses'])}\n· Покупки · {rub(s['purchases'])}\n\nДоступно к выводу · {rub(r['available'])}\nНа удержании · {rub(r['pending'])} ({r['hold']} дн.)\nВывод от {r['minimum'] // 100} ₽"
         if r["ticket"]:
             text += f"\nЗаявка №{r['ticket']} уже на проверке."
             buttons.append([btn("Поддержка", "support")])

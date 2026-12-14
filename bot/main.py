@@ -191,6 +191,7 @@ async def page(d, u, key):
         "requestcrypto",
         "starpack",
         "sum",
+        "amount",
         "customrub",
         "sbprub",
         "sbpcreate",
@@ -780,17 +781,19 @@ async def render(m, u, key, editing):
         if key != "input":
             await cache.delete("input:" + str(user.id))
         if key == "input" and (target := await cache.getdel("input:" + str(user.id))):
-            if target == "customrub":
+            if target.split(":")[0] == "customrub":
                 message_id = int(await cache.getdel(f"amount-msg:{user.id}") or 0)
                 try:
-                    key = f"sum:{rubles.parse_amount(m.text, await rubles.minimum_rub(d))}"
+                    key = rubles.amount_target(
+                        target, m.text, await rubles.minimum_rub(d)
+                    )
                 except HTTPException:
-                    key = "customrub"
+                    key = target
             elif m.text == "-":
                 await cache.delete("promo:" + str(user.id))
             else:
                 await cache.set("promo:" + str(user.id), m.text.strip()[:64], ex=900)
-            if target != "customrub":
+            if target.split(":")[0] != "customrub":
                 key = target if target.startswith("plan:") else "buy"
         section, text, buttons = await page(d, user, key)
         file = root / (await manifest(d))[section]
@@ -841,7 +844,7 @@ async def render(m, u, key, editing):
     r = await icons.with_icons(buttons, send)
     if isinstance(r, Message):
         message_id = r.message_id
-    if key == "customrub" and message_id:
+    if key.split(":")[0] == "customrub" and message_id:
         await cache.set(f"amount-msg:{user.id}", message_id, ex=180)
     pending = next(
         (
@@ -912,7 +915,7 @@ async def click(q: CallbackQuery):
         await route(q.message, q.from_user, q.data or "menu", True)
 
 
-VERSION = "0.9.12"
+VERSION = "0.9.13"
 
 
 def is_admin(m):
@@ -995,7 +998,7 @@ async def payment_options(m: Message):
 async def issue_manual(m: Message):
     if not is_admin(m):
         return
-    from backend.wallet import issue_crypto
+    from backend.wallet import issue_invoice
 
     try:
         parts = m.text.split()
@@ -1006,7 +1009,7 @@ async def issue_manual(m: Message):
         async with db.begin() as d:
             actor = await one(d, users, users.c.tg == m.from_user.id)
             require(actor, "Нет прав", 403)
-            await issue_crypto(d, actor.id, int(parts[1]), parts[2])
+            await issue_invoice(d, actor.id, int(parts[1]), parts[2])
     except HTTPException as e:
         return await m.answer(e.detail)
     await m.answer(

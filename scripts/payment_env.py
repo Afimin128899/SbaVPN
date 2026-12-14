@@ -57,7 +57,8 @@ def configure(raw, methods, ask):
     if "sbp" in selected:
         update(
             "SBP_INSTRUCTIONS",
-            "СБП, одной строкой — банк, номер, получатель (видно покупателям)",
+            "Реквизиты только для сайта (в боте ссылки выдаются через /bill)",
+            optional=True,
         )
     if "xrocket" in selected:
         update("XROCKET_TOKEN", "xRocket Pay API Current — токен")

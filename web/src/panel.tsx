@@ -338,12 +338,12 @@ export function Panel({ Ticket }) {
             Пользователь #{sbp.uid} · {(sbp.amount / 100).toFixed(2)} ₽
           </h3>
           {sbp.status === "pending" &&
-            sbp.method === "crypto" &&
+            sbp.method !== "sbp" &&
             sbp.invoice_ready && (
               <p>Счёт уже выдан. Дождитесь перевода и проверьте его сумму.</p>
             )}
           {sbp.status === "pending" &&
-            sbp.method === "crypto" &&
+            sbp.method !== "sbp" &&
             !sbp.invoice_ready && (
               <form
                 onSubmit={async (e) => {
@@ -352,7 +352,7 @@ export function Panel({ Ticket }) {
                     new FormData(e.currentTarget).get("url"),
                   ).trim();
                   try {
-                    await api("admin/action/issue_crypto", {
+                    await api("admin/action/issue_invoice", {
                       id: sbp.id,
                       data: { url },
                     });
@@ -422,7 +422,7 @@ export function Panel({ Ticket }) {
               <input name="comment" placeholder="Комментарий пользователю" />
               <div className="row">
                 <button
-                  disabled={sbp.method === "crypto" && !sbp.invoice_ready}
+                  disabled={sbp.method !== "sbp" && !sbp.invoice_ready}
                   value="approve"
                 >
                   Подтвердить зачисление

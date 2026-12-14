@@ -20,8 +20,6 @@ async def validate(d, selected):
         raise SystemExit(
             "Нужен активный владелец. После /start выполните docker compose exec backend python -m scripts.admin ВАШ_TELEGRAM_ID"
         )
-    if "sbp" in selected and not (env("SBP_INSTRUCTIONS") or "").strip():
-        raise SystemExit("Не заполнены реквизиты СБП")
     for method in set(selected) - {"sbp"}:
         missing = missing_keys("usdt" if method == "ton" else method)
         if missing:

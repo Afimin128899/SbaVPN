@@ -63,6 +63,23 @@ def parse_amount(value, minimum=10):
     return int(value)
 
 
+async def channels(d, uid):
+    result = {}
+    if await operators(d, uid):
+        result["sbprub"] = "СБП через администратора"
+        if (await setting(d, "funding")).get("manual_crypto", True):
+            result["manual"] = "Крипта через администратора"
+    options = await funding_options(d)
+    result.update({k: NAMES[m] for k, m in GATES.items() if m in options})
+    return result
+
+
+def amount_target(target, raw, minimum):
+    method = target.partition(":")[2] or "sum"
+    require(method in (*GATES, "sbprub", "manual", "sum"))
+    return f"{method}:{parse_amount(raw, minimum)}"
+
+
 async def screen(d, u, p, args):
     require(await enabled(d), "Пополнение в чате отключено")
     minimum = await minimum_rub(d)
@@ -71,14 +88,29 @@ async def screen(d, u, p, args):
     section = "payment"
     back = "balance"
     if p == "fund":
-        text = f"На балансе {rub(await balance(d, u.id))}\n\nВыберите сумму в рублях или введите свою."
-        channels = ["СБП через администратора"] if env("SBP_INSTRUCTIONS") else []
-        available = await funding_options(d)
-        channels.extend(label for method, label in NAMES.items() if method in available)
-        if channels:
-            text += "\n\nПосле выбора суммы доступны\n" + "\n".join(
-                "• " + name for name in channels
-            )
+        title = "Выберите способ оплаты"
+        text = f"Баланс · {rub(await balance(d, u.id))}\nПополнение от {minimum} ₽"
+        for key, label in (await channels(d, u.id)).items():
+            buttons.append([companion(label, f"amount:{key}")])
+        if await stars_available(d):
+            buttons.append([companion("Telegram Stars", "starpack")])
+        pending = await one(
+            d, topups, topups.c.uid == u.id, topups.c.status == "pending"
+        )
+        if pending:
+            buttons.append([companion("Статус заявки", f"sbpinfo:{pending.id}")])
+        if not buttons:
+            text += "\n\nСейчас нет доступных способов пополнения."
+    elif p == "amount":
+        available = await channels(d, u.id)
+        require(
+            len(args) == 1 and args[0] in available,
+            "Способ недоступен. Выберите другой в /fund.",
+        )
+        key = args[0]
+        title = available[key]
+        text = "Выберите сумму пополнения или введите свою."
+        back = "fund"
         presets = sorted(
             {
                 minimum,
@@ -87,16 +119,9 @@ async def screen(d, u, p, args):
         )
         for i in range(0, len(presets), 2):
             buttons.append(
-                [companion(f"{n} ₽", f"sum:{n}") for n in presets[i : i + 2]]
+                [companion(f"{n} ₽", f"{key}:{n}") for n in presets[i : i + 2]]
             )
-        buttons.append([companion("Другая сумма", "customrub")])
-        if await stars_available(d):
-            buttons.append([companion("Telegram Stars", "starpack")])
-        pending = await one(
-            d, topups, topups.c.uid == u.id, topups.c.status == "pending"
-        )
-        if pending:
-            buttons.append([companion("Статус заявки", f"sbpinfo:{pending.id}")])
+        buttons.append([companion("Другая сумма", f"customrub:{key}")])
     elif p == "starpack":
         require(await stars_available(d), "Пополнение Stars сейчас недоступно")
         if args:
@@ -125,9 +150,14 @@ async def screen(d, u, p, args):
             text = "Для текущих лимитов пополнения нет подходящих пакетов Stars."
         back = "fund"
     elif p == "customrub":
-        await cache.set("input:" + str(u.id), "customrub", ex=180)
+        require(
+            not args or (len(args) == 1 and args[0] in await channels(d, u.id)),
+            "Способ недоступен",
+        )
+        target = f"customrub:{args[0]}" if args else "customrub"
+        await cache.set("input:" + str(u.id), target, ex=180)
         text = f"Отправьте сумму от {minimum} до 100 000 ₽ одним сообщением без копеек. Ввод доступен 3 минуты."
-        back = "fund"
+        back = f"amount:{args[0]}" if args else "fund"
     elif p == "sbpinfo":
         require(args and args[0].isdigit())
         t = await one(d, topups, topups.c.id == int(args[0]), topups.c.uid == u.id)
@@ -138,7 +168,7 @@ async def screen(d, u, p, args):
         if t.method == "crypto":
             title = f"Крипта · заявка №{t.id}"
             section = "crypto"
-        if t.method == "crypto" and t.status == "pending":
+        if t.method in ("crypto", "sbp_link") and t.status == "pending":
             if t.invoice:
                 text += "Сверьте сумму и валюту перед оплатой. После перевода дождитесь проверки администратора."
                 buttons.append(
@@ -165,22 +195,14 @@ async def screen(d, u, p, args):
         require(args)
         n = parse_amount(args[0], minimum)
         back = f"sum:{n}"
+        if p in (*GATES, "manual", "sbprub"):
+            back = f"amount:{p}"
         if p == "sum":
             title = "Способ пополнения"
             back = "fund"
             text = f"Зачислим {n} ₽. Выберите способ оплаты."
-            options = await funding_options(d)
-            if env("SBP_INSTRUCTIONS"):
-                buttons.append([companion("СБП через администратора", f"sbprub:{n}")])
-            if (await setting(d, "funding")).get(
-                "manual_crypto", True
-            ) and await operators(d, u.id):
-                buttons.append(
-                    [companion("Крипта через администратора", f"manual:{n}")]
-                )
-            for key, method in GATES.items():
-                if method in options:
-                    buttons.append([companion(NAMES[method], f"{key}:{n}")])
+            for key, label in (await channels(d, u.id)).items():
+                buttons.append([companion(label, f"{key}:{n}")])
             stars = star_count(n * 100)
             if stars * STAR_KOPECKS <= 10000000 and await stars_available(d):
                 buttons.append(
@@ -203,13 +225,13 @@ async def screen(d, u, p, args):
             i = await request_topup(d, u.id, n * 100, "crypto")
             return await screen(d, u, "sbpinfo", [str(i)])
         elif p == "sbprub":
-            require(env("SBP_INSTRUCTIONS"), "СБП недоступна")
+            require(await operators(d, u.id), "СБП недоступна")
             title = "Пополнение через СБП"
             section = "sbp"
-            text = f"Сумма {n} ₽. После создания заявки появятся реквизиты. Администратор проверит перевод по выписке."
+            text = f"Сумма {n} ₽. Администратор пришлёт ссылку на оплату в эту карточку. После перевода дождитесь проверки."
             buttons.append([primary("Создать заявку", f"sbpcreate:{n}")])
         elif p == "sbpcreate":
-            i = await request_topup(d, u.id, n * 100)
+            i = await request_topup(d, u.id, n * 100, "sbp_link")
             return await screen(d, u, "sbpinfo", [str(i)])
         else:
             method = GATES[p]
@@ -269,9 +291,7 @@ async def diagnostics(d):
     lines.append(
         "СБП через администратора · "
         + (
-            "нужна SBP_INSTRUCTIONS"
-            if not env("SBP_INSTRUCTIONS")
-            else "настроено"
+            "ссылка по заявке для других пользователей"
             if owners
             else "нет владельца для проверки"
         )

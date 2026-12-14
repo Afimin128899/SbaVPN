@@ -70,6 +70,7 @@ actions = dict(
     starpack="crown",
     manual="wallet",
     requestcrypto="card",
+    amount="wallet",
     sum="wallet",
     customrub="wallet",
     fx="card",

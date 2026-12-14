@@ -129,20 +129,13 @@ def shop(plans, days=None, *, category=None):
                     ]
                 )
         if terms:
-            text.append(
-                "На срок\nСравните тарифы за один срок или сразу выберите категорию по числу устройств."
-            )
+            text.append("Выберите тариф по числу устройств, затем срок подписки.")
         if forever:
             text.append(
                 "Навсегда\nОплатите один раз. Подписка и пакет трафика для белых списков действуют без ограничения по времени."
             )
-        if terms or forever:
-            actions = []
-            if terms:
-                actions.append(B(text="На срок", callback_data="terms"))
-            if forever:
-                actions.append(B(text="Навсегда", callback_data="term:0"))
-            rows.append(actions)
+        if forever:
+            rows.append([B(text="Навсегда", callback_data="term:0")])
         for group in categories(paid):
             name = " ".join(group[0]["name"].split())
             numbers = sorted({t["devices"] for t in group})
