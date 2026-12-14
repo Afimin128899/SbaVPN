@@ -35,13 +35,12 @@ from backend.schema import (
     tariffs,
     users,
     uses,
-    wallet_entries,
 )
 
 from .funding import credits
 from .integrations.hexpartners import ProviderError, hexapi, purchase, sandbox
 from .integrations.payments import adapters, amount, configured, currencies, match
-from .wallet import debit
+from .wallet import credit_topup, debit
 
 
 async def methods(d, channel):
@@ -460,7 +459,7 @@ async def paid(d, o, charge, value, currency, fee=None):
             label = f"{value} ед. SbaVPN"
         else:
             require(o.method in ("xrocket", "usdt", "ton", "lave"))
-            await add(d, wallet_entries, uid=o.uid, amount=value, ref="fund:" + o.ref)
+            await credit_topup(d, o.uid, value, "fund:" + o.ref)
             label = f"{value // 100} ₽"
         await edit(d, orders, o.id, status="credited")
         await notify(
@@ -589,7 +588,13 @@ async def reward(d, o):
     r = await one(d, refs, refs.c.uid == o.uid)
     cfg = await setting(d, "referral")
     payment = await one(d, payments, payments.c.oid == o.id)
-    if not r or not cfg or not o.amount or not payment:
+    if (
+        not r
+        or not cfg
+        or not o.amount
+        or not payment
+        or (cfg.get("on_deposit") and o.method == "wallet")
+    ):
         return
     parent = await one(d, users, users.c.id == r.parent, lock=True)
     if parent.blocked or await count(d, rewards, rewards.c.oid == o.id):

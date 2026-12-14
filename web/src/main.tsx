@@ -318,11 +318,30 @@ function Wallet({
               }
             }}
           >
+            <div className="fund-presets">
+              {[...new Set([w.minimum || 10, 100, 300, 500])]
+                .filter((x) => x >= (w.minimum || 10))
+                .map((x) => (
+                  <button
+                    type="button"
+                    disabled={sending}
+                    key={x}
+                    aria-pressed={rub === String(x)}
+                    onClick={() => {
+                      setRub(String(x));
+                      setBill(null);
+                      setError("");
+                    }}
+                  >
+                    {x} ₽
+                  </button>
+                ))}
+            </div>
             <label>
               Зачислить на баланс, ₽
               <input
                 type="number"
-                min="100"
+                min={w.minimum || 10}
                 max="100000"
                 required
                 disabled={sending}
@@ -396,10 +415,10 @@ function Wallet({
                 const amount = Number(rub) * 100 + Number(kop.padEnd(2, "0"));
                 if (
                   !/^\d{1,6}(\.\d{1,2})?$/.test(value) ||
-                  amount < 100 ||
+                  amount < (w.minimum || 10) * 100 ||
                   amount > 10000000
                 )
-                  return alert("Введите от 1 до 100 000 ₽");
+                  return alert(`Введите от ${w.minimum || 10} до 100 000 ₽`);
                 setSending(true);
                 try {
                   await api("topups", { amount });
@@ -699,6 +718,34 @@ function Referral({ me, reload, go, copy }) {
   return (
     <article>
       <h3>Приглашено: {me.invited}</h3>
+      {r?.stats && (
+        <div className="ref-grid">
+          {[
+            ["Пополнили", r.stats.funded],
+            ["Активны", r.stats.active],
+            ["Конверсия", r.stats.conversion + "%"],
+            ["За 30 дней", rubles(r.stats.month)],
+            ["Заработано", rubles(r.stats.total)],
+            ["Доступно", rubles(r.available)],
+          ].map(([label, n]) => (
+            <div key={label}>
+              <small>{label}</small>
+              <strong>{n}</strong>
+            </div>
+          ))}
+        </div>
+      )}
+      {r?.on_deposit && (
+        <p>
+          С каждого пополнения друга вы получаете {r.deposit_percent}%. При
+          первом пополнении от {r.threshold} ₽ друг получит {r.welcome} ₽, вы —
+          ещё {r.inviter} ₽.
+        </p>
+      )}
+      <details className="invite-qr">
+        <summary>Показать QR-код приглашения</summary>
+        <QRCodeSVG value={me.ref} size={208} marginSize={4} />
+      </details>
       <p>Друг должен впервые запустить бота по вашей ссылке.</p>
       <p>{me.ref}</p>
       <button onClick={() => copy(me.ref)}>Скопировать ссылку</button>
@@ -709,7 +756,9 @@ function Referral({ me, reload, go, copy }) {
               ? r.currency === "RUB"
                 ? `Вы получаете ${r.percent}% с подходящих покупок друзей в рублях на сайте.`
                 : `Вознаграждение: ${r.percent}% за платежи в ${r.currency}. Это не рублёвый баланс для вывода.`
-              : "Процент пока не настроен."}
+              : r.on_deposit
+                ? ""
+                : "Процент пока не настроен."}
             {r.hold > 0 && ` Ожидание начисления: ${r.hold} дн.`}
           </p>
           <p>
@@ -1099,13 +1148,26 @@ function App() {
           .map((t) => {
             const m = siteMethods(t.prices)[0];
             return (
-              <article key={t.id}>
+              <article key={t.id} className="offer">
+                <Silver
+                  name={
+                    t.trial
+                      ? "referral"
+                      : !t.days
+                        ? "infinity"
+                        : t.devices >= 10
+                          ? "plans"
+                          : t.devices >= 5
+                            ? "bolt"
+                            : "layers"
+                  }
+                />
                 <small>
                   {t.days ? t.days + " ДНЕЙ" : "НАВСЕГДА"} · {t.devices} УСТР.
                 </small>
                 <h2>{t.name}</h2>
                 <p>{t.description}</p>
-                {!!t.traffic && <p>{(t.traffic / 2 ** 30).toFixed(1)} ГБ</p>}
+                {!!t.traffic && <p>Белые списки · {trafficText(t.traffic)}</p>}
                 <h3>
                   {t.trial
                     ? "Пробный период"
@@ -1329,7 +1391,7 @@ function App() {
             </p>
             <p>
               {devicesText(s.devices)} · Использовано {trafficText(s.used)}
-              {s.traffic > 0 && " · Пакет " + trafficText(s.traffic)}
+              {s.traffic > 0 && " · Белые списки · " + trafficText(s.traffic)}
             </p>
             {mini &&
               !connecting &&
@@ -1427,6 +1489,18 @@ function App() {
           );
         return (
           <>
+            {me && (
+              <div className="account-strip">
+                <Silver name="profile" />
+                <span>
+                  {me.user.name} ·{" "}
+                  {((me.wallet?.kopecks || 0) / 100).toLocaleString("ru")} ₽
+                </span>
+                <a href="#subscriptions">
+                  Подписки · {active.length} <ChevronRight />
+                </a>
+              </div>
+            )}
             <section className="hero">
               <div>
                 <small>SBAVPN &nbsp; / &nbsp; VPN-СЕРВИС</small>
@@ -1440,8 +1514,12 @@ function App() {
                   сайте и в Telegram с одного аккаунта.
                 </p>
                 <div className="row">
-                  <a className="primary" href="#plans">
-                    Выбрать тариф <ArrowUpRight />
+                  <a
+                    className="primary"
+                    href={active.length ? "#subscriptions" : "#plans"}
+                  >
+                    {active.length ? "Мои подписки" : "Выбрать тариф"}{" "}
+                    <ArrowUpRight />
                   </a>
                   <a href="#connect">
                     Как подключиться <ArrowRight />

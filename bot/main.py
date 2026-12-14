@@ -58,7 +58,7 @@ from backend.sales import (
 from backend.schema import orders, refs, subs, tariffs, users
 from backend.wallet import display as wallet_amount
 from backend.wallet import summary
-from bot import icons, rubles
+from bot import icons, invites, rubles
 from bot.storefront import (
     activation,
     details,
@@ -84,7 +84,6 @@ commands = dict(
     support="Поддержка",
     settings="Настройки",
     paysupport="Помощь с оплатой",
-    login="Код входа на сайт",
 )
 
 
@@ -141,7 +140,7 @@ async def page(d, u, key):
         help="Первое подключение",
         paysupport="Вопрос об оплате",
         news="Новости SbaVPN",
-        settings="Настройки уведомлений",
+        settings="Настройки",
     ).get(p, "SbaVPN")
     icon = icons.actions.get(p, "logo")
 
@@ -187,9 +186,16 @@ async def page(d, u, key):
             row(button("Поддержка", "support"))
         row(button("Выбрать тариф", "buy"))
         p = "buy"
-    elif p in ("sum", "customrub", "sbprub", "sbpcreate", "sbpinfo", *rubles.GATES) or (
-        p == "fund" and await rubles.enabled(d)
-    ):
+    elif p in (
+        "manual",
+        "requestcrypto",
+        "sum",
+        "customrub",
+        "sbprub",
+        "sbpcreate",
+        "sbpinfo",
+        *rubles.GATES,
+    ) or (p == "fund" and await rubles.enabled(d)):
         result = await rubles.screen(d, u, p, args)
         if isinstance(result, str):
             return await page(d, u, "order:" + result)
@@ -260,12 +266,12 @@ async def page(d, u, key):
         active = await count(
             d, subs, subs.c.uid == u.id, subs.c.status == "active", subs.c.end > now()
         )
-        text += f"\nАктивных подписок: {active}\n\nДля входа на сайт получите одноразовый код. Он действует две минуты. Никому его не передавайте."
+        text += f"\nАктивных подписок: {active}"
         if await rubles.enabled(d):
             row(rubles.primary("Пополнить баланс", "fund"))
         row(button("Подписки", "subscriptions"), mini("Платежи", "history"))
         row(button("Настройки", "settings"), button("Новости", "news"))
-        row(button("Код для входа на сайт", "login"))
+
     elif p in ("subscriptions", "connect"):
         text = (
             "Выберите подписку, чтобы посмотреть срок действия, скопировать ссылку или продлить доступ. Даты указаны по UTC."
@@ -330,7 +336,7 @@ async def page(d, u, key):
             if not t.days
             else f"До {date(s.end)} · {max(0, (s.end - now() + 86399) // 86400)} дн."
         )
-        text = f"{t.name} · {status}\n{until}\nУстройств · {s.devices}\nЛимитный трафик · {traffic(t.traffic)}"
+        text = f"{t.name} · {status}\n{until}\nУстройств · {s.devices}\nБелые списки · {traffic(t.traffic)}"
         if s.transition:
             text += "\n\nЗавершите переход на новую сеть. В разделе устройств получите приглашение, импортируйте ссылку в VPN-клиент, обновите профиль и нажмите «Проверить переход»."
         if s.link and not s.transition and s.status == "active" and s.end > now():
@@ -345,9 +351,43 @@ async def page(d, u, key):
             row(button("Продлить", f"plan:{t.id}:{s.id}"))
         if t.trial:
             row(button("Выбрать тариф", "buy"))
-        row(mini("Подключение и устройства", f"connect&sid={s.id}"))
+        row(mini("Подключить VPN", f"connect&sid={s.id}"))
+        if s.status == "active" and not s.transition and s.end > now():
+            row(button("Устройства", f"devices:{s.id}"))
         row(button("Обновить данные", "sync:" + args[0]))
         p = "subscriptions"
+    elif p in ("devices", "unlink", "unlinkyes"):
+        from backend.devices import list_devices, remove_device
+
+        s = await owned(d, u.id, int(args[0]), True)
+        require(
+            s.status == "active" and s.end > now() and not s.transition,
+            "Подписка недоступна",
+        )
+        title = "Устройства"
+        back = f"sub:{s.id}"
+        if p == "unlinkyes":
+            await remove_device(d, s, int(args[1]))
+            text = "Устройство отключено. Подключить новое можно по той же ссылке."
+            row(button("Обновить список", f"devices:{s.id}"))
+        else:
+            devices = await list_devices(d, s)
+            if p == "unlink":
+                item = next((x for x in devices if x["id"] == int(args[1])), None)
+                require(item, "Устройство уже отключено")
+                text = f"Отключить {item['name']}? Освободится одно место."
+                back = f"devices:{s.id}"
+                row(button("Подтвердить отключение", f"unlinkyes:{s.id}:{item['id']}"))
+            else:
+                text = f"Занято мест · {len(devices)} из {s.devices}\n\n" + (
+                    "Выберите устройство для отключения."
+                    if devices
+                    else "После первого подключения устройство появится здесь."
+                )
+                for device in devices:
+                    row(button(device["name"][:48], f"unlink:{s.id}:{device['id']}"))
+                row(button("Обновить список", key))
+        p = "devices"
     elif p == "sync":
         s = await owned(d, u.id, int(args[0]), True)
         await edit(d, subs, s.id, **subvalues(await hexapi.info(s.remote)))
@@ -632,37 +672,10 @@ async def page(d, u, key):
                 "clear" + target[4:] if target.startswith("plan:") else "clear",
             )
         )
-    elif p == "referral":
-        link = f"https://t.me/{env('BOT_USERNAME')}?start=ref_{u.invite}"
-        r = await referral_info(d, u.id)
-        invited = await count(d, refs, refs.c.parent == u.id)
-        text = f"Друг должен впервые запустить бота по вашей ссылке:\n{link}\n\nПриглашено: {invited}"
-        if r["percent"] and r["currency"] == "RUB":
-            text += (
-                f"\nВы получаете {r['percent']}% с подходящих покупок друзей в рублях."
-            )
-        elif r["percent"] and r["currency"]:
-            text += f"\nВознаграждение: {r['percent']}% за платежи в {r['currency']}. Это не рублёвый баланс для вывода."
-        else:
-            text += "\nПроцент пока не настроен."
-        if r["hold"]:
-            text += f"\nОжидание начисления: {r['hold']} дн."
-        text += (
-            f"\n\nДоступно к выводу: {wallet_amount(r['available'], None)}"
-            f"\nОжидает начисления: {wallet_amount(r['pending'], None)}"
-            "\nВывод от 500 ₽ через СБП или криптой. Заявку проверяет поддержка."
-        )
-        if u.bonus:
-            text += f"\nБонусные баллы (отдельно): {u.bonus}"
-        row(B(text="Скопировать ссылку", copy_text=CopyTextButton(text=link)))
-        if r["ticket"]:
-            text += f"\nЗаявка №{r['ticket']} уже на проверке."
-            row(mini("Открыть поддержку", "support"))
-        elif r["available"] >= r["minimum"]:
-            row(
-                button("Вывести через СБП", "refpay:sbp"),
-                button("Вывести криптой", "refpay:crypto"),
-            )
+    elif p in ("referral", "refqr", "refstats", "reflist", "refshare"):
+        title, text, buttons = await invites.screen(d, u, p, args)
+        back = "profile" if p == "referral" else "referral"
+        p = "referral"
     elif p in ("refpay", "refconfirm"):
         require(args and args[0] in ("sbp", "crypto"))
         method = args[0]
@@ -676,7 +689,7 @@ async def page(d, u, key):
             r = await referral_info(d, u.id)
             require(
                 not r["ticket"] and r["available"] >= r["minimum"],
-                "Вывод доступен от 500 ₽. Проверьте сумму и открытые заявки.",
+                "Проверьте сумму и открытые заявки.",
             )
             text = f"Способ: {label}.\nСумма: {wallet_amount(r['available'], None)}.\nПодтвердите резервирование суммы и отправку заявки в поддержку. Реквизиты указывайте только в этом обращении к поддержке."
             row(button("Подтвердить заявку", f"refconfirm:{method}:{r['available']}"))
@@ -707,7 +720,7 @@ async def page(d, u, key):
         text = "Выберите, какие сообщения получать. Нажмите на строку, чтобы изменить настройку.\n\nНапоминания помогут продлить доступ вовремя. Рассылки включают новости и предложения. Сообщения о заказах и ответы поддержки приходят отдельно."
         for k, title in [("alerts", "О сроке действия"), ("marketing", "Рассылки")]:
             row(button(title + (" · Вкл" if u[k] else " · Выкл"), "toggle:" + k))
-        row(button("Получить код входа", "login"))
+        row(button("Вход на сайт", "login"))
     elif p == "toggle":
         require(args[0] in ("alerts", "marketing"))
         await edit(d, users, u.id, **{args[0]: not u[args[0]]})
@@ -726,6 +739,12 @@ async def page(d, u, key):
 
 
 async def display(m, u, key, editing):
+    async with cache.lock(f"screen-lock:{u.id}", timeout=45, blocking_timeout=40):
+        await render(m, u, key, editing)
+
+
+async def render(m, u, key, editing):
+    message_id = m.message_id if editing else None
     async with db.begin() as d:
         user = await register(
             d,
@@ -751,7 +770,11 @@ async def display(m, u, key, editing):
             await cache.delete("input:" + str(user.id))
         if key == "input" and (target := await cache.getdel("input:" + str(user.id))):
             if target == "customrub":
-                key = f"sum:{rubles.parse_amount(m.text)}"
+                message_id = int(await cache.getdel(f"amount-msg:{user.id}") or 0)
+                try:
+                    key = f"sum:{rubles.parse_amount(m.text, await rubles.minimum_rub(d))}"
+                except HTTPException:
+                    key = "customrub"
             elif m.text == "-":
                 await cache.delete("promo:" + str(user.id))
             else:
@@ -760,6 +783,8 @@ async def display(m, u, key, editing):
                 key = target if target.startswith("plan:") else "buy"
         section, text, buttons = await page(d, user, key)
         file = root / (await manifest(d))[section]
+    if key == "refqr":
+        qr = await asyncio.to_thread(invites.qr_image, invites.invitation(user))
     ck = f"photo:{m.bot.id}:{file.name}:{file.stat().st_mtime_ns}"
     cached = await cache.get(ck)
     mode = "HTML"
@@ -767,11 +792,19 @@ async def display(m, u, key, editing):
     async def send(rows, custom):
         kb = K(inline_keyboard=rows)
         caption = text if custom else re.sub(r"</?tg-emoji[^>]*>", "", text)
-        for photo in ([cached] if cached else []) + [FSInputFile(file)]:
+        for photo in (
+            [qr]
+            if key == "refqr"
+            else ([cached] if cached else []) + [FSInputFile(file)]
+        ):
             try:
-                if editing:
-                    return await m.edit_media(
-                        InputMediaPhoto(media=photo, caption=caption, parse_mode=mode),
+                if message_id:
+                    return await m.bot.edit_message_media(
+                        media=InputMediaPhoto(
+                            media=photo, caption=caption, parse_mode=mode
+                        ),
+                        chat_id=m.chat.id,
+                        message_id=message_id,
                         reply_markup=kb,
                     )
                 return await m.answer_photo(
@@ -795,7 +828,25 @@ async def display(m, u, key, editing):
                 raise
 
     r = await icons.with_icons(buttons, send)
-    if isinstance(r, Message) and r.photo:
+    if isinstance(r, Message):
+        message_id = r.message_id
+    if key == "customrub" and message_id:
+        await cache.set(f"amount-msg:{user.id}", message_id, ex=180)
+    pending = next(
+        (
+            b.callback_data
+            for row in buttons
+            for b in row
+            if (b.callback_data or "").startswith(("order:", "sbpinfo:"))
+            and b.text == "Обновить статус"
+        ),
+        None,
+    )
+    if pending and message_id:
+        await cache.set(f"screen:{user.id}", f"{message_id}|{pending}", ex=86400)
+    else:
+        await cache.delete(f"screen:{user.id}")
+    if key != "refqr" and isinstance(r, Message) and r.photo:
         await cache.set(ck, r.photo[-1].file_id)
 
 
@@ -850,7 +901,7 @@ async def click(q: CallbackQuery):
         await route(q.message, q.from_user, q.data or "menu", True)
 
 
-VERSION = "0.9.8"
+VERSION = "0.9.9"
 
 
 def is_admin(m):
@@ -919,6 +970,29 @@ async def publish_icons(m: Message):
             if accepted
             else "Telegram вернул кнопку без ID иконки. Проверьте Premium именно у владельца бота или дополнительное имя на Fragment. Обычные эмодзи останутся доступны."
         )
+
+
+@dp.message(Command("bill"))
+async def issue_manual(m: Message):
+    if not is_admin(m):
+        return
+    from backend.wallet import issue_crypto
+
+    try:
+        parts = m.text.split()
+        require(
+            len(parts) == 3 and parts[1].isdigit(),
+            "Используйте /bill номер HTTPS-ссылка",
+        )
+        async with db.begin() as d:
+            actor = await one(d, users, users.c.tg == m.from_user.id)
+            require(actor, "Нет прав", 403)
+            await issue_crypto(d, actor.id, int(parts[1]), parts[2])
+    except HTTPException as e:
+        return await m.answer(e.detail)
+    await m.answer(
+        "Счёт выдан. После получения перевода подтвердите зачисление в админке."
+    )
 
 
 @dp.message(F.text)

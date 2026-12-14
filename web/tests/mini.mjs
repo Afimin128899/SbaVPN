@@ -184,7 +184,7 @@ try {
         return json([]);
       if (path === "/api/admin/dashboard")
         return json({
-          resources: ["support_tickets"],
+          resources: ["support_tickets", "tariffs"],
           files: [],
           site_payments: [
             { method: "xrocket", enabled: false, missing: [], plans: 0 },
@@ -197,6 +197,26 @@ try {
             },
           ],
         });
+      if (path === "/api/admin/tariffs")
+        return json([
+          {
+            id: 88,
+            days: 30,
+            name: "Стандарт",
+            devices: 2,
+            enabled: true,
+            cost: 101,
+            discount: 10,
+            prices: { wallet: 20000 },
+          },
+        ]);
+      if (path === "/api/admin/action/rub_price") {
+        assert.deepEqual(route.request().postDataJSON(), {
+          id: 88,
+          data: { kopecks: 13950, previous: 20000, discount: 10 },
+        });
+        return json({ id: 88 });
+      }
       if (path === "/api/admin/site-prices") {
         const data = route.request().postDataJSON();
         assert.equal(data.markup, 30);
@@ -591,6 +611,12 @@ try {
   );
   await page.setViewportSize({ width: 1024, height: 820 });
   await page.goto("https://app.test/admin/");
+  await page.getByText("Цены тарифов в рублях").click();
+  await page.locator(".rub-editor select").selectOption("88");
+  await page.locator(".rub-editor input").fill("139,50");
+  await page.getByText(/Итого 125.55 ₽/).waitFor();
+  await button("Сохранить цену").click();
+  await page.getByText(/Сохранено · Стандарт/).waitFor();
   await page.getByText(/Оплата на сайте/).click();
   assert.ok(
     await page.getByRole("checkbox", { name: /Lave Pay/ }).isDisabled(),

@@ -53,7 +53,7 @@ from backend.schema import (
     users,
 )
 from backend.wallet import display, refresh_rate
-from bot import icons, rubles
+from bot import icons
 from bot.storefront import activation
 
 
@@ -80,6 +80,46 @@ async def deliver(d, bot, j):
         if u.blocked or (obj.key.startswith("expire:") and not u.alerts):
             return
         kb = None
+        if obj.key.startswith(("manual-ready:", "update-invoice:")):
+            manual = obj.key.startswith("manual-ready:")
+            key = ("sbpinfo:" if manual else "order:") + obj.key.split(":", 1)[1]
+            async with cache.lock(
+                f"screen-lock:{u.tg}", timeout=45, blocking_timeout=40
+            ):
+                mid, _, current = (await cache.get(f"screen:{u.id}") or "").partition(
+                    "|"
+                )
+                if current == key and mid.isdigit():
+                    from bot.main import page
+                    from bot.rubles import enabled
+
+                    if not await enabled(d):
+                        return
+                    icons.ids = json.loads(await cache.get(f"icons:{bot.id}") or "{}")
+                    _, caption, buttons = await page(d, u, key)
+
+                    async def update(rows, custom):
+                        import re
+
+                        await bot.edit_message_caption(
+                            chat_id=u.tg,
+                            message_id=int(mid),
+                            caption=caption
+                            if custom
+                            else re.sub(r"</?tg-emoji[^>]*>", "", caption),
+                            parse_mode="HTML",
+                            reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
+                        )
+
+                    try:
+                        await icons.with_icons(buttons, update)
+                    except TelegramBadRequest as exc:
+                        if "not modified" not in exc.message.lower():
+                            raise
+                    await edit(d, notes, obj.id, sent=True)
+                    return
+            if not manual:
+                return
         if obj.key.startswith("invoice:"):
             bill = await one(
                 d,
@@ -89,14 +129,7 @@ async def deliver(d, bot, j):
             )
             if (
                 not bill
-                or (
-                    bill.method != "stars"
-                    and not (
-                        bill.tid is None
-                        and bill.snapshot.get("chat")
-                        and await rubles.enabled(d)
-                    )
-                )
+                or bill.method != "stars"
                 or bill.status != "pending"
                 or bill.expires <= now()
                 or not bill.url
@@ -285,12 +318,9 @@ async def work(d, j, bot):
                 "invoice:" + o.ref,
                 f"Счёт №{o.id} · {o.snapshot['name']}\nК оплате {o.amount} ⭐. Подтвердите платёж в Telegram.",
             )
-        elif o.tid is None and o.snapshot.get("chat") and await rubles.enabled(d):
+        elif o.tid is None and o.snapshot.get("chat"):
             await notify(
-                d,
-                o.uid,
-                "invoice:" + o.ref,
-                f"Счёт №{o.id} · {rubles.NAMES[o.method]}\nНа баланс · {rubles.rub(o.snapshot['deposit'])}\nК оплате · {rubles.invoice_price(o.amount, o.currency)}",
+                d, o.uid, "update-invoice:" + o.ref, "Обновить карточку пополнения"
             )
     elif k == "check":
         if o.status != "pending":

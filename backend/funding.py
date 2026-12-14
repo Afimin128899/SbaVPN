@@ -56,6 +56,7 @@ async def funding_options(d):
 
 async def funding(d, uid, method, value, *, bot=False, quote="", chat=False):
     from .sales import methods
+    from .wallet import minimum_rub
 
     user = await one(d, users, users.c.id == uid, lock=True)
     require(user and not user.blocked)
@@ -74,7 +75,8 @@ async def funding(d, uid, method, value, *, bot=False, quote="", chat=False):
         title = f"Предоплата SbaVPN · {value} ед."
     else:
         require(
-            method in await funding_options(d) and 10000 <= value <= 10000000,
+            method in await funding_options(d)
+            and 100 * await minimum_rub(d) <= value <= 10000000,
             "Проверьте сумму, способ оплаты и курс",
         )
         fx = json.loads(await cache.get("usd:rub") or "null")

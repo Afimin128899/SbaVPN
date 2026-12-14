@@ -1566,8 +1566,9 @@ async def test_trial_card(monkeypatch):
         )
         assert rows[0][0].web_app.url == env("MINI_APP_URL") + "?page=connect&sid=1"
         assert rows[1][0].copy_text.text == "https://example.invalid/s"
-        assert rows[2][0].callback_data == "buy"
-        assert rows[3][0].callback_data == "subscriptions"
+        assert rows[2][0].callback_data == "devices:1"
+        assert rows[3][0].callback_data == "buy"
+        assert rows[4][0].callback_data == "subscriptions"
         monkeypatch.setenv("SUBSCRIPTION_CONNECT_PAGE", "1")
         monkeypatch.setenv("SUBSCRIPTION_PUBLIC_ORIGIN", "https://vpn.test")
         monkeypatch.setenv("SUBSCRIPTION_UPSTREAM_HOSTS", "example.invalid")
@@ -2143,7 +2144,7 @@ async def test_chat_sbp_and_ruble_purchase(monkeypatch):
         await page(d, u, "customrub")
         assert await cache.getdel("input:2") == "customrub"
         assert parse_amount(" 500 ") == 500
-        for bad in ["-200", "0", "99", "100001", "100.5"]:
+        for bad in ["-200", "0", "9", "100001", "100.5"]:
             with pytest.raises(HTTPException):
                 parse_amount(bad)
         methods = (await page(d, u, "sum:500"))[2]
@@ -2201,7 +2202,28 @@ async def test_bot_provider_invoice(monkeypatch, key, method):
             AsyncMock(return_value=("fixture", "https://example.invalid/pay")),
         )
         await work(d, await one(d, jobs, jobs.c.kind == "invoice"), None)
-        assert await one(d, notes, notes.c.key == "invoice:" + o.ref)
+        assert not await one(d, notes, notes.c.key == "invoice:" + o.ref)
+        assert not any(
+            b.callback_data == "order:" + o.ref
+            for row in (await page(d, u, "fund"))[2]
+            for b in row
+        )
+        note = await one(d, notes, notes.c.key == "update-invoice:" + o.ref)
+        from types import SimpleNamespace
+
+        from backend.workers.main import deliver
+
+        bot = SimpleNamespace(
+            id=1, edit_message_caption=AsyncMock(), send_message=AsyncMock()
+        )
+        job = SimpleNamespace(target=note.id, kind="notify")
+        await cache.set(f"screen:{u.id}", "77|order:" + o.ref, ex=30)
+        await deliver(d, bot, job)
+        assert bot.edit_message_caption.await_args.kwargs["message_id"] == 77
+        await cache.delete(f"screen:{u.id}")
+        await deliver(d, bot, job)
+        bot.edit_message_caption.assert_awaited_once()
+        bot.send_message.assert_not_called()
         assert (await page(d, u, "order:" + o.ref))[2][0][
             0
         ].url == "https://example.invalid/pay"
@@ -2213,3 +2235,146 @@ async def test_bot_provider_invoice(monkeypatch, key, method):
             await reconcile(d, await one(d, orders, lock=True))
         assert await balance(d, u.id) == 10000000
         assert not await count(d, jobs, jobs.c.kind == "issue")
+
+
+async def test_manual_crypto_and_deposit_program(monkeypatch):
+    from backend.admin import Action, act
+    from backend.referrals import referral_info, statistics
+    from backend.schema import topups
+    from backend.wallet import balance, issue_crypto, review
+
+    async with db.begin() as d:
+        u = await chat_payments(d, monkeypatch)
+        owner = await register(d, 3, "Owner")
+        role = await add(d, roles, role="owner")
+        await add(d, admins, uid=owner.id, role_id=role, password="x", otp="x")
+        await act(
+            "referral",
+            Action(
+                data={
+                    "on_deposit": True,
+                    "deposit_percent": 20,
+                    "threshold_rub": 120,
+                    "welcome_rub": 5,
+                    "inviter_rub": 10,
+                }
+            ),
+            d,
+            owner,
+        )
+        assert callback((await page(d, u, "sum:10"))[2], "manual") == "manual:10"
+        with pytest.raises(HTTPException):
+            await page(d, u, "sum:9")
+        await page(d, u, "requestcrypto:120")
+        t = await one(d, topups)
+        assert not t.invoice and await one(d, notes, notes.c.key == "crypto:1:3")
+        with pytest.raises(HTTPException):
+            await issue_crypto(d, u.id, t.id, "https://example.invalid/pay")
+        with pytest.raises(HTTPException):
+            await review(d, owner.id, t.id, True, "TX01", "")
+        await issue_crypto(d, owner.id, t.id, "https://example.invalid/pay")
+        assert (await page(d, u, "sbpinfo:1"))[2][0][
+            0
+        ].url == "https://example.invalid/pay"
+        assert await balance(d, u.id) == 0
+        from types import SimpleNamespace
+
+        from backend.admin import listing
+        from backend.workers.main import deliver
+
+        record = (await listing("sbp_requests", d=d, u=owner))[0]
+        assert record["invoice_ready"] and "invoice" not in record
+        note = await one(d, notes, notes.c.key == "manual-ready:1")
+        bot = SimpleNamespace(
+            id=1, edit_message_caption=AsyncMock(), send_message=AsyncMock()
+        )
+        await cache.set(f"screen:{u.id}", "99|sbpinfo:1", ex=30)
+        await deliver(d, bot, SimpleNamespace(target=note.id, kind="notify"))
+        await cache.delete(f"screen:{u.id}")
+        assert bot.edit_message_caption.await_args.kwargs["message_id"] == 99
+        bot.send_message.assert_not_called()
+        await review(d, owner.id, t.id, True, "TX01", "")
+        with pytest.raises(HTTPException):
+            await review(d, owner.id, t.id, True, "TX01", "")
+        assert await balance(d, u.id) == 12500
+        assert (await referral_info(d, 1))["available"] == 3400
+        await page(d, u, "sbpcreate:10")
+        await review(d, owner.id, 2, True, "TX02", "")
+        assert await balance(d, u.id) == 13500
+        stats = await statistics(d, 1)
+        assert (
+            stats["funded"] == 1
+            and stats["total"] == 3600
+            and stats["conversion"] == 100
+        )
+        for key in ("referral", "refqr", "refshare", "refstats", "reflist"):
+            section, caption, buttons = await page(
+                d, await one(d, users, users.c.id == 1), key
+            )
+            assert section == "referral" and buttons and len(caption) < 1024
+
+
+async def test_ruble_editor_and_access(monkeypatch):
+    from backend.admin import Action, act
+
+    async with db.begin() as d:
+        u = await chat_payments(d, monkeypatch)
+        t = await one(d, tariffs, tariffs.c.id == 1)
+        b = Action(
+            id=1,
+            data={
+                "previous": t.prices["wallet"],
+                "discount": t.discount,
+                "kopecks": 13950,
+            },
+        )
+        await act("rub_price", b, d, u)
+        with pytest.raises(HTTPException):
+            await act("rub_price", b, d, u)
+        assert (await one(d, tariffs, tariffs.c.id == 1)).prices == {
+            **t.prices,
+            "wallet": 13950,
+        }
+        assert "139.50" in (await page(d, u, "plan:1"))[1]
+        await act(
+            "funding", Action(data={"minimum_rub": 30, "manual_crypto": False}), d, u
+        )
+        with pytest.raises(HTTPException):
+            await page(d, u, "sum:29")
+        assert callback((await page(d, u, "fund"))[2], "sum") == "sum:30"
+        assert not any(
+            b.callback_data == "login"
+            for row in (await page(d, u, "profile"))[2]
+            for b in row
+        )
+        assert callback((await page(d, u, "settings"))[2], "login") == "login"
+
+
+async def test_bot_device_ownership(monkeypatch):
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+        parent = await one(d, users, users.c.id == 1)
+        await add(
+            d,
+            subs,
+            uid=u.id,
+            tid=1,
+            remote="sub",
+            status="active",
+            end=now() + 3600,
+            devices=2,
+        )
+        get = AsyncMock(return_value=[{"id": 7, "name": "Laptop", "hwid": "private"}])
+        delete = AsyncMock()
+        monkeypatch.setattr(hexapi, "devices", get)
+        monkeypatch.setattr(hexapi, "remove", delete)
+        assert callback((await page(d, u, "sub:1"))[2], "devices") == "devices:1"
+        screen = await page(d, u, "devices:1")
+        assert "1 из 2" in screen[1] and "private" not in screen[1]
+        confirm = await page(d, u, callback(screen[2], "unlink"))
+        delete.assert_not_called()
+        key = callback(confirm[2], "unlinkyes")
+        with pytest.raises(HTTPException):
+            await page(d, parent, key)
+        await page(d, u, key)
+        delete.assert_awaited_once_with("sub", 7)

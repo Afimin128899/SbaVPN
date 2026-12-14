@@ -283,11 +283,29 @@ export function MiniHome({
               </div>
               {!!current.traffic && (
                 <div>
-                  <span>Пакет</span>
+                  <span>Белые списки</span>
                   <strong>{trafficText(current.traffic)}</strong>
                 </div>
               )}
             </div>
+            {!!current.days && (
+              <div className="time-left">
+                <span>
+                  Осталось{" "}
+                  {daysText(
+                    Math.max(
+                      0,
+                      Math.ceil((current.end - Date.now() / 1000) / 86400),
+                    ),
+                  )}
+                </span>
+                <progress
+                  aria-label="Оставшийся срок"
+                  max={Math.max(1, current.end - current.created)}
+                  value={Math.max(0, current.end - Date.now() / 1000)}
+                />
+              </div>
+            )}
             <button className="primary" onClick={() => connect(current.id)}>
               <Silver name="connect" />
               {current.transition ? "Завершить переход" : "Подключить VPN"}
@@ -311,9 +329,7 @@ export function MiniHome({
               {trial
                 ? devicesText(trial.devices) +
                   (trial.traffic
-                    ? " · " +
-                      trafficText(trial.traffic) +
-                      " на лимитных серверах"
+                    ? " · " + trafficText(trial.traffic) + " для белых списков"
                     : "")
                 : expired
                   ? "Откройте свои подписки для продления или выберите новый тариф."
@@ -336,6 +352,13 @@ export function MiniHome({
               </a>
             )}
           </>
+        )}
+        {current && !current.transition && (
+          <a className="mini-browse" href="#subscriptions">
+            <Silver name="devices" />
+            Устройства
+            <ChevronRight />
+          </a>
         )}
         {(current || trial || expired) && (
           <a className="mini-browse" href="#plans">
@@ -437,7 +460,7 @@ export function MiniPlans({
             <ChevronRight />
           </button>
         ))}
-        <p className="mini-note">ГБ — пакет трафика на лимитных серверах.</p>
+        <p className="mini-note">ГБ — пакет трафика для белых списков.</p>
         <button onClick={showAll}>
           Все тарифы <ChevronRight />
         </button>
@@ -536,8 +559,8 @@ export function MiniPlans({
               : "Платите один раз. Подписку продлевать не нужно. "}
             {options.some((t) => t.traffic > 0) &&
               (days
-                ? "ГБ — пакет трафика на лимитных серверах."
-                : "У пакета трафика на лимитных серверах нет срока действия.")}
+                ? "ГБ — пакет трафика для белых списков."
+                : "У пакета трафика для белых списков нет срока действия.")}
           </p>
         </>
       )}
@@ -608,7 +631,7 @@ export function MiniCheckout({
         </div>
         {!!choice.traffic && (
           <div>
-            <dt>Лимитные серверы</dt>
+            <dt>Белые списки</dt>
             <dd>{trafficText(choice.traffic)}</dd>
           </div>
         )}

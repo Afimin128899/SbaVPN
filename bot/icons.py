@@ -67,6 +67,8 @@ actions = dict(
     subscriptions="key",
     balance="wallet",
     fund="wallet",
+    manual="wallet",
+    requestcrypto="card",
     sum="wallet",
     customrub="wallet",
     fx="card",
@@ -80,6 +82,13 @@ actions = dict(
     spend="wallet",
     promo="promo",
     referral="gift",
+    refshare="gift",
+    refqr="layers",
+    refstats="signal",
+    reflist="profile",
+    devices="devices",
+    unlink="cross",
+    unlinkyes="check",
     profile="profile",
     support="support",
     connect="signal",
@@ -124,7 +133,7 @@ def decorate(rows, custom=True):
             key = {"премиум": "crown", "про": "bolt"}.get(name, "layers")
         if b.callback_data == "term:0":
             key = "infinity"
-        if b.text.startswith("Подключить VPN"):
+        if not b.web_app and b.text.startswith("Подключить VPN"):
             key = "signal"
         if b.text == "Продлить":
             key = "arrows"

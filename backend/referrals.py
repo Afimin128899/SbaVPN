@@ -7,7 +7,19 @@ request is never debited. This service records decisions; it cannot send money.
 from sqlalchemy import func, select
 
 from .core import add, edit, notify, now, one, require, setting
-from .schema import admins, messages, payouts, rewards, roles, tickets, users
+from .schema import (
+    admins,
+    fund_rewards,
+    messages,
+    payouts,
+    refs,
+    rewards,
+    roles,
+    subs,
+    tickets,
+    users,
+    wallet_entries,
+)
 from .wallet import display
 
 MINIMUM = 50_000
@@ -29,6 +41,16 @@ async def referral_info(d, uid):
             ).where(rewards.c.uid == uid)
         )
     ).one()
+    stamp = now()
+    value = fund_rewards.c.commission + fund_rewards.c.first_bonus
+    released, held = (
+        await d.execute(
+            select(
+                func.sum(value).filter(fund_rewards.c.release <= stamp),
+                func.sum(value).filter(fund_rewards.c.release > stamp),
+            ).where(fund_rewards.c.uid == uid)
+        )
+    ).one()
     paid, reserved, ticket, method = (
         await d.execute(
             select(
@@ -47,9 +69,17 @@ async def referral_info(d, uid):
         fixed=cfg.get("fixed", 0),
         first=cfg.get("first", 0),
         renew=cfg.get("renew", 0),
-        minimum=MINIMUM,
-        available=int(earned or 0) - int(paid or 0) - int(reserved or 0),
-        pending=int(pending or 0),
+        minimum=100 * cfg.get("payout_rub", 500),
+        on_deposit=cfg.get("on_deposit", False),
+        threshold=cfg.get("threshold_rub", 120),
+        welcome=cfg.get("welcome_rub", 5),
+        inviter=cfg.get("inviter_rub", 10),
+        deposit_percent=cfg.get("deposit_percent", 20),
+        available=int(released or 0)
+        + int(earned or 0)
+        - int(paid or 0)
+        - int(reserved or 0),
+        pending=int(held or 0) + int(pending or 0),
         reserved=int(reserved or 0),
         ticket=ticket,
         method=method,
@@ -67,7 +97,9 @@ async def request_payout(d, uid, method, expected=None):
         return info["ticket"]
     amount = info["available"]
     require(
-        amount >= MINIMUM, "Для заявки нужно не менее 500 ₽ доступных начислений", 409
+        amount >= info["minimum"],
+        f"Для заявки нужно не менее {info['minimum'] // 100} ₽ доступных начислений",
+        409,
     )
     require(
         expected is None or amount == expected,
@@ -142,3 +174,71 @@ async def review_payout(d, reviewer, ticket, paid):
         d, payout.uid, f"payout-result:{ticket}", f"Заявка на вывод №{ticket}. {body}"
     )
     return {"status": status}
+
+
+def audience(uid):
+    paid = (
+        select(wallet_entries.c.id)
+        .where(
+            wallet_entries.c.uid == refs.c.uid,
+            wallet_entries.c.ref.like("crypto:%")
+            | wallet_entries.c.ref.like("sbp:%")
+            | wallet_entries.c.ref.like("fund:%"),
+        )
+        .exists()
+    )
+    active = (
+        select(subs.c.id)
+        .where(subs.c.uid == refs.c.uid, subs.c.status == "active", subs.c.end > now())
+        .exists()
+    )
+    return select(
+        refs.c.id, refs.c.created, paid.label("funded"), active.label("active")
+    ).where(refs.c.parent == uid)
+
+
+async def statistics(d, uid):
+    group = audience(uid).subquery()
+    total, funded, active = (
+        await d.execute(
+            select(
+                func.count(group.c.id),
+                func.count().filter(group.c.funded),
+                func.count().filter(group.c.active),
+            )
+        )
+    ).one()
+    since = now() - 30 * 86400
+    purchase, month = (
+        await d.execute(
+            select(
+                func.sum(rewards.c.rub_kopecks),
+                func.sum(rewards.c.rub_kopecks).filter(rewards.c.created >= since),
+            ).where(rewards.c.uid == uid)
+        )
+    ).one()
+    commissions, bonuses, recent = (
+        await d.execute(
+            select(
+                func.sum(fund_rewards.c.commission),
+                func.sum(fund_rewards.c.first_bonus),
+                func.sum(fund_rewards.c.commission + fund_rewards.c.first_bonus).filter(
+                    fund_rewards.c.created >= since
+                ),
+            ).where(fund_rewards.c.uid == uid)
+        )
+    ).one()
+    purchase, commissions, bonuses = [
+        int(x or 0) for x in (purchase, commissions, bonuses)
+    ]
+    return dict(
+        invited=total,
+        funded=funded,
+        active=active,
+        conversion=round(100 * funded / total, 1) if total else 0,
+        total=purchase + commissions + bonuses,
+        month=int(month or 0) + int(recent or 0),
+        commissions=commissions,
+        bonuses=bonuses,
+        purchases=purchase,
+    )

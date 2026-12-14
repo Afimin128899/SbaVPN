@@ -53,7 +53,7 @@ def price_label(t):
 
 
 def details(t):
-    return f"├ Устройств · {t['devices']}\n└ Лимитный трафик · {traffic(t['traffic'])}"
+    return f"├ Устройств · {t['devices']}\n└ Белые списки · {traffic(t['traffic'])}"
 
 
 def short_name(name):
@@ -98,7 +98,7 @@ def category_screen(group):
     return (
         f"{name} · Выберите срок",
         "\n".join(lines)
-        + "\n\nЦена указана за весь срок. ГБ — пакет трафика на лимитных серверах.",
+        + "\n\nЦена указана за весь срок. ГБ — пакет трафика для белых списков.",
         rows,
         "buy",
     )
@@ -134,7 +134,7 @@ def shop(plans, days=None, *, category=None):
             )
         if forever:
             text.append(
-                "Навсегда\nОплатите один раз. Подписка и пакет лимитного трафика действуют без ограничения по времени."
+                "Навсегда\nОплатите один раз. Подписка и пакет трафика для белых списков действуют без ограничения по времени."
             )
         if terms or forever:
             actions = []
@@ -203,7 +203,7 @@ def shop(plans, days=None, *, category=None):
         t = options[0]
         return (
             "Подписка «Навсегда»",
-            f"Оплатите один раз. У подписки нет даты окончания.\n\n{details(t)}\n\nНа обычных серверах трафик безлимитный. На лимитных расходуется пакет без срока действия.\n\nСтоимость · {price_label(t)}",
+            f"Оплатите один раз. У подписки нет даты окончания.\n\n{details(t)}\n\nНа обычных серверах трафик безлимитный. Для белых списков расходуется пакет без срока действия.\n\nСтоимость · {price_label(t)}",
             rows,
             "buy",
         )
@@ -211,7 +211,7 @@ def shop(plans, days=None, *, category=None):
         f"Тарифы · {period(days)}",
         (f"Срок действия · {days} дн.\n\n" if days else "Выберите тариф\n\n")
         + "\n".join(lines)
-        + "\n\nГБ — пакет для лимитных серверов. На обычных серверах трафик безлимитный.",
+        + "\n\nГБ — пакет для белых списков. На обычных серверах трафик безлимитный.",
         rows,
         "terms" if days else "buy",
     )
@@ -240,7 +240,7 @@ def activation(s, t, renew):
         rows.append(
             [
                 B(
-                    text="Подключение и устройства",
+                    text="Подключить VPN",
                     web_app=WebAppInfo(
                         url=env("MINI_APP_URL") + f"?page=connect&sid={s.id}"
                     ),
@@ -257,10 +257,12 @@ def activation(s, t, renew):
             )
         if branded:
             rows.append([B(text="Страница подключения · QR", url=branded)])
+    if s.status == "active" and not s.transition and s.end > now():
+        rows.append([B(text="Устройства", callback_data=f"devices:{s.id}")])
     if t.trial:
         rows.append([B(text="Выбрать тариф", callback_data="buy")])
     rows.append([B(text="К подпискам", callback_data="subscriptions")])
     return (
-        f"{title}\n\n{lead}\n\n• Тариф · {t.name}\n• Устройств · {s.devices}\n• Лимитный трафик · {traffic(t.traffic)}\n• Срок · {until}",
+        f"{title}\n\n{lead}\n\n• Тариф · {t.name}\n• Устройств · {s.devices}\n• Белые списки · {traffic(t.traffic)}\n• Срок · {until}",
         rows,
     )

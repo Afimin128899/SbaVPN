@@ -52,12 +52,13 @@ from backend.schema import (
 from .assets import files, valid
 from .auth import A, D
 from .backup import KIND, allowed, request_export
-from .schema import topups, wallet_entries
+from .schema import fund_rewards, topups, wallet_entries
 from .site_pricing import SitePricing, payment_status, publish_prices
 from .wallet import review
 
 panel = APIRouter()
 tables = [
+    fund_rewards,
     topups,
     wallet_entries,
     users,
@@ -165,6 +166,8 @@ async def stats(d=D, u=A):
             else "",
             time=latest.created if latest else 0,
         ),
+        referral=await setting(d, "referral"),
+        funding=await setting(d, "funding"),
         site_payments=await payment_status(d),
         pending_sbp=await count(d, topups, topups.c.status == "pending"),
         users=n,
@@ -207,8 +210,10 @@ async def listing(
     cols = [
         col
         for col in t.c
-        if col.name not in ("password", "otp", "link", "url", "snapshot")
+        if col.name not in ("password", "otp", "link", "url", "snapshot", "invoice")
     ]
+    if t is topups:
+        cols.append((topups.c.invoice != "").label("invoice_ready"))
     require(sort in {col.name for col in cols})
     query = select(*cols)
     if uid and "uid" in t.c:
@@ -276,6 +281,11 @@ async def act(op: str, b: Action, d=D, u=A):
     await add(d, audit, uid=u.id, action=op, target=str(i))
     if op in ("payout_paid", "payout_reject"):
         return await review_payout(d, u.id, i, op == "payout_paid")
+    if op == "issue_crypto":
+        from .wallet import issue_crypto
+
+        await issue_crypto(d, u.id, i, v.get("url"))
+        return {"id": i}
     if op in ("approve_sbp", "reject_sbp"):
         return await review(
             d,
@@ -285,7 +295,24 @@ async def act(op: str, b: Action, d=D, u=A):
             str(v.get("bank_ref", "")),
             str(v.get("comment", "")),
         )
-    if op in ("tariffs", "promo_codes"):
+    if op == "rub_price":
+        t = await one(d, tariffs, tariffs.c.id == i, lock=True)
+        require(t and not t.trial, "Выберите платный тариф")
+        price = v.get("kopecks")
+        require(
+            type(price) is int
+            and 0 < price <= 100000000
+            and price * (100 - t.discount) >= 100,
+            "Проверьте цену в рублях",
+        )
+        require(
+            v.get("previous") == t.prices.get("wallet")
+            and v.get("discount") == t.discount,
+            "Тариф изменился. Обновите список.",
+            409,
+        )
+        await edit(d, tariffs, i, prices={**t.prices, "wallet": price})
+    elif op in ("tariffs", "promo_codes"):
         table = resources[op]
         if table is tariffs:
             x = Plan(**v)
@@ -367,8 +394,31 @@ async def act(op: str, b: Action, d=D, u=A):
             await edit(d, assets, a.id, file=v["file"])
         else:
             await add(d, assets, section=v["section"], file=v["file"])
-    elif op in ("rates", "content", "referral"):
+    elif op in ("rates", "content", "referral", "funding"):
+        if op == "funding":
+            require(
+                set(v) <= {"minimum_rub", "manual_crypto"}
+                and type(v.get("manual_crypto", True)) is bool
+                and type(v.get("minimum_rub")) is int
+                and 10 <= v["minimum_rub"] <= 100000,
+                "Минимум от 10 до 100 000 ₽",
+            )
         if op == "referral":
+            require(type(v.get("on_deposit", False)) is bool)
+            for k, upper in {
+                "deposit_percent": 100,
+                "welcome_rub": 100000,
+                "inviter_rub": 100000,
+                "threshold_rub": 100000,
+                "payout_rub": 10000000,
+            }.items():
+                require(
+                    type(v.get(k, 0)) is int
+                    and (500 if k == "payout_rub" else 0)
+                    <= v.get(k, 500 if k == "payout_rub" else 0)
+                    <= upper,
+                    "Проверьте условия наград и минимальную выплату от 500 ₽",
+                )
             require(
                 isinstance(v.get("currency", ""), str)
                 and (not v.get("percent") or v.get("currency") in currencies.values()),
@@ -380,6 +430,8 @@ async def act(op: str, b: Action, d=D, u=A):
                     type(n) is int and 0 <= n <= 10**15
                     for k, n in v.items()
                     if k != "currency"
+                    and not (op == "funding" and k == "manual_crypto")
+                    and not (op == "referral" and k == "on_deposit")
                 )
                 and v.get("percent", 0) <= 100
                 and v.get("hold", 0) <= 365

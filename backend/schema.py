@@ -261,6 +261,8 @@ Index("owner_history", orders.c.uid, orders.c.created)
 
 topups = table(
     "sbp_requests",
+    c("method", default="sbp", server_default="sbp"),
+    c("invoice", default="", server_default=""),
     fk("uid"),
     num("amount"),
     c("status", index=True),
@@ -277,4 +279,14 @@ wallet_entries = table(
     num("amount"),
     c("ref", unique=True),
     CheckConstraint("amount <> 0"),
+)
+
+fund_rewards = table(
+    "fund_rewards",
+    fk("uid"),
+    fk("source", "wallet_entries"),
+    num("commission"),
+    num("first_bonus"),
+    num("release"),
+    UniqueConstraint("source"),
 )

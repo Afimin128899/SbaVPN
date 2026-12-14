@@ -1,3 +1,15 @@
+0.9.9 · scripts/test.sh, npm run build, npm test
+No new upgrade operations detected.
+........................................................................ [ 87%]
+..........                                                               [100%]
+82 passed in 19.68s
+✓ built in 2.81s
+RUB Mini App catalog and review OK
+Site wallet funding preview and credit status OK
+Referral percentage, exact payout method and hidden FX quote OK
+Site payment buttons and owner pricing preview OK
+Mini App OK: 5 viewports, plans, lifetime, trial, renewal, promo, invoice, SDK Back, activation links, account, errors
+
 0.9.8 · scripts/test.sh
 No new upgrade operations detected.
 ........................................................................ [ 91%]

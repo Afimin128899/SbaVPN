@@ -29,7 +29,7 @@ from backend.devices import list_devices, remove_device
 from backend.funding import credits, funding, funding_options
 from backend.integrations.hexpartners import ProviderError, hexapi, sandbox
 from backend.integrations.payments import adapters, verify_callback
-from backend.referrals import referral_info, request_payout
+from backend.referrals import referral_info, request_payout, statistics
 from backend.sales import (
     catalog,
     checkout,
@@ -186,7 +186,7 @@ async def profile(d, u):
             topups.c.status,
             topups.c.comment,
         )
-        .where(topups.c.uid == u.id)
+        .where(topups.c.uid == u.id, topups.c.method == "sbp")
         .order_by(topups.c.id.desc())
         .limit(20),
     )
@@ -203,7 +203,7 @@ async def profile(d, u):
         topups=requests,
         subscriptions=plans,
         used_trials=await used_trials(d, u.id),
-        referral=await referral_info(d, u.id),
+        referral={**await referral_info(d, u.id), "stats": await statistics(d, u.id)},
         invited=await count(d, refs, refs.c.parent == u.id),
         ref="https://t.me/" + env("BOT_USERNAME") + "?start=ref_" + u.invite,
         orders=await rows(
@@ -217,7 +217,7 @@ async def profile(d, u):
                 orders.c.created,
                 orders.c.method,
             )
-            .where(orders.c.uid == u.id)
+            .where(orders.c.uid == u.id, orders.c.status != "pending")
             .order_by(orders.c.id.desc())
             .limit(100),
         ),
@@ -274,7 +274,7 @@ async def create_topup(b: Topup, d=D, u=U):
 
 
 class Funding(BaseModel):
-    rub: int = Field(strict=True, ge=100, le=100000)
+    rub: int = Field(strict=True, ge=10, le=100000)
     method: str = Field(max_length=16)
     quote: str = Field("", max_length=64)
 
