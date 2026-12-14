@@ -50,6 +50,7 @@ from backend.sales import (
     methods,
     owned,
     restore_subscriptions,
+    rub_catalog,
     stars,
     subvalues,
     used_trials,
@@ -58,7 +59,15 @@ from backend.schema import orders, refs, subs, tariffs, users
 from backend.wallet import display as wallet_amount
 from backend.wallet import summary
 from bot import icons
-from bot.storefront import activation, details, period, shop, shop_caption, traffic
+from bot.storefront import (
+    activation,
+    details,
+    period,
+    price_label,
+    shop,
+    shop_caption,
+    traffic,
+)
 
 dp = Dispatcher()
 commands = dict(
@@ -175,6 +184,16 @@ async def page(d, u, key):
             row(button("Поддержка", "support"))
         row(button("Выбрать тариф", "buy"))
         p = "buy"
+    elif p in ("balance", "fund") and await rub_catalog(d):
+        w = await summary(d, u.id)
+        title = "Рублёвый баланс"
+        text = f"Доступно · {wallet_amount(w['kopecks'], None)}\n\nЗдесь отображается общий баланс вашего аккаунта. Рублёвые операции доступны в личном кабинете сайта."
+        available = await credits(d, u.id)
+        if available:
+            text += f"\n\nРанее оплаченные единицы · {available}. Их можно использовать в карточке тарифа."
+        row(button("Обновить баланс", "balance"), mini("История платежей", "history"))
+        row(button("Тарифы", "buy"), button("Помощь", "paysupport"))
+        p = "payment"
     elif p in ("balance", "fund"):
         w = await summary(d, u.id)
         available = await credits(d, u.id)
@@ -201,7 +220,8 @@ async def page(d, u, key):
         text = f"{u.name} · ID {u.tg}\nС нами с {date(u.created)} · Аккаунт активен\nБонусы: {u.bonus}\nПриглашено: {await count(d, refs, refs.c.parent == u.id)}"
         w = await summary(d, u.id)
         text += "\nБаланс: " + wallet_amount(w["kopecks"], None)
-        text += f"\nДля покупок в боте: {await credits(d, u.id)} ед."
+        if available := await credits(d, u.id):
+            text += f"\nПредоплата · {available} ед."
         active = await count(
             d, subs, subs.c.uid == u.id, subs.c.status == "active", subs.c.end > now()
         )
@@ -315,6 +335,55 @@ async def page(d, u, key):
         if category is not None:
             path = f"plans&category={category}"
         row(mini("Открыть в приложении", path))
+    elif (
+        p in ("plan", "pay")
+        and await rub_catalog(d)
+        and (
+            rub_plan := await one(
+                d,
+                tariffs,
+                tariffs.c.id == int(args[0]),
+                tariffs.c.enabled,
+                ~tariffs.c.trial,
+            )
+        )
+    ):
+        require(
+            rub_plan.prices.get("wallet") and "wallet" in await methods(d, "site"),
+            "Тариф временно недоступен",
+        )
+        title = rub_plan.name + " · " + period(rub_plan.days)
+        text = (
+            details(rub_plan)
+            + f"\n\nСтоимость · {price_label(rub_plan)}\nБаланс · {wallet_amount((await summary(d, u.id))['kopecks'], None)}"
+        )
+        renew = (int(args[1]) or None) if len(args) > 1 else None
+        back = f"sub:{renew}" if renew else "buy"
+        available = await credits(d, u.id)
+        if (
+            available
+            and rub_plan.prices.get("stars")
+            and "stars" in await methods(d, "mini")
+        ):
+            alt = await checkout(
+                d,
+                u.id,
+                rub_plan.id,
+                "prepaid",
+                "mini",
+                await cache.get("promo:" + str(u.id)) or "",
+                renew,
+                preview=True,
+            )
+            if 0 < alt["amount"] <= available:
+                row(
+                    button(
+                        f"Использовать предоплату · {alt['amount']} ед.",
+                        f"spend:{rub_plan.id}:{renew or 0}:{alt['quote']}",
+                    )
+                )
+        row(button("Баланс", "balance"), button("Мои подписки", "subscriptions"))
+        p = "plans"
     elif p in ("plan", "pay", "spend"):
         tid = int(args[0])
         renew = (int(args[1]) or None) if len(args) > 1 else None
@@ -528,7 +597,7 @@ async def page(d, u, key):
                 button("Мои подписки", "subscriptions"),
             )
         else:
-            text = "Откройте историю платежей и проверьте статус заказа. Если звёзды списаны, а доступ не появился, не оплачивайте повторно.\n\nВ обращении укажите номер заказа, сумму и время списания."
+            text = "Откройте историю платежей и проверьте статус заказа. Если деньги списаны, а доступ не появился, не оплачивайте повторно.\n\nВ обращении укажите номер заказа, сумму и время списания."
             row(mini("История платежей", "history"))
         row(mini("Создать обращение", "support"))
         p = {"help": "faq", "paysupport": "payment"}.get(p, "support")
@@ -682,7 +751,7 @@ async def click(q: CallbackQuery):
         await route(q.message, q.from_user, q.data or "menu", True)
 
 
-VERSION = "0.9.6"
+VERSION = "0.9.7"
 
 
 def is_admin(m):

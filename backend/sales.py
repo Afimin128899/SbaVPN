@@ -52,8 +52,14 @@ async def methods(d, channel):
     ]
 
 
+async def rub_catalog(d):
+    return bool((await setting(d, "rub_catalog")).get("enabled"))
+
+
 async def catalog(d, channel):
     allowed = await methods(d, channel)
+    if channel == "mini" and await rub_catalog(d):
+        allowed = ["wallet"] if "wallet" in await methods(d, "site") else []
     plans = await rows(
         d, select(tariffs).where(tariffs.c.enabled).order_by(tariffs.c.position)
     )
@@ -221,6 +227,8 @@ async def checkout(
             )
     if t.trial:
         require(tid not in await used_trials(d, uid), "Пробный период уже использован")
+    if method == "stars" and not t.trial and not manual:
+        require(not await rub_catalog(d), "Выберите тариф заново", 409)
     prepaid = method == "prepaid"
     if prepaid:
         require(channel == "mini" and not t.trial and not manual, "Недоступно")

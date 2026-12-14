@@ -1,0 +1,110 @@
+"""Activate RUB wallet prices and configured external payment providers on the site."""
+
+import asyncio
+import json
+from decimal import ROUND_CEILING, Decimal
+
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
+
+from backend.core import add, cache, db, edit, env, now, one
+from backend.funding import conversion
+from backend.integrations.payments import configured, units
+from backend.schema import audit, providers, settings, tariffs, users
+from backend.site_pricing import missing_keys
+from backend.wallet import refresh_rate
+
+
+async def publish(d, uid, rate):
+    ready = ["wallet"]
+    for m in ("xrocket", "usdt", "lave", "ton"):
+        missing = (
+            missing_keys(m)
+            if m != "ton"
+            else ([] if configured(m) else ["CRYPTO_TOKEN"])
+        )
+        if not conversion(m):
+            missing.append("TOPUP_TON_PER_USD" if m == "ton" else "TOPUP_USDT_PER_USD")
+        if missing:
+            print(m, "· нужны", ", ".join(missing))
+        else:
+            ready.append(m)
+    updated = 0
+    plans = (
+        (
+            await d.execute(
+                select(tariffs)
+                .where(tariffs.c.enabled, ~tariffs.c.trial)
+                .with_for_update()
+            )
+        )
+        .mappings()
+        .all()
+    )
+    for t in plans:
+        prices = dict(t.prices)
+        if not prices.get("wallet") and t.cost > 0:
+            prices["wallet"] = int(
+                (Decimal(t.cost) * Decimal("1.30") * rate).to_integral_value(
+                    rounding=ROUND_CEILING
+                )
+            )
+        if not prices.get("wallet"):
+            print("Нет себестоимости для тарифа", t.id)
+            continue
+        for m in ready:
+            if m == "wallet" or prices.get(m):
+                continue
+            cur = {"lave": "USD", "ton": "TON"}.get(m, "USDT")
+            n = int(
+                (
+                    Decimal(prices["wallet"]) * conversion(m) * units[cur] / 100 / rate
+                ).to_integral_value(rounding=ROUND_CEILING)
+            )
+            if n > 0 and (m != "lave" or 10 <= n <= 1000000):
+                prices[m] = n
+        if prices != t.prices:
+            await edit(d, tariffs, t.id, prices=prices)
+            await add(d, audit, uid=uid, action="rub_prices", target=str(t.id))
+            updated += 1
+    await d.execute(
+        insert(settings)
+        .values(key="rub_catalog", value={"enabled": True}, created=now())
+        .on_conflict_do_update(
+            index_elements=[settings.c.key], set_={"value": {"enabled": True}}
+        )
+    )
+    for m in ready:
+        await d.execute(
+            insert(providers)
+            .values(name=m, enabled=True, created=now())
+            .on_conflict_do_update(
+                index_elements=[providers.c.name], set_={"enabled": True}
+            )
+        )
+        await add(d, audit, uid=uid, action="enable_payment", target=m)
+    print("Тарифов обновлено", updated, "· включены", ", ".join(ready))
+    if not env("SBP_INSTRUCTIONS"):
+        print("Для заявок СБП заполните SBP_INSTRUCTIONS")
+
+
+async def main():
+    owner = env("ADMIN_IDS", "").split(",")[0].strip()
+    if not owner.isdigit():
+        raise SystemExit("Проверьте ADMIN_IDS")
+    raw = await cache.get("usd:rub")
+    if not raw or now() - json.loads(raw)["updated"] > 86400:
+        await refresh_rate()
+        raw = await cache.get("usd:rub")
+    rate = Decimal(json.loads(raw)["rate"])
+    if not rate.is_finite() or not 0 < rate <= 10000:
+        raise SystemExit("Проверьте курс ЦБ")
+    async with db.begin() as d:
+        u = await one(d, users, users.c.tg == int(owner), ~users.c.blocked)
+        if not u:
+            raise SystemExit("Откройте /start с аккаунта владельца")
+        await publish(d, u.id, rate)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

@@ -10,7 +10,7 @@ export type Plan = {
   days: number;
   devices: number;
   traffic: number;
-  prices: { stars?: number };
+  prices: { stars?: number; wallet?: number };
   discount: number;
 };
 
@@ -67,15 +67,17 @@ export function Silver({ name }: { name: string }) {
 export function eligiblePlans(plans: Plan[], me: Account) {
   const claimed = new Set(me.used_trials ?? me.subscriptions.map((s) => s.tid));
   return plans.filter((t) =>
-    t.trial ? !claimed.has(t.id) : (t.prices.stars ?? 0) > 0,
+    t.trial ? !claimed.has(t.id) : (t.prices.wallet ?? t.prices.stars ?? 0) > 0,
   );
 }
 
 const period = (days: number) =>
   ({ 0: "Навсегда", 30: "1 мес.", 90: "3 мес.", 180: "6 мес." })[days] ??
   days + " дн.";
-const stars = (t: Plan) =>
-  Math.floor(((t.prices.stars || 0) * (100 - t.discount)) / 100);
+const price = (t: Plan) =>
+  Math.floor(
+    ((t.prices.wallet || t.prices.stars || 0) * (100 - t.discount)) / 100,
+  );
 const planIcon = (t: Plan) => {
   if (t.trial) return "referral";
   if (!t.days) return "infinity";
@@ -400,7 +402,7 @@ export function MiniPlans({
       : preferred;
   const options = paid
     .filter((t) => t.days === days)
-    .sort((a, b) => a.devices - b.devices || stars(a) - stars(b));
+    .sort((a, b) => a.devices - b.devices || price(a) - price(b));
   function select(n: number) {
     if (n) remember(n);
     selectFeedback();
@@ -411,7 +413,7 @@ export function MiniPlans({
       .filter((t) => t.days > 0 && normalize(t.name) === normalize(focus.name))
       .sort(
         (a, b) =>
-          a.days - b.days || a.devices - b.devices || stars(a) - stars(b),
+          a.days - b.days || a.devices - b.devices || price(a) - price(b),
       );
     return (
       <div className="mini-catalog">
@@ -429,7 +431,9 @@ export function MiniPlans({
                 {t.traffic > 0 && " · " + trafficText(t.traffic)}
               </span>
             </span>
-            <span className="mini-price">{money(stars(t), "XTR")}</span>
+            <span className="mini-price">
+              {money(price(t), t.prices.wallet ? "RUB" : "XTR")}
+            </span>
             <ChevronRight />
           </button>
         ))}
@@ -512,8 +516,15 @@ export function MiniPlans({
                   </span>
                 </span>
                 <span className="mini-price">
-                  {t.discount > 0 && <del>{money(t.prices.stars, "XTR")}</del>}
-                  {money(stars(t), "XTR")}
+                  {t.discount > 0 && (
+                    <del>
+                      {money(
+                        t.prices.wallet || t.prices.stars,
+                        t.prices.wallet ? "RUB" : "XTR",
+                      )}
+                    </del>
+                  )}
+                  {money(price(t), t.prices.wallet ? "RUB" : "XTR")}
                 </span>
                 <ChevronRight />
               </button>
@@ -632,7 +643,7 @@ export function MiniCheckout({
         <strong>
           {quote
             ? money(quote.amount, quote.currency)
-            : money(stars(choice), "XTR")}
+            : money(price(choice), "XTR")}
         </strong>
       </div>
       <button className="primary" disabled={sending}>

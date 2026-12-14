@@ -472,6 +472,15 @@ try {
     ...account,
     user: { ...account.user, name: "Александр Константинопольский" },
   };
+  plans = [{ ...tariffs.find((t) => t.id === 30), prices: { wallet: 12950 } }];
+  await visit("?page=plans");
+  const orderCount = orders.length;
+  await button(/Стандарт.*129,5 ₽/).click();
+  await button("Вернуться к тарифам").waitFor();
+  await check("rub-review");
+  assert.equal(orders.length, orderCount);
+  assert.ok(!(await page.locator("body").innerText()).includes("★"));
+  console.log("RUB Mini App catalog and review OK");
   plans = [
     plan(222, "Мой собственный тариф", 28, 3, 200, 270),
     plan(200, "Сайт", 30, 3, 20, 0),

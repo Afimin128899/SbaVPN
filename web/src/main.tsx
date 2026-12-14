@@ -290,9 +290,12 @@ function Wallet({
       <h2>{(w.kopecks / 100).toLocaleString("ru")} ₽</h2>
       <button onClick={reload}>Обновить данные</button>
       {!!me.credits && <p>Для покупок в боте · {me.credits} ед. SbaVPN</p>}
-      {!mini && openOrder && me.funding?.length > 0 && (
+      {!mini && openOrder && (
         <details>
           <summary>Пополнить онлайн</summary>
+          {!me.funding?.length && (
+            <p>Пока нет доступных онлайн-касс. Обратитесь в поддержку.</p>
+          )}
           <form
             onSubmit={async (e) => {
               e.preventDefault();
@@ -331,10 +334,10 @@ function Wallet({
                 }}
               />
             </label>
-            {me.funding.map((m: string) => (
+            {["xrocket", "usdt", "ton", "lave"].map((m: string) => (
               <button
                 type="button"
-                disabled={sending}
+                disabled={sending || !me.funding?.includes(m)}
                 key={m}
                 aria-pressed={provider === m}
                 className={provider === m ? "primary" : ""}
@@ -345,6 +348,7 @@ function Wallet({
                 }}
               >
                 {labels[m]}
+                {!me.funding?.includes(m) && " · недоступно"}
               </button>
             ))}
             {bill && (
@@ -363,6 +367,7 @@ function Wallet({
           </form>
         </details>
       )}
+      {!mini && !me.sbp_enabled && <p>СБП · недоступно</p>}
       {!mini && me.sbp_enabled && (
         <details open={!!pending}>
           <summary>Пополнить через СБП</summary>
@@ -921,7 +926,8 @@ function App() {
   });
   // Only preview the terms when opening checkout. A separate tap creates the order.
   useEffect(() => {
-    if (!mini || page !== "buy" || !choice || quote) return;
+    if (!mini || page !== "buy" || !choice || quote || choice.prices.wallet)
+      return;
     let active = true;
     setSending(true);
     api("order?preview=true", checkoutData())
@@ -1017,7 +1023,10 @@ function App() {
   const pick = (t, renew = null) => {
     if (
       !t ||
-      (!t.trial && (mini ? !t.prices.stars : !siteMethods(t.prices).length))
+      (!t.trial &&
+        (mini
+          ? !(t.prices.wallet || t.prices.stars)
+          : !siteMethods(t.prices).length))
     )
       return E("Тариф временно недоступен");
     C({ ...t, renew });
@@ -1455,6 +1464,35 @@ function App() {
         return features;
       case "buy":
         if (!choice) return cards;
+        if (mini && choice.prices.wallet && !choice.trial)
+          return (
+            <article className="mini-checkout">
+              <small>ТАРИФ</small>
+              <h2>{choice.name}</h2>
+              <p>
+                {choice.days ? daysText(choice.days) : "Без срока окончания"} ·{" "}
+                {devicesText(choice.devices)}
+              </p>
+              <p>{choice.description}</p>
+              <div className="mini-total">
+                <span>Стоимость</span>
+                <strong>
+                  {money(
+                    Math.floor(
+                      (choice.prices.wallet * (100 - choice.discount)) / 100,
+                    ),
+                    "RUB",
+                  )}
+                </strong>
+              </div>
+              <p>
+                На балансе{" "}
+                {money(me.wallet.kopecks, "RUB").replace("Бесплатно", "0 ₽")}
+              </p>
+              <button onClick={() => go("profile")}>Мой профиль</button>
+              <button onClick={() => go("plans")}>Вернуться к тарифам</button>
+            </article>
+          );
         return (
           <form
             className={mini ? "mini-checkout" : undefined}

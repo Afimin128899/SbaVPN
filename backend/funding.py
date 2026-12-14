@@ -61,6 +61,9 @@ async def funding(d, uid, method, value, *, bot=False, quote=""):
     require(user and not user.blocked)
     ref = str(uuid4())
     if bot:
+        from .sales import rub_catalog
+
+        require(not await rub_catalog(d), "Пополнение звёздами отключено", 409)
         require(
             method == "stars"
             and value in PACKS

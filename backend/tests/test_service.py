@@ -2053,3 +2053,44 @@ async def test_provider_funding_only_site(monkeypatch, method, amount, currency)
             d, jobs, jobs.c.kind == "issue"
         )
     await cache.delete("usd:rub")
+
+
+async def test_ruble_catalog_and_provider_activation(monkeypatch):
+    from decimal import Decimal
+
+    from backend.funding import funding, funding_options
+    from backend.sales import catalog
+    from scripts.rubles import publish
+
+    monkeypatch.setenv("TOPUP_USDT_PER_USD", "1")
+    monkeypatch.setenv("XROCKET_TOKEN", "test")
+    monkeypatch.setenv("XROCKET_WEBHOOK_SECRET", "test")
+    await cache.set("usd:rub", json.dumps(dict(rate="80", date="test", updated=now())))
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+        await publish(d, u.id, Decimal(80))
+        await publish(d, u.id, Decimal(90))
+        assert (await catalog(d, "mini"))[0]["prices"] == {"wallet": 10400}
+        assert {"usdt", "xrocket"} <= set(await funding_options(d))
+        assert (await catalog(d, "site"))[0]["prices"]["xrocket"] == 1300000
+        for key in [
+            "balance",
+            "fund",
+            "fund:100",
+            "buy",
+            "terms",
+            "term:30",
+            "category:1",
+            "plan:1",
+        ]:
+            _, body, rows = await page(d, u, key)
+            screen = body + " ".join(b.text for row in rows for b in row)
+            assert "₽" in screen and "⭐" not in screen and "звёзд" not in screen
+        with pytest.raises(HTTPException):
+            await funding(d, u.id, "stars", 100, bot=True)
+        with pytest.raises(HTTPException):
+            await checkout(d, u.id, 1, "stars", "mini")
+        assert await count(d, orders) == 0
+        result = await checkout(d, u.id, 1, "wallet", "site", preview=True)
+        assert result["amount"] == 10400 and result["currency"] == "RUB"
+    await cache.delete("usd:rub")

@@ -1,7 +1,8 @@
 No new upgrade operations detected.
-........................................................................ [ 98%]
-.                                                                        [100%]
-73 passed in 14.59s
+........................................................................ [ 97%]
+..                                                                       [100%]
+74 passed in 44.18s
+RUB Mini App catalog and review OK
 Site wallet funding preview and credit status OK
 Referral percentage, exact payout method and hidden FX quote OK
 Site payment buttons and owner pricing preview OK
