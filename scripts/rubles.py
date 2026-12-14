@@ -14,10 +14,13 @@ from backend.integrations.payments import configured, units
 from backend.schema import audit, providers, settings, tariffs, users
 from backend.site_pricing import missing_keys
 from backend.wallet import refresh_rate
+from scripts.tariffs import stars_price
 
 
 async def publish(d, uid, rate, *, bot=None):
     ready = ["wallet"]
+    if bot and configured("stars"):
+        ready.append("stars")
     for m in ("xrocket", "usdt", "lave", "ton"):
         missing = (
             missing_keys(m)
@@ -53,8 +56,10 @@ async def publish(d, uid, rate, *, bot=None):
         if not prices.get("wallet"):
             print("Нет себестоимости для тарифа", t.id)
             continue
+        if "stars" in ready and not prices.get("stars") and 0 < t.cost <= 10000:
+            prices["stars"] = stars_price(t.cost, 30)
         for m in ready:
-            if m == "wallet" or prices.get(m):
+            if m in ("wallet", "stars") or prices.get(m):
                 continue
             cur = {"lave": "USD", "ton": "TON"}.get(m, "USDT")
             n = int(
@@ -100,7 +105,12 @@ async def publish(d, uid, rate, *, bot=None):
 async def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--bot", action=argparse.BooleanOptionalAction, default=None)
+    parser.add_argument("--price-list", action="store_true")
     args = parser.parse_args()
+    if args.price_list:
+        from scripts.prices import main as apply_prices
+
+        await apply_prices()
     owner = env("ADMIN_IDS", "").split(",")[0].strip()
     if not owner.isdigit():
         raise SystemExit("Проверьте ADMIN_IDS")

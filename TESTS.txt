@@ -1,3 +1,9 @@
+0.9.10 · scripts/test.sh
+No new upgrade operations detected.
+........................................................................ [ 85%]
+............                                                             [100%]
+84 passed in 16.36s
+
 0.9.9 · scripts/test.sh, npm run build, npm test
 No new upgrade operations detected.
 ........................................................................ [ 87%]

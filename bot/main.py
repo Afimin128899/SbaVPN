@@ -189,6 +189,7 @@ async def page(d, u, key):
     elif p in (
         "manual",
         "requestcrypto",
+        "starpack",
         "sum",
         "customrub",
         "sbprub",
@@ -481,7 +482,7 @@ async def page(d, u, key):
             )
         available = await credits(d, u.id)
         if (
-            available
+            (available or await rubles.enabled(d))
             and not await cache.get("promo:" + str(u.id))
             and rub_plan.prices.get("stars")
             and "stars" in await methods(d, "mini")
@@ -496,6 +497,8 @@ async def page(d, u, key):
                 renew,
                 preview=True,
             )
+            if alt["amount"] > available and await rubles.enabled(d):
+                row(button(f"Пополнить Stars · тариф {alt['amount']} ед.", "starpack"))
             if 0 < alt["amount"] <= available:
                 row(
                     button(
@@ -901,7 +904,7 @@ async def click(q: CallbackQuery):
         await route(q.message, q.from_user, q.data or "menu", True)
 
 
-VERSION = "0.9.9"
+VERSION = "0.9.10"
 
 
 def is_admin(m):
@@ -970,6 +973,14 @@ async def publish_icons(m: Message):
             if accepted
             else "Telegram вернул кнопку без ID иконки. Проверьте Premium именно у владельца бота или дополнительное имя на Fragment. Обычные эмодзи останутся доступны."
         )
+
+
+@dp.message(Command("payments"))
+async def payment_options(m: Message):
+    if is_admin(m):
+        async with db.begin() as d:
+            text = await rubles.diagnostics(d)
+        await m.answer(text, protect_content=True)
 
 
 @dp.message(Command("bill"))

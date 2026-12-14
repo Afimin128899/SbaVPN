@@ -5,7 +5,7 @@ from decimal import Decimal
 from aiogram.types import InlineKeyboardButton as B
 
 from backend.core import cache, env, one, require, reveal, setting
-from backend.funding import funding, funding_options
+from backend.funding import PACKS, credits, funding, funding_options, stars_available
 from backend.integrations.payments import units
 from backend.schema import topups
 from backend.wallet import balance, display, minimum_rub, operators, request_topup
@@ -73,11 +73,26 @@ async def screen(d, u, p, args):
                 [companion(f"{n} ₽", f"sum:{n}") for n in presets[i : i + 2]]
             )
         buttons.append([companion("Другая сумма", "customrub")])
+        if await stars_available(d):
+            buttons.append([companion("Telegram Stars", "starpack")])
         pending = await one(
             d, topups, topups.c.uid == u.id, topups.c.status == "pending"
         )
         if pending:
             buttons.append([companion("Статус заявки", f"sbpinfo:{pending.id}")])
+    elif p == "starpack":
+        require(await stars_available(d), "Пополнение Stars сейчас недоступно")
+        if args:
+            require(len(args) == 1 and args[0] in {str(n) for n in PACKS})
+            result = await funding(d, u.id, "stars", int(args[0]), bot=True, chat=True)
+            return result["ref"]
+        title = "Telegram Stars"
+        text = f"Предоплата · {await credits(d, u.id)} ед.\n\n1 ⭐ даёт 1 единицу SbaVPN для оплаты тарифов в боте. Баланс в рублях не изменится. Выберите пакет."
+        for i in range(0, len(PACKS), 2):
+            buttons.append(
+                [companion(f"{n} ⭐", f"starpack:{n}") for n in PACKS[i : i + 2]]
+            )
+        back = "fund"
     elif p == "customrub":
         await cache.set("input:" + str(u.id), "customrub", ex=180)
         text = f"Отправьте сумму от {minimum} до 100 000 ₽ одним сообщением без копеек. Ввод доступен 3 минуты."
@@ -136,7 +151,11 @@ async def screen(d, u, p, args):
                 if method in options:
                     buttons.append([companion(NAMES[method], f"{key}:{n}")])
             if not buttons:
-                text = "Сейчас способы пополнения недоступны. Обратитесь в поддержку."
+                text = "Сейчас способы пополнения в рублях недоступны. Обратитесь в поддержку."
+            if await stars_available(d):
+                buttons.append(
+                    [companion("Telegram Stars · отдельные пакеты", "starpack")]
+                )
         elif p == "manual":
             title = "Крипта через администратора"
             section = "crypto"
@@ -167,3 +186,61 @@ async def screen(d, u, p, args):
             buttons.append([primary("Создать счёт", f"{p}:{n}:{v['quote']}")])
     buttons.append([companion("Поддержка", "paysupport")])
     return title, text, buttons, back, section
+
+
+async def diagnostics(d):
+    from sqlalchemy import select
+
+    from backend.funding import conversion
+    from backend.integrations.payments import configured
+    from backend.schema import providers
+    from backend.site_pricing import missing_keys
+
+    active = set(await d.scalars(select(providers.c.name).where(providers.c.enabled)))
+    options = await funding_options(d)
+    lines = [
+        "Пополнения в боте · "
+        + ("включены" if await enabled(d) else "рублёвый режим чата отключён")
+    ]
+    for method, label in NAMES.items():
+        missing = (
+            missing_keys(method)
+            if method != "ton"
+            else ([] if configured(method) else ["CRYPTO_TOKEN"])
+        )
+        if not conversion(method):
+            missing.append(
+                "TOPUP_TON_PER_USD" if method == "ton" else "TOPUP_USDT_PER_USD"
+            )
+        if method not in active:
+            missing.append("касса выключена")
+        if "wallet" not in active:
+            missing.append("wallet выключен")
+        if not missing and method not in options:
+            missing.append("проверьте курс ЦБ")
+        lines.append(label + " · " + (", ".join(missing) or "настроено"))
+    lines.append(
+        "Stars · "
+        + (
+            "настроено"
+            if await stars_available(d)
+            else "проверьте провайдер stars и цены Stars"
+        )
+    )
+    lines.append(
+        "СБП · "
+        + ("настроено" if env("SBP_INSTRUCTIONS") else "нужна SBP_INSTRUCTIONS")
+    )
+    owners = await operators(d, 0)
+    manual = (await setting(d, "funding")).get("manual_crypto", True)
+    lines.append(
+        "Крипта вручную · "
+        + (
+            "выключена"
+            if not manual
+            else "нужен владелец"
+            if not owners
+            else "доступна при наличии другого владельца для проверки заявки"
+        )
+    )
+    return "\n".join(lines)

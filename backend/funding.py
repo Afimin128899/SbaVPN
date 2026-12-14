@@ -8,7 +8,7 @@ from sqlalchemy import case, func, select
 
 from .core import add, cache, count, digest, enqueue, env, now, one, require
 from .integrations.payments import currencies, units
-from .schema import events, orders, users
+from .schema import events, orders, tariffs, users
 
 PACKS = (50, 100, 250, 500, 1000, 2500)
 
@@ -44,6 +44,22 @@ def conversion(m):
     return None
 
 
+async def stars_available(d):
+    from .sales import methods
+
+    return "stars" in await methods(d, "mini") and bool(
+        await d.scalar(
+            select(tariffs.c.id)
+            .where(
+                tariffs.c.enabled,
+                ~tariffs.c.trial,
+                tariffs.c.prices["stars"].as_integer() > 0,
+            )
+            .limit(1)
+        )
+    )
+
+
 async def funding_options(d):
     from .sales import methods
 
@@ -64,7 +80,16 @@ async def funding(d, uid, method, value, *, bot=False, quote="", chat=False):
     if bot:
         from .sales import rub_catalog
 
-        require(not await rub_catalog(d), "Пополнение звёздами отключено", 409)
+        if await rub_catalog(d):
+            from .core import setting
+
+            require(
+                chat
+                and (await setting(d, "rub_catalog")).get("bot") is True
+                and await stars_available(d),
+                "Пополнение звёздами отключено",
+                409,
+            )
         require(
             method == "stars"
             and value in PACKS

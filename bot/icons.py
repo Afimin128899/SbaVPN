@@ -67,6 +67,7 @@ actions = dict(
     subscriptions="key",
     balance="wallet",
     fund="wallet",
+    starpack="crown",
     manual="wallet",
     requestcrypto="card",
     sum="wallet",

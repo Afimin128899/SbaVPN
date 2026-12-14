@@ -311,7 +311,7 @@ async def work(d, j, bot):
         pid, url = await adapters[o.method].create(o)
         require(url.startswith("https://"))
         await edit(d, orders, i, provider_id=pid, url=url)
-        if o.method == "stars":
+        if o.method == "stars" and not o.snapshot.get("chat"):
             await notify(
                 d,
                 o.uid,

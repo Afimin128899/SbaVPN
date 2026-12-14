@@ -2378,3 +2378,97 @@ async def test_bot_device_ownership(monkeypatch):
             await page(d, parent, key)
         await page(d, u, key)
         delete.assert_awaited_once_with("sub", 7)
+
+
+async def test_owner_price_list(monkeypatch):
+    from sqlalchemy import select
+
+    from backend.core import rows
+    from backend.sales import catalog
+    from scripts.prices import apply_prices
+
+    async with db.begin() as d:
+        owner = await register(d, 1, "Owner")
+        expected = {}
+        for days, amounts in [
+            (14, [69, 99, 119]),
+            (30, [139, 179, 249]),
+            (90, [309, 439, 649]),
+            (180, [539, 749, 999]),
+            (360, [819, 1099, 1499]),
+            (0, [1999]),
+        ]:
+            for devices, rub in zip([2, 5, 15] if days else [15], amounts, strict=True):
+                i = await add(
+                    d,
+                    tariffs,
+                    plan=str(uuid4()),
+                    name="VPN",
+                    days=days,
+                    devices=devices,
+                    enabled=True,
+                    prices={"wallet": 123, "stars": 90},
+                )
+                expected[i] = rub * 100
+        for changes in (dict(trial=True), dict(enabled=False), dict(days=31)):
+            await add(
+                d,
+                tariffs,
+                plan=str(uuid4()),
+                name="Other",
+                **{**dict(days=30, devices=2, enabled=True), **changes},
+            )
+        assert await apply_prices(d, owner.id) == 16
+        for t in await rows(d, select(tariffs)):
+            assert t["prices"] == (
+                {"wallet": expected[t["id"]], "stars": 90}
+                if t["id"] in expected
+                else {}
+            )
+        await add(d, providers, name="wallet", enabled=True)
+        await add(d, settings, key="rub_catalog", value={"enabled": True})
+        for channel in ["mini", "site"]:
+            assert {
+                t["id"]: t["prices"]["wallet"]
+                for t in await catalog(d, channel)
+                if t["id"] in expected
+            } == expected
+        await edit(d, tariffs, 1, prices={"wallet": 11900})
+        assert await apply_prices(d, owner.id) == 0
+        assert (await one(d, tariffs, tariffs.c.id == 1)).prices["wallet"] == 11900
+
+
+async def test_stars_alongside_rubles(monkeypatch):
+    from backend.funding import credits
+    from backend.integrations.payments import adapters
+    from backend.wallet import balance
+    from backend.workers.main import work
+    from bot.rubles import diagnostics
+
+    async with db.begin() as d:
+        u = await chat_payments(d, monkeypatch)
+        assert callback((await page(d, u, "fund"))[2], "starpack") == "starpack"
+        choices = (await page(d, u, "sum:10"))[2]
+        for method in ["starpack", "fl", "fx", "fu", "ft", "sbprub"]:
+            callback(choices, method)
+        assert "100 ⭐" in [
+            b.text for row in (await page(d, u, "starpack"))[2] for b in row
+        ]
+        await page(d, u, "starpack:100")
+        await page(d, u, "starpack:100")
+        assert await count(d, orders) == 1
+        o = await one(d, orders)
+        monkeypatch.setattr(
+            adapters["stars"],
+            "create",
+            AsyncMock(return_value=("fixture", "https://example.invalid/pay")),
+        )
+        await work(d, await one(d, jobs, jobs.c.kind == "invoice"), None)
+        assert await one(d, notes, notes.c.key == "update-invoice:" + o.ref)
+        assert not await one(d, notes, notes.c.key == "invoice:" + o.ref)
+        await stars(d, u.tg, o.ref, 100, "XTR", "fixture")
+        assert await credits(d, u.id) == 100 and await balance(d, u.id) == 0
+        assert callback((await page(d, u, "plan:1"))[2], "spend")
+        monkeypatch.setenv("CRYPTO_TOKEN", "")
+        report = await diagnostics(d)
+        assert "CRYPTO_TOKEN" in report and "test_only" not in report
