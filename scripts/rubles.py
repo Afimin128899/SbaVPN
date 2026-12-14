@@ -73,8 +73,16 @@ async def publish(d, uid, rate, *, bot=None):
             await edit(d, tariffs, t.id, prices=prices)
             await add(d, audit, uid=uid, action="rub_prices", target=str(t.id))
             updated += 1
+    await activate(d, uid, ready, bot)
+    print("Тарифов обновлено", updated, "· включены", ", ".join(ready))
+    if not env("SBP_INSTRUCTIONS"):
+        print("Для заявок СБП заполните SBP_INSTRUCTIONS")
+
+
+async def activate(d, uid, ready, bot):
     current = await one(d, settings, settings.c.key == "rub_catalog", lock=True)
     config = {
+        **(current.value if current else {}),
         "enabled": True,
         "bot": current.value.get("bot", False)
         if current and bot is None
@@ -97,9 +105,6 @@ async def publish(d, uid, rate, *, bot=None):
             )
         )
         await add(d, audit, uid=uid, action="enable_payment", target=m)
-    print("Тарифов обновлено", updated, "· включены", ", ".join(ready))
-    if not env("SBP_INSTRUCTIONS"):
-        print("Для заявок СБП заполните SBP_INSTRUCTIONS")
 
 
 async def main():

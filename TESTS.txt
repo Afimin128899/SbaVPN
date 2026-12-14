@@ -1,3 +1,8 @@
+0.9.12 · scripts/test.sh · PostgreSQL + Redis
+No new upgrade operations detected.
+89 passed in 16.85s
+Мастер с тестовыми данными, откат .env при неверной конфигурации Compose, проверка меню и уведомления владельца. Без реальных платежей.
+
 0.9.11 · scripts/test.sh
 No new upgrade operations detected.
 ........................................................................ [ 82%]

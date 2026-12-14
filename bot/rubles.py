@@ -19,8 +19,8 @@ from backend.wallet import balance, display, minimum_rub, operators, request_top
 GATES = {"fx": "xrocket", "fu": "usdt", "ft": "ton", "fl": "lave"}
 NAMES = {
     "xrocket": "xRocket · USDT",
-    "usdt": "Crypto Pay · USDT",
-    "ton": "Crypto Pay · TON",
+    "usdt": "Crypto Pay @send · USDT",
+    "ton": "Crypto Pay @send · TON",
     "lave": "Lave Pay · USD",
 }
 
@@ -72,6 +72,13 @@ async def screen(d, u, p, args):
     back = "balance"
     if p == "fund":
         text = f"На балансе {rub(await balance(d, u.id))}\n\nВыберите сумму в рублях или введите свою."
+        channels = ["СБП через администратора"] if env("SBP_INSTRUCTIONS") else []
+        available = await funding_options(d)
+        channels.extend(label for method, label in NAMES.items() if method in available)
+        if channels:
+            text += "\n\nПосле выбора суммы доступны\n" + "\n".join(
+                "• " + name for name in channels
+            )
         presets = sorted(
             {
                 minimum,
@@ -164,7 +171,7 @@ async def screen(d, u, p, args):
             text = f"Зачислим {n} ₽. Выберите способ оплаты."
             options = await funding_options(d)
             if env("SBP_INSTRUCTIONS"):
-                buttons.append([companion("СБП · по заявке", f"sbprub:{n}")])
+                buttons.append([companion("СБП через администратора", f"sbprub:{n}")])
             if (await setting(d, "funding")).get(
                 "manual_crypto", True
             ) and await operators(d, u.id):
@@ -258,11 +265,17 @@ async def diagnostics(d):
             else "проверьте stars, wallet и рублёвые цены"
         )
     )
-    lines.append(
-        "СБП · "
-        + ("настроено" if env("SBP_INSTRUCTIONS") else "нужна SBP_INSTRUCTIONS")
-    )
     owners = await operators(d, 0)
+    lines.append(
+        "СБП через администратора · "
+        + (
+            "нужна SBP_INSTRUCTIONS"
+            if not env("SBP_INSTRUCTIONS")
+            else "настроено"
+            if owners
+            else "нет владельца для проверки"
+        )
+    )
     manual = (await setting(d, "funding")).get("manual_crypto", True)
     lines.append(
         "Крипта вручную · "

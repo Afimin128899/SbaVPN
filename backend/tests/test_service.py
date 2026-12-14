@@ -2574,3 +2574,62 @@ async def test_star_rate_preserves_legacy_invoice(monkeypatch):
         await stars(d, u.tg, current.ref, 100, "XTR", "new")
         assert await balance(d, u.id) == 13000
         assert await credits(d, u.id) == 100
+
+
+async def test_payment_wizard():
+    from scripts.payment_env import configure
+
+    raw = "DOMAIN=test.local\nOTHER=${DOMAIN}\nCRYPTO_TOKEN=existing\nSBP_INSTRUCTIONS="
+    answers = iter(["Банк #1 +70000000000", "token", "test$secret", "", "1,01", ""])
+    data, selected = configure(raw, ["xrocket", "usdt", "sbp"], lambda _: next(answers))
+    assert selected == ["xrocket", "usdt", "sbp"]
+    assert "OTHER=${DOMAIN}\nCRYPTO_TOKEN=existing\n" in data
+    assert "SBP_INSTRUCTIONS='Банк #1 +70000000000'" in data
+    assert "XROCKET_WEBHOOK_SECRET='test$secret'" in data
+    assert "TOPUP_USDT_PER_USD='1.01'" in data
+    assert configure(data, selected, lambda _: "") == (data, selected)
+    for bad in ["", "a\nB=2", "x'y"]:
+        with pytest.raises(SystemExit):
+            configure("", ["sbp"], lambda _: bad)
+    with pytest.raises(SystemExit):
+        configure(raw + "\nSBP_INSTRUCTIONS=duplicate", ["sbp"], lambda _: "abc")
+
+
+async def test_payment_setup_selected(monkeypatch, capsys):
+    from scripts.payment_setup import main, validate
+
+    monkeypatch.setenv("ADMIN_IDS", "1")
+    async with db.begin() as d:
+        await setup(d, monkeypatch)
+        with pytest.raises(SystemExit, match="владелец"):
+            await validate(d, ["sbp"])
+        role = await add(d, roles, role="owner")
+        await add(d, admins, uid=1, role_id=role, password="x", otp="x")
+        before = (await one(d, tariffs)).prices
+    for key in [
+        "SBP_INSTRUCTIONS",
+        "CRYPTO_TOKEN",
+        "XROCKET_TOKEN",
+        "XROCKET_WEBHOOK_SECRET",
+    ]:
+        monkeypatch.setenv(key, "fixture_only")
+    monkeypatch.setenv("TOPUP_USDT_PER_USD", "1")
+    await cache.set("usd:rub", json.dumps(dict(rate="100", updated=now())), ex=300)
+    await main("enable", "sbp", "usdt", "xrocket")
+    await main("check")
+    assert "fixture_only" not in capsys.readouterr().out
+    async with db.begin() as d:
+        assert (await one(d, tariffs)).prices == before
+        u = await one(d, users, users.c.id == 2)
+        info = (await page(d, u, "fund"))[1]
+        assert all(
+            label in info for label in ("СБП через администратора", "xRocket", "@send")
+        )
+        buttons = (await page(d, u, "sum:10"))[2]
+        for key in ("sbprub", "fx", "fu"):
+            callback(buttons, key)
+        assert not await one(
+            d, providers, providers.c.name == "ton", providers.c.enabled
+        )
+        await page(d, u, "sbpcreate:10")
+        assert await one(d, notes, notes.c.key == "sbp:1:1")
