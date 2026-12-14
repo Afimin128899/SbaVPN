@@ -3,4 +3,4 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 bash scripts/update-vpn.sh
-docker compose exec -T backend python -m scripts.rubles
+docker compose exec -T backend python -m scripts.rubles "$@"

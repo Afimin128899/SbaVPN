@@ -249,11 +249,14 @@ def activation(s, t, renew):
             ]
         )
     if s.link and not s.transition and s.status == "active" and s.end > now():
-        link = connect_url(s.id, s.link) or reveal(s.link)
+        branded = connect_url(s.id, s.link)
+        link = branded or reveal(s.link)
         if len(link) <= 256:
             rows.append(
                 [B(text="Скопировать ссылку", copy_text=CopyTextButton(text=link))]
             )
+        if branded:
+            rows.append([B(text="Страница подключения · QR", url=branded)])
     if t.trial:
         rows.append([B(text="Выбрать тариф", callback_data="buy")])
     rows.append([B(text="К подпискам", callback_data="subscriptions")])

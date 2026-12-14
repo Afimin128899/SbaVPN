@@ -54,7 +54,7 @@ async def funding_options(d):
     return [m for m in enabled if conversion(m)]
 
 
-async def funding(d, uid, method, value, *, bot=False, quote=""):
+async def funding(d, uid, method, value, *, bot=False, quote="", chat=False):
     from .sales import methods
 
     user = await one(d, users, users.c.id == uid, lock=True)
@@ -143,7 +143,7 @@ async def funding(d, uid, method, value, *, bot=False, quote=""):
         currency=currencies[method],
         status="pending",
         expires=now() + 1800,
-        snapshot={"deposit": value, "name": title},
+        snapshot={"deposit": value, "name": title, "chat": chat},
     )
     await add(d, events, oid=oid, event="created")
     await enqueue(d, "invoice", oid)

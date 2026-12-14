@@ -1,5 +1,6 @@
 """Activate RUB wallet prices and configured external payment providers on the site."""
 
+import argparse
 import asyncio
 import json
 from decimal import ROUND_CEILING, Decimal
@@ -15,7 +16,7 @@ from backend.site_pricing import missing_keys
 from backend.wallet import refresh_rate
 
 
-async def publish(d, uid, rate):
+async def publish(d, uid, rate, *, bot=None):
     ready = ["wallet"]
     for m in ("xrocket", "usdt", "lave", "ton"):
         missing = (
@@ -67,12 +68,20 @@ async def publish(d, uid, rate):
             await edit(d, tariffs, t.id, prices=prices)
             await add(d, audit, uid=uid, action="rub_prices", target=str(t.id))
             updated += 1
+    current = await one(d, settings, settings.c.key == "rub_catalog", lock=True)
+    config = {
+        "enabled": True,
+        "bot": current.value.get("bot", False)
+        if current and bot is None
+        else bool(bot),
+    }
+    if bot is not None:
+        await add(d, audit, uid=uid, action="rub_bot", target=str(bot))
+    print("Рублёвые операции в боте", "включены" if config["bot"] else "отключены")
     await d.execute(
         insert(settings)
-        .values(key="rub_catalog", value={"enabled": True}, created=now())
-        .on_conflict_do_update(
-            index_elements=[settings.c.key], set_={"value": {"enabled": True}}
-        )
+        .values(key="rub_catalog", value=config, created=now())
+        .on_conflict_do_update(index_elements=[settings.c.key], set_={"value": config})
     )
     for m in ready:
         await d.execute(
@@ -89,6 +98,9 @@ async def publish(d, uid, rate):
 
 
 async def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--bot", action=argparse.BooleanOptionalAction, default=None)
+    args = parser.parse_args()
     owner = env("ADMIN_IDS", "").split(",")[0].strip()
     if not owner.isdigit():
         raise SystemExit("Проверьте ADMIN_IDS")
@@ -103,7 +115,7 @@ async def main():
         u = await one(d, users, users.c.tg == int(owner), ~users.c.blocked)
         if not u:
             raise SystemExit("Откройте /start с аккаунта владельца")
-        await publish(d, u.id, rate)
+        await publish(d, u.id, rate, bot=args.bot)
 
 
 if __name__ == "__main__":

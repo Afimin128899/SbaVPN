@@ -16,6 +16,12 @@ unset SUBSCRIPTION_PUBLIC_ORIGIN SUBSCRIPTION_UPSTREAM_HOSTS COMPOSE_FILE DOMAIN
 [[ $(grep -c '^SUBSCRIPTION_PUBLIC_ORIGIN=' .env || :) -le 1 ]] || fail "Уберите повтор SUBSCRIPTION_PUBLIC_ORIGIN в .env."
 current=$(sed -n 's/^SUBSCRIPTION_PUBLIC_ORIGIN=//p' .env)
 host=${1:-}
+[[ $# -le 2 && ( -z ${2:-} || ${2:-} == --provider-import ) ]] || fail "Ожидается имя домена и необязательный --provider-import"
+provider_import=$(sed -n 's/^SUBSCRIPTION_PROVIDER_IMPORT=//p' .env)
+if [[ ${2:-} == --provider-import ]]; then provider_import=1; fi
+provider_import=${provider_import:-0}
+[[ $provider_import =~ ^[01]$ ]] || fail "Проверьте SUBSCRIPTION_PROVIDER_IMPORT"
+unset SUBSCRIPTION_PROVIDER_IMPORT
 mode=enable
 if [[ $host == --disable ]]; then
  [[ $current == https://* ]] || fail "Собственный домен не включён."
@@ -49,6 +55,8 @@ change_env() {
  sed -E '/^(SUBSCRIPTION_PUBLIC_ORIGIN|SUBSCRIPTION_CONNECT_PAGE|SBA_LINKS_SERVICE)=/d' .env >"$tmp"
  printf '\nSUBSCRIPTION_PUBLIC_ORIGIN=%s\n' "$1" >>"$tmp"
  if [[ -n $1 ]]; then
+   sed -i '/^SUBSCRIPTION_PROVIDER_IMPORT=/d' "$tmp"
+   echo "SUBSCRIPTION_PROVIDER_IMPORT=$provider_import" >>"$tmp"
    printf 'SUBSCRIPTION_CONNECT_PAGE=1\nSBA_LINKS_SERVICE=1\n' >>"$tmp"
    if ! grep -Eq '^SUBSCRIPTION_UPSTREAM_HOSTS=.+' "$tmp"; then
      sed -i '/^SUBSCRIPTION_UPSTREAM_HOSTS=/d' "$tmp"
@@ -124,7 +132,32 @@ reuse=0
 if [[ -f $shared ]] && grep -Fxq "# sbavpn-shared-https $host" "$shared"; then reuse=1; fi
 if nginx -T 2>/dev/null | awk -v h="$host" -v tls="$site:" -v acme="$acme:" -v shared="$shared:" -v reuse="$reuse" '
  /^# configuration file / { managed=($4==tls || $4==acme || (reuse && $4==shared)) }
- !managed && $1=="server_name" { gsub(/;/, " "); for (i=2; i<=NF; i++) if ($i==h) found=1 }
+ !managed {
+   sub(/#.*/, "")
+   gsub(/[;{}]/," & ",$0); n=split($0,lines,/[[:space:]]+/)
+   for (i=1; i<=n; i++){
+     if(lines[i] !~ /^[;{}]$/){ part=part " " lines[i]; continue }
+     gsub(/^[[:space:]]+|[[:space:]]+$/, "", part)
+     if (lines[i]=="{") {
+       depth++
+       if(part=="server"){ inside=depth; matchhost=0; listeners=0; publicport=0 }
+     } else if (lines[i]=="}") {
+       if (inside && depth==inside) {
+         if(matchhost && (!listeners || publicport)) found=1
+         inside=0
+       }
+       depth--
+     } else if(inside && depth==inside){
+       count=split(part,fields,/[[:space:]]+/)
+       if(fields[1]=="listen"){
+         listeners++
+         if(fields[2] ~ /(^|:)(80|443)$/ || fields[2] !~ /[0-9]$/) publicport=1
+       }
+       if(fields[1]=="server_name") for(j=2;j<=count;j++) if(tolower(fields[j])==h) matchhost=1
+     }
+     part=""
+   }
+ }
  END {exit !found}'; then
  fail "Конфигурация nginx для $host уже существует. Выберите свободное имя."
 fi
@@ -136,7 +169,7 @@ prepare_update
 SUBSCRIPTION_PUBLIC_ORIGIN=$base docker compose --profile links run --rm --no-deps -T links python -m backend.gateway
 trap rollback EXIT
 links_changed=1
-start_links
+SUBSCRIPTION_PROVIDER_IMPORT=$provider_import start_links
 
 install -d -m755 "$root" "$root/.well-known" "$root/.well-known/acme-challenge"
 if [[ $reuse == 0 ]]; then
@@ -183,5 +216,7 @@ change_env "$base"
 start_apps
 check_https
 trap - EXIT
-echo "Готово. Адрес подписок $base/api/connect/ · Проверка $base/api/connect/health (HTTP 204)"
+prefix=api/connect
+if [[ $provider_import == 1 ]]; then prefix=sub; fi
+echo "Готово. Адрес подписок $base/$prefix/ · Проверка $base/api/connect/health (HTTP 204)"
 echo "Откройте /subscriptions в боте. Ранее импортированные профили можно добавить заново по новой ссылке."

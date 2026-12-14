@@ -45,6 +45,15 @@ from .wallet import debit
 
 
 async def methods(d, channel):
+    if channel == "rub_chat":
+        cfg = await setting(d, "rub_catalog")
+        return (
+            ["wallet"]
+            if cfg.get("enabled")
+            and cfg.get("bot") is True
+            and "wallet" in await methods(d, "site")
+            else []
+        )
     return [
         m
         for m in (await d.scalars(select(providers.c.name).where(providers.c.enabled)))

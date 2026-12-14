@@ -67,6 +67,16 @@ actions = dict(
     subscriptions="key",
     balance="wallet",
     fund="wallet",
+    sum="wallet",
+    customrub="wallet",
+    fx="card",
+    fl="card",
+    fu="card",
+    ft="card",
+    sbprub="wallet",
+    sbpcreate="check",
+    sbpinfo="clock",
+    rubpay="wallet",
     spend="wallet",
     promo="promo",
     referral="gift",
@@ -106,7 +116,7 @@ def decorate(rows, custom=True):
                 "card"
                 if b.text.startswith("Оплатить")
                 else "signal"
-                if b.text == "Подключиться"
+                if b.text in ("Подключиться", "Страница подключения · QR")
                 else "bell"
             )
         if action == "category":

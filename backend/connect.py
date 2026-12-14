@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import hmac
+import io
 import ipaddress
 import re
 import socket
@@ -12,6 +13,7 @@ from secrets import token_urlsafe
 from urllib.parse import urlsplit
 
 import httpx
+import qrcode
 from fastapi import APIRouter, HTTPException, Request, Response
 from sqlalchemy import select
 
@@ -21,7 +23,13 @@ from backend.schema import subs, users
 
 router = APIRouter()
 CONNECT_PATH = re.compile(r"/api/connect/[1-9][0-9]{0,17}/[a-f0-9]{64}")
+SHORT_PATH = re.compile(r"/sub/[1-9][0-9]{0,17}-[a-f0-9]{64}")
+CLIENT = re.compile(
+    r"\b(happ|incy|v2raytun|v2rayng|hiddify|sing-box|clash|mihomo|streisand|nekobox)\b",
+    re.I,
+)
 REQUEST_HEADERS = (
+    "accept",
     "user-agent",
     "x-hwid",
     "x-device-os",
@@ -109,6 +117,8 @@ def connect_url(sid, encrypted_link):
     url = reveal(encrypted_link)
     if not allowed_upstream(url):
         return ""
+    if env("SUBSCRIPTION_PROVIDER_IMPORT") == "1":
+        return f"{public}/sub/{sid}-{token_for(sid, url)}"
     return f"{public}/api/connect/{sid}/{token_for(sid, url)}"
 
 
@@ -123,13 +133,18 @@ _LANDING = (
 
 
 def landing(link):
+    buf = io.BytesIO()
+    qrcode.make(link, box_size=6, border=4).save(buf, format="PNG")
+    qr = base64.b64encode(buf.getvalue()).decode()
     nonce = token_urlsafe()
     policy = (
         "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; "
         f"img-src data:; style-src 'nonce-{nonce}'; script-src 'nonce-{nonce}'"
     )
     return Response(
-        _LANDING.replace("__NONCE__", nonce).replace("__LINK__", link),
+        _LANDING.replace("__NONCE__", nonce)
+        .replace("__QR__", qr)
+        .replace("__LINK__", escape(link, quote=True)),
         media_type="text/html",
         headers={**PRIVATE, "Content-Security-Policy": policy},
     )
@@ -191,6 +206,12 @@ async def download(url, host, headers):
                 if len(body) + len(chunk) > MAX_BODY:
                     raise HTTPException(502)
                 body.extend(chunk)
+            if upstream.is_success and (
+                not body.strip()
+                or "text/html" in upstream.headers.get("content-type", "").lower()
+                or body.lstrip().lower().startswith((b"<!doctype html", b"<html"))
+            ):
+                raise HTTPException(502)
             metadata = {
                 name: upstream.headers[name]
                 for name in RESPONSE_HEADERS
@@ -206,10 +227,16 @@ async def download(url, host, headers):
         raise HTTPException(502) from None
 
 
+@router.api_route("/sub/{sid}-{token}", methods=["GET", "HEAD"])
 @router.api_route("/api/connect/{sid}/{token}", methods=["GET", "HEAD"])
 async def connection(sid: int, token: str, req: Request, d=D):
     public = origin()
-    if not public or sid > 2147483647 or not CONNECT_PATH.fullmatch(req.url.path):
+    short = SHORT_PATH.fullmatch(req.url.path)
+    if (
+        not public
+        or sid > 2147483647
+        or not (short or CONNECT_PATH.fullmatch(req.url.path))
+    ):
         raise HTTPException(404)
     item = (
         await d.execute(
@@ -229,9 +256,17 @@ async def connection(sid: int, token: str, req: Request, d=D):
         raise HTTPException(404)
     if req.method == "HEAD":
         return Response(headers=PRIVATE)
-    if not req.headers.get("x-hwid", "").strip():
-        own = escape(f"{public}{req.url.path}", quote=True)
-        return landing(own)
+    agent = req.headers.get("user-agent", "")
+    device = req.headers.get("x-hwid", "").strip() or CLIENT.search(agent)
+    if not device:
+        if short and "telegrambot" in agent.lower():
+            return Response(status_code=204, headers=PRIVATE)
+        target = (
+            url
+            if short and env("SUBSCRIPTION_PROVIDER_IMPORT") == "1"
+            else f"{public}{req.url.path}"
+        )
+        return await asyncio.to_thread(landing, target)
     # The provider decides whether this device can enroll; never synthesize identity.
     headers = {
         name: req.headers[name] for name in REQUEST_HEADERS if name in req.headers

@@ -2094,3 +2094,122 @@ async def test_ruble_catalog_and_provider_activation(monkeypatch):
         result = await checkout(d, u.id, 1, "wallet", "site", preview=True)
         assert result["amount"] == 10400 and result["currency"] == "RUB"
     await cache.delete("usd:rub")
+
+
+async def chat_payments(d, monkeypatch):
+    from decimal import Decimal
+
+    from scripts.rubles import publish
+
+    u = await setup(d, monkeypatch)
+    await cache.delete(f"promo:{u.id}")
+    monkeypatch.setenv("TOPUP_USDT_PER_USD", "1")
+    monkeypatch.setenv("TOPUP_TON_PER_USD", "0.5")
+    monkeypatch.setenv("SBP_INSTRUCTIONS", "Банк тест")
+    for key in [
+        "XROCKET_TOKEN",
+        "XROCKET_WEBHOOK_SECRET",
+        "LAVE_API_KEY",
+        "LAVE_WEBHOOK_SECRET",
+    ]:
+        monkeypatch.setenv(key, "test_only")
+    await cache.set(
+        "usd:rub", json.dumps(dict(rate="100", date="test", updated=now())), ex=300
+    )
+    await publish(d, u.id, Decimal(100), bot=True)
+    return u
+
+
+def callback(rows, action):
+    result = next(
+        b.callback_data
+        for row in rows
+        for b in row
+        if (b.callback_data or "").split(":")[0] == action
+    )
+    assert len(result.encode()) <= 64
+    return result
+
+
+async def test_chat_sbp_and_ruble_purchase(monkeypatch):
+    from backend.schema import topups
+    from backend.wallet import balance, review
+    from bot.rubles import parse_amount
+
+    async with db.begin() as d:
+        u = await chat_payments(d, monkeypatch)
+        assert callback((await page(d, u, "menu"))[2], "fund") == "fund"
+        assert callback((await page(d, u, "plan:1"))[2], "fund") == "fund"
+        await page(d, u, "customrub")
+        assert await cache.getdel("input:2") == "customrub"
+        assert parse_amount(" 500 ") == 500
+        for bad in ["-200", "0", "99", "100001", "100.5"]:
+            with pytest.raises(HTTPException):
+                parse_amount(bad)
+        methods = (await page(d, u, "sum:500"))[2]
+        confirm = (await page(d, u, callback(methods, "sbprub")))[2]
+        _, text, _ = await page(d, u, callback(confirm, "sbpcreate"))
+        assert "Банк тест" in text and await balance(d, u.id) == 0
+        with pytest.raises(HTTPException):
+            await page(d, u, "sbpcreate:500")
+        with pytest.raises(HTTPException):
+            await page(d, await one(d, users, users.c.id == 1), "sbpinfo:1")
+        assert await count(d, topups) == 1
+        await review(d, 1, 1, True, "BANK-2222", "")
+        assert await balance(d, u.id) == 50000
+        pay = callback((await page(d, u, "plan:1"))[2], "rubpay")
+        for _ in range(2):
+            await page(d, u, pay)
+        assert await balance(d, u.id) == 37000
+        assert await count(d, jobs, jobs.c.kind == "issue") == 1
+        assert await count(d, payments) == 1
+        await edit(
+            d,
+            settings,
+            (await one(d, settings, settings.c.key == "rub_catalog")).id,
+            value={"enabled": True},
+        )
+        with pytest.raises(HTTPException):
+            await page(d, u, pay)
+
+
+@pytest.mark.parametrize(
+    "key,method", [("fx", "xrocket"), ("fu", "usdt"), ("ft", "ton"), ("fl", "lave")]
+)
+async def test_bot_provider_invoice(monkeypatch, key, method):
+    from backend.integrations.payments import adapters
+    from backend.sales import reconcile
+    from backend.wallet import balance
+    from backend.workers.main import work
+
+    async with db.begin() as d:
+        u = await chat_payments(d, monkeypatch)
+        options = (await page(d, u, "sum:100000"))[2]
+        screen = await page(d, u, callback(options, key))
+        confirm = callback(screen[2], key)
+        assert "К оплате" in screen[1]
+        with pytest.raises(HTTPException):
+            await page(d, u, confirm.replace(":100000:", ":500:"))
+        await page(d, u, confirm)
+        await page(d, u, confirm)
+        assert await count(d, orders) == 1
+        o = await one(d, orders)
+        assert o.method == method and o.snapshot["chat"]
+        monkeypatch.setattr(
+            adapters[method],
+            "create",
+            AsyncMock(return_value=("fixture", "https://example.invalid/pay")),
+        )
+        await work(d, await one(d, jobs, jobs.c.kind == "invoice"), None)
+        assert await one(d, notes, notes.c.key == "invoice:" + o.ref)
+        assert (await page(d, u, "order:" + o.ref))[2][0][
+            0
+        ].url == "https://example.invalid/pay"
+        assert await balance(d, u.id) == 0
+        monkeypatch.setattr(
+            adapters[method], "check", AsyncMock(return_value=("paid", 0))
+        )
+        for _ in range(2):
+            await reconcile(d, await one(d, orders, lock=True))
+        assert await balance(d, u.id) == 10000000
+        assert not await count(d, jobs, jobs.c.kind == "issue")

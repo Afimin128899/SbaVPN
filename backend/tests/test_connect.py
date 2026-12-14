@@ -132,11 +132,56 @@ async def test_connect_flow(monkeypatch):
                 == outbound.extensions["sni_hostname"]
                 == urlsplit(UPSTREAM).hostname
             )
+            monkeypatch.setenv("SUBSCRIPTION_PROVIDER_IMPORT", "1")
+            short = connect_url(1, original)
+            assert short.startswith(ORIGIN + "/sub/1-")
+            assert (
+                await client.get(short, headers={"user-agent": "TelegramBot"})
+            ).status_code == 204
+            from unittest.mock import patch
+
+            import qrcode
+
+            with patch("backend.connect.qrcode.make", wraps=qrcode.make) as qr:
+                page = await client.get(short, headers={"user-agent": "Mozilla/5.0"})
+                qr.assert_called_once_with(UPSTREAM, box_size=6, border=4)
+            assert (
+                "data:image/png;base64,iVBOR" in page.text
+                and UPSTREAM + "</code>" in page.text
+            )
+            assert UPSTREAM not in (await client.get(url)).text
+            assert len(upstream_calls) == 1
+            assert (await client.get(short, headers=device)).content == opened.content
             upstream_status = 403
             assert (await client.get(url, headers=device)).status_code == 403
             upstream_status = 302
             assert (await client.get(url, headers=device)).status_code == 502
-            assert len(upstream_calls) == 3
+            assert len(upstream_calls) == 4
+
+            async def no_hwid(transport, request):
+                assert request.headers["user-agent"] == "Happ/3.1"
+                assert "x-hwid" not in request.headers
+                return httpx.Response(
+                    200,
+                    content=b"provider config",
+                    headers={"subscription-userinfo": "expire=101"},
+                )
+
+            monkeypatch.setattr(
+                httpx.AsyncHTTPTransport, "handle_async_request", no_hwid
+            )
+            for address in [url, short]:
+                answer = await client.get(address, headers={"User-Agent": "Happ/3.1"})
+                assert answer.content == b"provider config"
+                assert answer.headers["subscription-userinfo"] == "expire=101"
+            monkeypatch.setattr(
+                httpx.AsyncHTTPTransport,
+                "handle_async_request",
+                AsyncMock(
+                    return_value=httpx.Response(200, content=b"<html>not config</html>")
+                ),
+            )
+            assert (await client.get(short, headers=device)).status_code == 502
             assert (
                 await client.get(url[:-1] + ("f" if url[-1] != "f" else "0"))
             ).status_code == 404
@@ -144,6 +189,7 @@ async def test_connect_flow(monkeypatch):
             await update_sub(end=expiry + 3600, link=seal(UPSTREAM))
             assert (await client.get(url)).status_code == 200
             await update_sub(end=now() - 1)
+            assert (await client.get(short, headers=device)).status_code == 404
             assert (await client.get(url)).status_code == 404
             await update_sub(end=expiry, transition=True)
             assert (await client.get(url)).status_code == 404
@@ -164,7 +210,7 @@ async def test_connect_flow(monkeypatch):
             assert (await client.get(url)).status_code == 404
             assert (await client.get(connect_url(1, replacement))).status_code == 200
 
-            assert len(upstream_calls) == 3
+            assert len(upstream_calls) == 4
             monkeypatch.setenv(
                 "SUBSCRIPTION_UPSTREAM_HOSTS", "different.example.invalid"
             )

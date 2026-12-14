@@ -10,7 +10,8 @@
 body{margin:0;min-height:100svh;display:grid;place-items:center;padding:32px 18px;background:radial-gradient(ellipse at 50% 0%,#252525,transparent 58%),#080808;color:white;font:16px/1.5 system-ui,sans-serif}
 main{width:min(100%,420px);min-width:0}
 header{display:flex;align-items:center;font-size:21px;font-weight:650;letter-spacing:-.7px;gap:8px}
-img{width:42px;height:42px}
+img.qr{width:min(232px,100%);height:auto;display:block;margin:0 auto 22px;border-radius:12px;image-rendering:pixelated}
+header img{width:42px;height:42px}
 h1{font-size:clamp(28px,8vw,38px);letter-spacing:-1.6px;line-height:1.13;margin:34px 0 14px}
 p{color:#c3c3c3;margin:0 0 24px}
 a,button{display:block;width:100%;text-align:center;text-decoration:none;padding:15px 10px;border-radius:15px;font:inherit;font-weight:650;border:1px solid #444;color:white;background:#191919;cursor:pointer}
@@ -28,11 +29,12 @@ small{display:block;margin-top:24px;color:#a0a0a0}
 <h1>Подключите VPN</h1>
 <p>Скопируйте ссылку, откройте Happ и добавьте подписку из буфера обмена. В INCY можно сразу перейти к импорту.</p>
 
+<img class="qr" alt="QR-код для импорта подписки" src="data:image/png;base64,__QR__">
 <button id="copy" aria-live="polite">Скопировать для Happ</button>
 <a href="incy://import/__LINK__">Открыть в INCY</a>
 <a href="v2raytun://import/__LINK__">Открыть в v2RayTun</a>
 <details><summary>Показать ссылку для ручного ввода</summary><code aria-label="Личная ссылка подписки">__LINK__</code></details>
-<small>Это ваша личная ссылка. Не пересылайте её другим людям. QR-код доступен в разделе «Подключение» в Mini App.</small>
+<small>Это ваша личная ссылка. Не пересылайте её другим людям.</small>
 </main>
 <script nonce="__NONCE__">
 const button = document.querySelector('#copy');

@@ -58,7 +58,7 @@ from backend.sales import (
 from backend.schema import orders, refs, subs, tariffs, users
 from backend.wallet import display as wallet_amount
 from backend.wallet import summary
-from bot import icons
+from bot import icons, rubles
 from bot.storefront import (
     activation,
     details,
@@ -151,6 +151,9 @@ async def page(d, u, key):
     if p in ("start", "menu", "home"):
         w = await summary(d, u.id)
         home = menu()
+        if await rubles.enabled(d):
+            home[2][1] = button("Пополнить баланс", "fund")
+            w["text"] = rubles.rub(w["kopecks"])
         units = await credits(d, u.id)
         if units:
             w["text"] += f" · {units} ед. в боте"
@@ -184,10 +187,42 @@ async def page(d, u, key):
             row(button("Поддержка", "support"))
         row(button("Выбрать тариф", "buy"))
         p = "buy"
+    elif p in ("sum", "customrub", "sbprub", "sbpcreate", "sbpinfo", *rubles.GATES) or (
+        p == "fund" and await rubles.enabled(d)
+    ):
+        result = await rubles.screen(d, u, p, args)
+        if isinstance(result, str):
+            return await page(d, u, "order:" + result)
+        title, text, buttons, back, p = result
+    elif p == "rubpay":
+        require(
+            await rubles.enabled(d)
+            and len(args) == 3
+            and args[0].isdigit()
+            and args[1].isdigit(),
+            "Откройте тариф заново",
+        )
+        promo = await cache.get("promo:" + str(u.id)) or ""
+        paid_order = await checkout(
+            d,
+            u.id,
+            int(args[0]),
+            "wallet",
+            "rub_chat",
+            promo,
+            int(args[1]) or None,
+            quote=args[2],
+        )
+        if promo:
+            await cache.delete("promo:" + str(u.id))
+        return await page(d, u, "order:" + paid_order["ref"])
     elif p in ("balance", "fund") and await rub_catalog(d):
         w = await summary(d, u.id)
         title = "Рублёвый баланс"
         text = f"Доступно · {wallet_amount(w['kopecks'], None)}\n\nЗдесь отображается общий баланс вашего аккаунта. Рублёвые операции доступны в личном кабинете сайта."
+        if await rubles.enabled(d):
+            text = f"Доступно · {rubles.rub(w['kopecks'])}\n\nВыберите тариф для покупки или продлите действующую подписку."
+            row(rubles.primary("Пополнить баланс", "fund"))
         available = await credits(d, u.id)
         if available:
             text += f"\n\nРанее оплаченные единицы · {available}. Их можно использовать в карточке тарифа."
@@ -226,6 +261,8 @@ async def page(d, u, key):
             d, subs, subs.c.uid == u.id, subs.c.status == "active", subs.c.end > now()
         )
         text += f"\nАктивных подписок: {active}\n\nДля входа на сайт получите одноразовый код. Он действует две минуты. Никому его не передавайте."
+        if await rubles.enabled(d):
+            row(rubles.primary("Пополнить баланс", "fund"))
         row(button("Подписки", "subscriptions"), mini("Платежи", "history"))
         row(button("Настройки", "settings"), button("Новости", "news"))
         row(button("Код для входа на сайт", "login"))
@@ -298,9 +335,12 @@ async def page(d, u, key):
             text += "\n\nЗавершите переход на новую сеть. В разделе устройств получите приглашение, импортируйте ссылку в VPN-клиент, обновите профиль и нажмите «Проверить переход»."
         if s.link and not s.transition and s.status == "active" and s.end > now():
             text += "\n\nОткройте настройки подключения, выберите Happ или INCY и добавьте подписку. После импорта там же можно посмотреть устройства."
-            link = connect_url(s.id, s.link) or reveal(s.link)
+            branded = connect_url(s.id, s.link)
+            link = branded or reveal(s.link)
             if len(link) <= 256:
                 row(B(text="Скопировать ссылку", copy_text=CopyTextButton(text=link)))
+            if branded:
+                row(B(text="Страница подключения · QR", url=branded))
         if t.days and not t.trial and not s.transition and s.status != "frozen":
             row(button("Продлить", f"plan:{t.id}:{s.id}"))
         if t.trial:
@@ -359,9 +399,50 @@ async def page(d, u, key):
         )
         renew = (int(args[1]) or None) if len(args) > 1 else None
         back = f"sub:{renew}" if renew else "buy"
+        if await rubles.enabled(d):
+            code = await cache.get("promo:" + str(u.id)) or ""
+            try:
+                v = await checkout(
+                    d,
+                    u.id,
+                    rub_plan.id,
+                    "wallet",
+                    "rub_chat",
+                    code,
+                    renew,
+                    preview=True,
+                )
+            except HTTPException as exc:
+                if not code or "промокод" not in str(exc.detail).lower():
+                    raise
+                return await page(d, u, f"promo:{rub_plan.id}:{renew or 0}:error")
+            total = v["amount"]
+            if renew:
+                title = "Продление · " + title
+            text += f"\nК списанию · {rubles.rub(total)}"
+            if v["extra"]:
+                text += f"\nДополнительных дней · {v['extra']}"
+            short = total - (await summary(d, u.id))["kopecks"]
+            if short > 0:
+                text += f"\nНе хватает {rubles.rub(short)}"
+                row(rubles.primary("Пополнить баланс", "fund"))
+            else:
+                row(
+                    rubles.primary(
+                        f"Списать {rubles.rub(total)}" if total else "Активировать",
+                        f"rubpay:{rub_plan.id}:{renew or 0}:{v['quote']}",
+                    )
+                )
+            row(
+                button(
+                    "Убрать промокод" if code else "Промокод",
+                    f"{'clear' if code else 'promo'}:{rub_plan.id}:{renew or 0}",
+                )
+            )
         available = await credits(d, u.id)
         if (
             available
+            and not await cache.get("promo:" + str(u.id))
             and rub_plan.prices.get("stars")
             and "stars" in await methods(d, "mini")
         ):
@@ -497,6 +578,19 @@ async def page(d, u, key):
         title = f"Заказ №{o.id}"
         if o.tid is None:
             title = f"Пополнение №{o.id}"
+            if (
+                o.method in rubles.NAMES
+                and await rubles.enabled(d)
+                and o.status == "pending"
+            ):
+                text = f"{rubles.NAMES[o.method]}\nНа баланс · {rubles.rub(o.snapshot['deposit'])}\nК оплате · {rubles.invoice_price(o.amount, o.currency)}\n\n"
+                if o.expires <= now():
+                    text += "Срок счёта истёк. Проверяем итоговый статус."
+                elif o.url:
+                    text += "Оплатите счёт один раз. После подтверждения кассы баланс обновится автоматически."
+                    row(B(text="Оплатить счёт", url=o.url, style="primary"))
+                else:
+                    text += "Готовим счёт. Обновите статус через несколько секунд."
             if o.method == "stars":
                 text = f"{o.amount} ед. SbaVPN · {o.amount} ⭐\n\n" + text
             if o.status == "credited":
@@ -504,7 +598,7 @@ async def page(d, u, key):
                 row(button("Выбрать тариф", "buy"))
             row(button("Мой баланс", "balance"))
         if o.status in ("expired", "cancelled"):
-            text += "\n\nЕсли списания не было, выберите тариф заново. Если звёзды списаны, сообщите поддержке номер заказа."
+            text += "\n\nЕсли списания не было, выберите тариф заново. Если деньги списаны, сообщите поддержке номер заказа."
             row(button("Выбрать тариф", "buy"))
         row(button("Помощь с оплатой", "paysupport"))
         if o.status in ("pending", "paid"):
@@ -544,7 +638,9 @@ async def page(d, u, key):
         invited = await count(d, refs, refs.c.parent == u.id)
         text = f"Друг должен впервые запустить бота по вашей ссылке:\n{link}\n\nПриглашено: {invited}"
         if r["percent"] and r["currency"] == "RUB":
-            text += f"\nВы получаете {r['percent']}% с подходящих покупок друзей в рублях на сайте."
+            text += (
+                f"\nВы получаете {r['percent']}% с подходящих покупок друзей в рублях."
+            )
         elif r["percent"] and r["currency"]:
             text += f"\nВознаграждение: {r['percent']}% за платежи в {r['currency']}. Это не рублёвый баланс для вывода."
         else:
@@ -654,11 +750,14 @@ async def display(m, u, key, editing):
         if key != "input":
             await cache.delete("input:" + str(user.id))
         if key == "input" and (target := await cache.getdel("input:" + str(user.id))):
-            if m.text == "-":
+            if target == "customrub":
+                key = f"sum:{rubles.parse_amount(m.text)}"
+            elif m.text == "-":
                 await cache.delete("promo:" + str(user.id))
             else:
                 await cache.set("promo:" + str(user.id), m.text.strip()[:64], ex=900)
-            key = target if target.startswith("plan:") else "buy"
+            if target != "customrub":
+                key = target if target.startswith("plan:") else "buy"
         section, text, buttons = await page(d, user, key)
         file = root / (await manifest(d))[section]
     ck = f"photo:{m.bot.id}:{file.name}:{file.stat().st_mtime_ns}"
@@ -751,7 +850,7 @@ async def click(q: CallbackQuery):
         await route(q.message, q.from_user, q.data or "menu", True)
 
 
-VERSION = "0.9.7"
+VERSION = "0.9.8"
 
 
 def is_admin(m):

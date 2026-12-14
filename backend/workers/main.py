@@ -53,7 +53,7 @@ from backend.schema import (
     users,
 )
 from backend.wallet import display, refresh_rate
-from bot import icons
+from bot import icons, rubles
 from bot.storefront import activation
 
 
@@ -86,10 +86,17 @@ async def deliver(d, bot, j):
                 orders,
                 orders.c.uid == u.id,
                 orders.c.ref == obj.key[8:],
-                orders.c.method == "stars",
             )
             if (
                 not bill
+                or (
+                    bill.method != "stars"
+                    and not (
+                        bill.tid is None
+                        and bill.snapshot.get("chat")
+                        and await rubles.enabled(d)
+                    )
+                )
                 or bill.status != "pending"
                 or bill.expires <= now()
                 or not bill.url
@@ -99,7 +106,9 @@ async def deliver(d, bot, j):
                 inline_keyboard=[
                     [
                         InlineKeyboardButton(
-                            text=f"Оплатить {bill.amount} ⭐",
+                            text=f"Оплатить {bill.amount} ⭐"
+                            if bill.method == "stars"
+                            else "Оплатить счёт",
                             url=bill.url,
                             style="primary",
                         )
@@ -275,6 +284,13 @@ async def work(d, j, bot):
                 o.uid,
                 "invoice:" + o.ref,
                 f"Счёт №{o.id} · {o.snapshot['name']}\nК оплате {o.amount} ⭐. Подтвердите платёж в Telegram.",
+            )
+        elif o.tid is None and o.snapshot.get("chat") and await rubles.enabled(d):
+            await notify(
+                d,
+                o.uid,
+                "invoice:" + o.ref,
+                f"Счёт №{o.id} · {rubles.NAMES[o.method]}\nНа баланс · {rubles.rub(o.snapshot['deposit'])}\nК оплате · {rubles.invoice_price(o.amount, o.currency)}",
             )
     elif k == "check":
         if o.status != "pending":

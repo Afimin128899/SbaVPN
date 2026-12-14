@@ -29,6 +29,7 @@ def install():
             msg,
         )
         msg = re.sub(r"/api/connect/\d+/[a-f0-9]{64}", "/api/connect/[hidden]", msg)
+        msg = re.sub(r"/sub/[0-9]+-[a-f0-9]{64}", "/sub/[hidden]", msg)
         if item.exc_info:
             msg = "Exception: " + getattr(item.exc_info[0], "__name__", "unknown")
             item.exc_info = None
