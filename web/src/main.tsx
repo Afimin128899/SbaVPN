@@ -1118,24 +1118,26 @@ function App() {
                 </option>
               ))}
           </select>
-          <select
-            aria-label="Количество устройств"
-            value={seats}
-            onChange={(e) => Seats(+e.target.value)}
-          >
-            <option value="0">Все устройства</option>
-            {Array.from(
-              new Set<number>(
-                plans
-                  .filter((t) => !duration || duration === (t.days || -1))
-                  .map((t) => t.devices),
-              ),
-            ).map((n) => (
-              <option key={n} value={n}>
-                {n} устр.
-              </option>
-            ))}
-          </select>
+          {duration !== -1 && (
+            <select
+              aria-label="Количество устройств"
+              value={seats}
+              onChange={(e) => Seats(+e.target.value)}
+            >
+              <option value="0">Все устройства</option>
+              {Array.from(
+                new Set<number>(
+                  plans
+                    .filter((t) => !duration || duration === (t.days || -1))
+                    .map((t) => t.devices),
+                ),
+              ).map((n) => (
+                <option key={n} value={n}>
+                  {n} устр.
+                </option>
+              ))}
+            </select>
+          )}
         </div>
       )}
       <div className="cards">

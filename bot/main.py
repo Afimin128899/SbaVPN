@@ -433,7 +433,11 @@ async def page(d, u, key):
             rub_plan.prices.get("wallet") and "wallet" in await methods(d, "site"),
             "Тариф временно недоступен",
         )
-        title = rub_plan.name + " · " + period(rub_plan.days)
+        title = (
+            rub_plan.name + " · " + period(rub_plan.days)
+            if rub_plan.days
+            else "Навсегда"
+        )
         text = (
             details(rub_plan)
             + f"\n\nСтоимость · {price_label(rub_plan)}\nБаланс · {wallet_amount((await summary(d, u.id))['kopecks'], None)}"

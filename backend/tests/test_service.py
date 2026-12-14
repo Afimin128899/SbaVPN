@@ -2472,3 +2472,32 @@ async def test_stars_alongside_rubles(monkeypatch):
         monkeypatch.setenv("CRYPTO_TOKEN", "")
         report = await diagnostics(d)
         assert "CRYPTO_TOKEN" in report and "test_only" not in report
+
+
+async def test_single_lifetime_offer(monkeypatch):
+    from backend.sales import catalog
+
+    uids = []
+    async with db.begin() as d:
+        u = await chat_payments(d, monkeypatch)
+        for devices in (2, 15, 15):
+            uids.append(
+                await add(
+                    d,
+                    tariffs,
+                    plan=str(uuid4()),
+                    name="Премиум",
+                    days=0,
+                    devices=devices,
+                    enabled=True,
+                    prices={"wallet": 199900},
+                )
+            )
+        for channel in ("site", "mini"):
+            lifetime = [t for t in await catalog(d, channel) if not t["days"]]
+            assert [(t["id"], t["name"], t["prices"]["wallet"]) for t in lifetime] == [
+                (uids[1], "Навсегда", 199900)
+            ]
+        assert callback((await page(d, u, "term:0"))[2], "plan") == f"plan:{uids[1]}"
+        with pytest.raises(HTTPException, match="актуальный тариф"):
+            await checkout(d, u.id, uids[0], "wallet", "site", preview=True)

@@ -64,14 +64,33 @@ async def rub_catalog(d):
     return bool((await setting(d, "rub_catalog")).get("enabled"))
 
 
+def lifetime_id():
+    """Publish one lifetime offer, including on installations with legacy duplicates."""
+    t = tariffs.alias("lifetime_offer")
+    return (
+        select(t.c.id)
+        .where(t.c.enabled, ~t.c.trial, t.c.days == 0)
+        .order_by((t.c.devices == 15).desc(), t.c.position, t.c.id)
+        .limit(1)
+        .scalar_subquery()
+    )
+
+
 async def catalog(d, channel):
     allowed = await methods(d, channel)
     if channel == "mini" and await rub_catalog(d):
         allowed = ["wallet"] if "wallet" in await methods(d, "site") else []
     plans = await rows(
-        d, select(tariffs).where(tariffs.c.enabled).order_by(tariffs.c.position)
+        d,
+        select(tariffs)
+        .where(
+            tariffs.c.enabled, (tariffs.c.days > 0) | (tariffs.c.id == lifetime_id())
+        )
+        .order_by(tariffs.c.position, tariffs.c.id),
     )
     for t in plans:
+        if not t["days"]:
+            t["name"] = "Навсегда"
         t.pop("cost")
         t.pop("plan")
         t["prices"] = {m: p for m, p in t["prices"].items() if m in allowed}
@@ -235,6 +254,12 @@ async def checkout(
             )
     if t.trial:
         require(tid not in await used_trials(d, uid), "Пробный период уже использован")
+    if not t.days and not manual:
+        require(
+            t.id == await d.scalar(select(lifetime_id())),
+            "Откройте актуальный тариф «Навсегда»",
+            409,
+        )
     if method == "stars" and not t.trial and not manual:
         require(not await rub_catalog(d), "Выберите тариф заново", 409)
     prepaid = method == "prepaid"
