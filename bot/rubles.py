@@ -58,7 +58,7 @@ def parse_amount(value, minimum=10):
         and value.isdigit()
         and len(value) <= 6
         and minimum <= int(value) <= 100000,
-        f"Введите целое число от {minimum} до 100 000 ₽. Для повторного ввода нажмите /fund.",
+        f"Введите целое число от {minimum} до 100 000 ₽.",
     )
     return int(value)
 
@@ -105,7 +105,7 @@ async def screen(d, u, p, args):
         available = await channels(d, u.id)
         require(
             len(args) == 1 and args[0] in available,
-            "Способ недоступен. Выберите другой в /fund.",
+            "Способ недоступен. Выберите другой способ пополнения.",
         )
         key = args[0]
         title = available[key]

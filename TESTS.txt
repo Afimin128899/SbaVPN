@@ -1,3 +1,9 @@
+0.9.14 · scripts/test.sh · PostgreSQL + Redis
+Миграция 007 → 009 с сохранённым минимумом 100 ₽ и manual_crypto=false. Минимум после миграции 10 ₽, параметр manual_crypto сохранён.
+No new upgrade operations detected.
+96 passed in 18.63s
+Web npm run build, Chromium npm test, проверка персональной страницы на 320/390/1100 px, Docker Compose config --profile links, Ruff F/I. Без боевых покупок.
+
 0.9.13 · scripts/test.sh · PostgreSQL + Redis
 No new upgrade operations detected.
 89 passed in 16.68s

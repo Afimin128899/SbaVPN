@@ -182,6 +182,42 @@ try {
       if (path === "/api/tickets/77") return json([]);
       if (path === "/api/sessions" || path === "/api/admin/support_tickets")
         return json([]);
+      if (path === "/api/admin/activity")
+        return json({
+          summary: {
+            registrations: 1,
+            visitors: 1,
+            trials: 0,
+            purchases: 0,
+            renewals: 0,
+            deposits: 1,
+            kopecks: 1000,
+          },
+          items: [
+            {
+              kind: "deposit",
+              ts: 1700000000,
+              seq: 1,
+              tg: 123,
+              amount: 1000,
+              currency: "RUB",
+              detail: "sbp",
+              name: "Тестовый клиент",
+            },
+          ],
+          more: false,
+        });
+      if (path === "/api/admin/traffic-prices")
+        return json([
+          {
+            key: "term_10",
+            group: "term",
+            gb: 10,
+            amount: 7900,
+            cost: 67,
+            fixed: 79,
+          },
+        ]);
       if (path === "/api/admin/dashboard")
         return json({
           resources: ["support_tickets", "tariffs"],
@@ -591,6 +627,11 @@ try {
   await page.locator(".wallet").waitFor();
   assert.equal(await page.getByText(/Курс ЦБ|проверено/).count(), 0);
   await page.getByText("Пополнить онлайн").click();
+  assert.equal(
+    await page.locator(".wallet input[type=number]").first().inputValue(),
+    "10",
+  );
+  await button("500 ₽").click();
   await button(/xRocket/).click();
   await button("Рассчитать сумму").click();
   await page.getByText(/К оплате 5 USDT/).waitFor();
@@ -611,6 +652,9 @@ try {
   );
   await page.setViewportSize({ width: 1024, height: 820 });
   await page.goto("https://app.test/admin/");
+  await page.getByText("Тестовый клиент").waitFor();
+  await button("Загрузить цены пакетов").click();
+  assert.equal(await page.locator('input[name="term_10"]').inputValue(), "79");
   await page.getByText("Цены тарифов в рублях").click();
   await page.locator(".rub-editor select").selectOption("88");
   await page.locator(".rub-editor input").fill("139,50");

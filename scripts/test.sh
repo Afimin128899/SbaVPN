@@ -19,6 +19,17 @@ redis=$(docker port "$prefix-redis" 6379/tcp)
 export APP_ENV=test APP_SECRET="$(openssl rand -hex 36)" BOT_TOKEN="12345:$(openssl rand -hex 22)" BOT_USERNAME=TestBot DOMAIN=test.local MINI_APP_URL=https://test.local/mini/
 export DATABASE_URL="postgresql+asyncpg://postgres:$password@$pg/sba_test" REDIS_URL="redis://$redis/0"
 export VPN_API_KEY= VPN_BOT_ID= HEXPARTNERS_API_KEY= HEXPARTNERS_WEBHOOK_SECRET= XROCKET_TOKEN= LAVE_API_KEY= XROCKET_WEBHOOK_SECRET= LAVE_WEBHOOK_SECRET= CRYPTO_TOKEN=
+python -m alembic upgrade 007
+docker exec -i "$prefix-pg" psql -v ON_ERROR_STOP=1 -U postgres -d sba_test <<'SQL'
+INSERT INTO settings (created,key,value) VALUES (1,'funding','{"minimum_rub":100,"manual_crypto":false}');
+SQL
 python -m alembic upgrade head
+docker exec -i "$prefix-pg" psql -v ON_ERROR_STOP=1 -U postgres -d sba_test <<'SQL'
+DO $$ BEGIN
+ IF NOT EXISTS (SELECT 1 FROM settings WHERE key='funding' AND value->>'minimum_rub'='10' AND value->>'manual_crypto'='false')
+ THEN RAISE EXCEPTION 'Funding migration failed'; END IF;
+END $$;
+DELETE FROM settings WHERE key='funding';
+SQL
 python -m alembic check
 python -m pytest -q

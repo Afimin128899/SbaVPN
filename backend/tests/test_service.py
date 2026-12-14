@@ -111,6 +111,7 @@ async def test_auth():
         assert (await c.post("/api/login", json={"data": raw})).status_code == 401
         assert (await c.get("/api/me")).json()["user"]["tg"] == 123
         assert (await c.get("/api/admin/dashboard")).status_code == 403
+        assert (await c.get("/api/admin/activity")).status_code == 403
         assert (
             await c.post("/api/logout", headers={"origin": "https://bad.test"})
         ).status_code == 403
@@ -341,6 +342,7 @@ async def test_admin():
     async with client("admin") as c:
         c.headers["cookie"] = response.headers["set-cookie"].split(";")[0]
         assert (await c.get("/api/admin/dashboard")).status_code == 200
+        assert (await c.get("/api/admin/activity")).status_code == 200
         assert (
             await c.post("/api/admin/action/block", json={"id": 2})
         ).status_code == 200
@@ -454,6 +456,7 @@ async def test_admin_totp():
         assert (await login("bad")).status_code == 403
         assert (await login(pyotp.TOTP(key).now())).status_code == 200
         assert (await c.get("/api/admin/dashboard")).status_code == 403
+        assert (await c.get("/api/admin/activity")).status_code == 403
         assert (await c.get("/api/admin/support_tickets")).status_code == 200
 
 
@@ -1326,9 +1329,9 @@ async def test_deposit_before_sale(monkeypatch):
 @pytest.mark.parametrize(
     ("hours", "event_type", "remote_status", "expected"),
     [
-        (47, "subscription.expires_in_48h", "active", "48"),
-        (-48, "subscription.expired", "expired", "истёк"),
-        (72, "subscription.expired", "active", "72"),
+        (47, "subscription.expires_in_48h", "active", "МСК"),
+        (-48, "subscription.expired", "expired", "больше не действует"),
+        (72, "subscription.expired", "active", "МСК"),
     ],
 )
 async def test_webhook_reminder(
@@ -2678,3 +2681,213 @@ async def test_payment_setup_selected(monkeypatch, capsys):
         )
         await page(d, u, "sbpcreate:10")
         assert await one(d, notes, notes.c.key == "sbp_link:1:1")
+
+
+async def test_private_version(monkeypatch):
+    from types import SimpleNamespace
+
+    from bot.main import VERSION, commands, version
+
+    monkeypatch.setenv("ADMIN_IDS", "42")
+    m = SimpleNamespace(
+        chat=SimpleNamespace(type="private"),
+        from_user=SimpleNamespace(id=7),
+        answer=AsyncMock(),
+    )
+    assert "version" not in commands
+    await version(m)
+    m.from_user.id = 42
+    m.chat.type = "group"
+    await version(m)
+    m.answer.assert_not_called()
+    m.chat.type = "private"
+    await version(m)
+    assert VERSION in m.answer.await_args.args[0]
+
+
+async def test_activity_report(monkeypatch):
+    from backend.activity import report, visit
+    from backend.schema import events, wallet_entries
+    from backend.wallet import minimum_rub
+
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+        assert await minimum_rub(d) == 10
+        await visit(d, u.id, "bot")
+        await visit(d, u.id, "bot")
+        await visit(d, u.id, "mini")
+        await add(d, wallet_entries, uid=u.id, ref="sbp:secret", amount=1234)
+        await add(d, wallet_entries, uid=u.id, ref="welcome:2", amount=500)
+        await add(d, wallet_entries, uid=u.id, ref="order:invisible", amount=-100)
+        for k in ("trial", "purchase", "unpaid"):
+            i = await add(
+                d,
+                orders,
+                uid=u.id,
+                tid=1,
+                method="wallet",
+                currency="RUB",
+                amount=0 if k == "trial" else 13900,
+                status="issued" if k != "unpaid" else "pending",
+                ref=k,
+                snapshot={"name": "Про", "trial": k == "trial"},
+            )
+            if k == "trial":
+                await add(d, events, oid=i, event="issued")
+            if k == "purchase":
+                await add(
+                    d, payments, oid=i, charge="secret", amount=13900, currency="RUB"
+                )
+        data = await report(d, 7, "", "", 0)
+        assert data["summary"] == dict(
+            registrations=2,
+            visitors=1,
+            trials=1,
+            purchases=1,
+            renewals=0,
+            deposits=1,
+            kopecks=1234,
+        )
+        assert "secret" not in str(data)
+        assert (await report(d, 7, "trial", "1", 0))["items"] == []
+        assert sorted(
+            x["hits"] for x in (await report(d, 7, "visit", "2", 0))["items"]
+        ) == [1, 2]
+        assert not (await report(d, 7, "", "", 1))["items"]
+
+
+async def test_clean_reminder(monkeypatch):
+    from types import SimpleNamespace
+
+    from backend.workers.main import deliver, remind
+
+    async with db.begin() as d:
+        u = await chat_payments(d, monkeypatch)
+        end = now() + 47 * 3600
+        sid = await add(
+            d, subs, uid=u.id, tid=1, remote="test", status="active", end=end
+        )
+        await remind(d, sid, u.id, end, now() - 86400 * 4, now())
+        note = await one(d, notes, notes.c.key.like("expire:%"))
+        assert "/" not in note.body
+        await cache.delete(f"send:{u.id}")
+        bot = SimpleNamespace(id=1, send_message=AsyncMock())
+        await deliver(d, bot, SimpleNamespace(target=note.id, kind="notify"))
+        call = bot.send_message.await_args
+        assert "/" not in call.args[1] and "МСК" in call.args[1]
+        assert (
+            call.kwargs["reply_markup"].inline_keyboard[0][0].callback_data
+            == f"plan:1:{sid}"
+        )
+
+
+@pytest.mark.parametrize("lifetime,decline", [(False, False), (True, True)])
+async def test_pack_purchase(monkeypatch, lifetime, decline):
+    from backend.schema import traffic_sales, wallet_entries
+    from backend.traffic import issue, offers, purchase
+    from backend.wallet import balance
+
+    async with db.begin() as d:
+        u = await chat_payments(d, monkeypatch)
+        await edit(d, tariffs, 1, traffic=2**30, days=0 if lifetime else 30)
+        sid = await add(
+            d, subs, uid=u.id, tid=1, remote="sub", status="active", end=now() + 3600
+        )
+        await add(d, wallet_entries, uid=u.id, amount=50000, ref="sbp:fixture")
+        monkeypatch.setattr(
+            hexapi,
+            "plans",
+            AsyncMock(
+                return_value={
+                    "traffic_packs": [dict(gb=10, price_minor=67)],
+                    "lifetime": {"traffic_packs": [dict(gb=50, price_minor=270)]},
+                }
+            ),
+        )
+        monkeypatch.setattr(
+            hexapi,
+            "info",
+            AsyncMock(
+                return_value=dict(
+                    subscription_id="sub",
+                    is_trial=False,
+                    status="active",
+                    traffic_limit_bytes=2**30,
+                )
+            ),
+        )
+        monkeypatch.setattr(
+            hexapi, "balance", AsyncMock(return_value=dict(spendable_minor=1000))
+        )
+        page_rows = (await page(d, u, f"sub:{sid}"))[2]
+        assert callback(page_rows, "packs") == f"packs:{sid}"
+        (pack,) = await offers(d, u.id, sid, True)
+        assert pack["gb"] == (50 if lifetime else 10) and pack["amount"] == (
+            29900 if lifetime else 7900
+        )
+        ref = pack["quote"]
+        with pytest.raises(HTTPException):
+            await purchase(d, 1, ref, True)
+        hexapi.balance.return_value = {"spendable_minor": 0}
+        with pytest.raises(HTTPException):
+            await purchase(d, u.id, ref, True)
+        assert await balance(d, u.id) == 50000
+        hexapi.balance.return_value = {"spendable_minor": 1000}
+        await purchase(d, u.id, ref, True)
+        await purchase(d, u.id, ref, True)
+        assert await balance(d, u.id) == 50000 - pack["amount"]
+        result = dict(
+            custom_id=ref,
+            subscription=dict(subscription_id="sub", traffic_limit_bytes=11 * 2**30),
+            gb_added=10,
+            charged_minor=67,
+        )
+        send = AsyncMock(
+            side_effect=[
+                ProviderError("operation_in_progress"),
+                ProviderError("max_charge_exceeded") if decline else result,
+            ]
+        )
+        monkeypatch.setattr(hexapi, "traffic", send)
+        with pytest.raises(ProviderError):
+            await issue(d, 1)
+        await issue(d, 1)
+        await issue(d, 1)
+        assert (
+            send.await_count == 2 and send.await_args_list[0] == send.await_args_list[1]
+        )
+        assert (await one(d, traffic_sales)).status == (
+            "refunded" if decline else "issued"
+        )
+        assert await balance(d, u.id) == (50000 if decline else 42100)
+        await edit(d, tariffs, 1, trial=True)
+        with pytest.raises(HTTPException):
+            await offers(d, u.id, sid, True)
+        assert not any(
+            b.callback_data and b.callback_data.startswith(("plan:", "packs:"))
+            for row in (await page(d, u, f"sub:{sid}"))[2]
+            for b in row
+        )
+
+
+async def test_pack_prices(monkeypatch):
+    from backend.admin import Action, act
+    from backend.traffic import catalog
+
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+        monkeypatch.setattr(
+            hexapi,
+            "plans",
+            AsyncMock(
+                return_value={
+                    "traffic_packs": [
+                        dict(gb=gb, price_minor=c)
+                        for gb, c in [(10, 67), (50, 270), (100, 472), (200, 700)]
+                    ]
+                }
+            ),
+        )
+        assert [x["amount"] for x in await catalog(d)] == [7900, 29900, 50900, 0]
+        await act("traffic_prices", Action(data={"term_10": 90, "term_50": 0}), d, u)
+        assert [x["amount"] for x in await catalog(d)] == [9000, 0, 50900, 0]

@@ -1,6 +1,7 @@
 import asyncio
 import json
 import sys
+from datetime import datetime, timedelta, timezone
 
 from aiogram import Bot
 from aiogram.exceptions import (
@@ -51,6 +52,7 @@ from backend.schema import (
     subs,
     tariffs,
     users,
+    visits,
 )
 from backend.wallet import display, refresh_rate
 from bot import icons
@@ -79,7 +81,34 @@ async def deliver(d, bot, j):
     else:
         if u.blocked or (obj.key.startswith("expire:") and not u.alerts):
             return
+        message = obj.body
         kb = None
+        kind, _, ref = obj.key.partition(":")
+        actions = {
+            "fund": ("Мой баланс", "balance"),
+            "welcome": ("Мой баланс", "balance"),
+            "sbp-result": ("Мой баланс", "balance"),
+            "manual-ready": ("Открыть заявку", "sbpinfo:" + ref),
+            "pay": ("Открыть заказ", "order:" + ref),
+            "delay": ("Помощь с оплатой", "paysupport"),
+            "credit": ("Мой профиль", "profile"),
+            "reply": ("Поддержка", "support"),
+            "referral-rub": ("Мои приглашения", "referral"),
+            "deposit-reward": ("Мои приглашения", "referral"),
+        }
+        if kind == "traffic":
+            actions[kind] = ("Моя подписка", "sub:" + ref.split(":")[-1])
+        if kind in actions:
+            label, target = actions[kind]
+            kb = InlineKeyboardMarkup(
+                inline_keyboard=[
+                    [InlineKeyboardButton(text=label, callback_data=target)]
+                ]
+            )
+            if kind in ("fund", "delay"):
+                message = message.replace(
+                    " Откройте /balance для проверки.", ""
+                ).removesuffix(" /paysupport")
         if obj.key.startswith(("manual-ready:", "update-invoice:")):
             manual = obj.key.startswith("manual-ready:")
             key = ("sbpinfo:" if manual else "order:") + obj.key.split(":", 1)[1]
@@ -160,21 +189,35 @@ async def deliver(d, bot, j):
                 return
 
             t = await one(d, tariffs, tariffs.c.id == s.tid)
+            from backend.sales import methods
+
+            rubles = await methods(d, "rub_chat")
+            method = "wallet" if rubles else "stars"
             can_renew = (
                 t.enabled
                 and t.days
                 and not t.trial
                 and not s.transition
-                and "stars" in t.prices
+                and t.prices.get(method)
+                and (rubles or "stars" in await methods(d, "mini"))
             )
+            message = reminder_text(
+                s.end,
+                now(),
+                "Пробный период" if t.trial else f"Подписка «{t.name}»",
+                can_renew=bool(can_renew),
+            )
+            if s.transition:
+                label, target = "Завершить подключение", f"sub:{s.id}"
+            elif can_renew:
+                label, target = "Продлить подписку", f"plan:{s.tid}:{s.id}"
+            else:
+                label, target = "Выбрать тариф", "buy"
             kb = InlineKeyboardMarkup(
                 inline_keyboard=[
                     [
                         InlineKeyboardButton(
-                            text="Продлить" if can_renew else "Мои подписки",
-                            callback_data=f"plan:{s.tid}:{s.id}"
-                            if can_renew
-                            else "subscriptions",
+                            text=label, callback_data=target, style="primary"
                         )
                     ]
                 ]
@@ -184,7 +227,11 @@ async def deliver(d, bot, j):
             s = await owned(d, u.id, o.issued)
             t = await one(d, tariffs, tariffs.c.id == s.tid)
             if s.status == "active" and s.end > now():
-                caption, rows = activation(s, t, o.renew)
+                from backend.sales import methods
+
+                caption, rows = activation(
+                    s, t, o.renew, allow_traffic=bool(await methods(d, "rub_chat"))
+                )
                 card = root / (await manifest(d))["active"]
                 kb = InlineKeyboardMarkup(inline_keyboard=rows)
             else:
@@ -220,7 +267,7 @@ async def deliver(d, bot, j):
             )
         else:
             await bot.send_message(
-                u.tg, b.body if ads else obj.body, reply_markup=markup
+                u.tg, b.body if ads else message, reply_markup=markup
             )
 
     try:
@@ -244,6 +291,10 @@ async def work(d, j, bot):
     k, i = j.kind, j.target
     if k in ("notify", "ad"):
         return await deliver(d, bot, j)
+    if k == "traffic":
+        from backend.traffic import issue
+
+        return await issue(d, i)
     if k == "release":
         r = await one(d, rewards, rewards.c.id == i, lock=True)
         if not r.paid and r.release <= now():
@@ -384,6 +435,16 @@ async def tick(bot):
                 d, jobs, j.id, attempts=j.attempts + 1, error=code, due=now() + delay
             )
             await add(d, logs, action=j.kind, error=code)
+            if j.kind == "traffic" and j.attempts >= 2:
+                from backend.schema import traffic_sales
+
+                sale = await one(d, traffic_sales, traffic_sales.c.id == j.target)
+                await notify(
+                    d,
+                    sale.uid,
+                    f"delay:traffic:{j.target}",
+                    "Подключение пакета задерживается. Платить повторно не нужно.",
+                )
             if (
                 j.kind in ("issue", "extra")
                 and isinstance(e, ProviderError)
@@ -405,21 +466,30 @@ async def tick(bot):
                         d,
                         o.uid,
                         f"delay:{j.kind}:{o.id}",
-                        f"Заказ №{o.id}. {e.public} Повторная оплата не требуется. /paysupport",
+                        f"Заказ №{o.id}. {e.public} Повторно платить не нужно.",
                     )
         return True
+
+
+def reminder_text(end, current, name="Подписка", *, can_renew=True):
+    date = datetime.fromtimestamp(end, timezone(timedelta(hours=3))).strftime(
+        "%d.%m.%Y в %H:%M"
+    )
+    if end <= current:
+        return f"{name} больше не действует.\n\nЧтобы снова подключиться к VPN, оформите доступ."
+    prompt = (
+        "Продлите доступ заранее, чтобы VPN работал без перерыва."
+        if can_renew
+        else "Выберите тариф, чтобы продолжить пользоваться VPN."
+    )
+    return f"{name} действует до {date} МСК.\n\n{prompt}"
 
 
 async def remind(d, sid, uid, end, created, n, *, confirmed_expired=False):
     # A webhook may be processed after an outage; deduplicate by subscription term.
     days = 0 if confirmed_expired and end <= n else (end - n + 86399) // 86400
     if days in (0, 1, 2, 3, 7) and (not days or end - created > days * 86400):
-        body = (
-            f"До окончания подписки №{sid} осталось не более {days * 24} ч."
-            if days
-            else f"Срок подписки №{sid} истёк."
-        )
-        await notify(d, uid, f"expire:{sid}:{end}:{days}", body + " /subscriptions")
+        await notify(d, uid, f"expire:{sid}:{end}:{days}", reminder_text(end, n))
 
 
 async def schedule():
@@ -429,6 +499,7 @@ async def schedule():
         if not await d.scalar(text("select pg_try_advisory_xact_lock(182902)")):
             return
         n = now()
+        await d.execute(delete(visits).where(visits.c.created < n - 90 * 86400))
         await d.execute(delete(sessions).where(sessions.c.expires <= n))
         await d.execute(
             delete(jobs).where(

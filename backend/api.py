@@ -159,6 +159,7 @@ async def profile(d, u):
             subs.c.end,
             subs.c.devices,
             subs.c.used,
+            subs.c.traffic_cap,
             subs.c.link,
             subs.c.transition,
             tariffs.c.name,
@@ -172,6 +173,7 @@ async def profile(d, u):
         .limit(100),
     )
     for s in plans:
+        s["traffic"] = s.pop("traffic_cap") or s["traffic"]
         s["link"] = (
             connect_url(s["id"], s["link"]) or reveal(s["link"])
             if not s["transition"] and s["status"] == "active" and s["end"] > now()
@@ -271,6 +273,22 @@ class Topup(BaseModel):
 async def create_topup(b: Topup, d=D, u=U):
     require(u.channel == "site", "Пополнение доступно на сайте", 403)
     return {"id": await request_topup(d, u.id, b.amount)}
+
+
+@app.get("/api/traffic/{sid}")
+async def traffic_options(sid: int, d=D, u=U):
+    from .traffic import offers
+
+    require(u.channel in ("site", "mini"), "Недоступно", 403)
+    return await offers(d, u.id, sid, u.channel == "mini")
+
+
+@app.post("/api/traffic/{quote}")
+async def buy_traffic(quote: str, d=D, u=U):
+    from .traffic import purchase
+
+    require(u.channel in ("site", "mini"), "Недоступно", 403)
+    return await purchase(d, u.id, quote, u.channel == "mini")
 
 
 class Funding(BaseModel):

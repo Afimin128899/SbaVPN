@@ -246,3 +246,32 @@ async def test_reject_private_dns(monkeypatch):
         )
         with pytest.raises(ValueError):
             await resolve_public("provider.example.invalid")
+
+
+def test_public_actions(monkeypatch):
+    from types import SimpleNamespace
+
+    from backend.connect import landing
+
+    monkeypatch.setenv("BOT_USERNAME", "test_bot")
+    item = SimpleNamespace(
+        id=5,
+        name="<Test>",
+        devices=2,
+        days=30,
+        traffic=10 * 2**30,
+        traffic_cap=0,
+        end=now() + 3600,
+        trial=False,
+        enabled=True,
+    )
+    html = landing(UPSTREAM, item).body.decode()
+    assert "start=renew_5" in html and "start=packs_5" in html
+    assert "10 ГБ" in html and "&lt;Test&gt;" in html
+    item.trial = True
+    html = landing(UPSTREAM, item).body.decode()
+    assert (
+        "start=plans" in html
+        and "start=renew_" not in html
+        and "start=packs_" not in html
+    )

@@ -103,6 +103,20 @@ async def site_prices(policy: SitePricing, preview: bool = True, d=D, u=A):
     return await publish_prices(d, u.id, policy, preview=preview)
 
 
+@panel.get("/traffic-prices")
+async def traffic_prices(d=D, u=A):
+    from .traffic import catalog
+
+    return await catalog(d)
+
+
+@panel.get("/activity")
+async def activity(days: int = 7, kind: str = "", q: str = "", page: int = 0, d=D, u=A):
+    from .activity import report
+
+    return await report(d, days, kind, q, page)
+
+
 @panel.get("/dashboard")
 async def stats(d=D, u=A):
     n = await count(d, users)
@@ -394,7 +408,18 @@ async def act(op: str, b: Action, d=D, u=A):
             await edit(d, assets, a.id, file=v["file"])
         else:
             await add(d, assets, section=v["section"], file=v["file"])
-    elif op in ("rates", "content", "referral", "funding"):
+    elif op in ("rates", "content", "referral", "funding", "traffic_prices"):
+        if op == "traffic_prices":
+            import re
+
+            require(
+                all(
+                    re.fullmatch(r"(term|lifetime)_[1-9][0-9]{0,8}", k)
+                    and type(n) is int
+                    and 0 <= n <= 100000
+                    for k, n in v.items()
+                )
+            )
         if op == "funding":
             require(
                 set(v) <= {"minimum_rub", "manual_crypto"}
@@ -440,6 +465,8 @@ async def act(op: str, b: Action, d=D, u=A):
             require(all(isinstance(n, str) for n in v.values()))
         a = await one(d, settings, settings.c.key == op)
         if a:
+            if op == "traffic_prices":
+                v = {**a.value, **v}
             await edit(d, settings, a.id, value=v)
         else:
             await add(d, settings, key=op, value=v)

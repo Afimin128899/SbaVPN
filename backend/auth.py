@@ -123,6 +123,10 @@ async def login(req: Request, response: Response, b: Login):
                 )
                 await edit(d, admins, a.id, last_step=now() // 30)
                 await add(d, audit, uid=u.id, action="login")
+        if channel != "admin":
+            from .activity import visit
+
+            await visit(d, u.id, channel)
         await session(d, response, u.id, channel)
     return {"ok": True}
 

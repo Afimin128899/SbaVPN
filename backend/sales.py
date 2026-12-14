@@ -500,7 +500,7 @@ async def paid(d, o, charge, value, currency, fee=None):
             d,
             o.uid,
             "fund:" + o.ref,
-            f"Зачислено {label}. Откройте /balance для проверки.",
+            f"Баланс пополнен на {label}.",
         )
         return
     await edit(d, orders, o.id, status="paid")
@@ -564,6 +564,11 @@ def subvalues(v):
         end=int(datetime.fromisoformat(v["end_date"]).timestamp()),
         devices=v["devices"],
         synced=now(),
+        **(
+            {"traffic_cap": v["traffic_limit_bytes"] or 0}
+            if "traffic_limit_bytes" in v
+            else {}
+        ),
         **({"link": seal(link)} if link and link.startswith("https://") else {}),
         **(
             {"used": v["traffic_used_bytes"]}
@@ -607,9 +612,9 @@ async def fulfill(d, o):
         "Подписка "
         + ("продлена" if o.renew else "активирована")
         + (
-            ". Завершите переход на новую сеть в разделе устройств. Откройте /subscriptions."
+            ". Завершите переход на новую сеть в разделе устройств."
             if v.get("device_enrollment") == "transition_pending"
-            else ". Откройте /subscriptions для подключения."
+            else ". Можно подключать устройства."
         ),
     )
     if o.snapshot["extra"]:

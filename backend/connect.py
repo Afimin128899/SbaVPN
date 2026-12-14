@@ -7,6 +7,7 @@ import io
 import ipaddress
 import re
 import socket
+from datetime import datetime, timedelta, timezone
 from html import escape
 from pathlib import Path
 from secrets import token_urlsafe
@@ -19,7 +20,7 @@ from sqlalchemy import select
 
 from backend.auth import D
 from backend.core import digest, env, now, reveal
-from backend.schema import subs, users
+from backend.schema import subs, tariffs, users
 
 router = APIRouter()
 CONNECT_PATH = re.compile(r"/api/connect/[1-9][0-9]{0,17}/[a-f0-9]{64}")
@@ -127,12 +128,47 @@ _LANDING = (
     .with_name("connect.html")
     .read_text()
     .replace(
+        "__WAVE__", base64.b64encode(Path("assets/50_wave.png").read_bytes()).decode()
+    )
+    .replace(
         "__LOGO__", base64.b64encode(Path("assets/28_logo.png").read_bytes()).decode()
     )
 )
 
 
-def landing(link):
+def landing(link, item):
+    until = (
+        datetime.fromtimestamp(item.end, timezone(timedelta(hours=3))).strftime(
+            "%d.%m.%Y · %H:%M МСК"
+        )
+        if item.days
+        else "Бессрочно"
+    )
+    capacity = item.traffic_cap or item.traffic
+    traffic = (
+        f"<div><dt>Белые списки</dt><dd>{capacity / 2**30:g} ГБ</dd></div>"
+        if capacity
+        else ""
+    )
+    bot = (env("BOT_USERNAME") or "").lstrip("@")
+    actions = []
+    if re.fullmatch(r"[a-zA-Z0-9_]{3,32}", bot):
+
+        def action(name, label):
+            actions.append(
+                f'<a href="https://t.me/{bot}?start={name}_{item.id}">{label}</a>'
+            )
+
+        if not item.trial:
+            if item.days and item.enabled:
+                action("renew", "Продлить подписку")
+            if capacity:
+                action("packs", "Докупить ГБ")
+        else:
+            actions.append(
+                f'<a href="https://t.me/{bot}?start=plans">Выбрать тариф</a>'
+            )
+
     buf = io.BytesIO()
     qrcode.make(link, box_size=6, border=4).save(buf, format="PNG")
     qr = base64.b64encode(buf.getvalue()).decode()
@@ -144,6 +180,11 @@ def landing(link):
     return Response(
         _LANDING.replace("__NONCE__", nonce)
         .replace("__QR__", qr)
+        .replace("__UNTIL__", until)
+        .replace("__ACTIONS__", "".join(actions))
+        .replace("__TRAFFIC__", traffic)
+        .replace("__DEVICES__", str(item.devices or item.plan_devices or "—"))
+        .replace("__TITLE__", escape(item.name, quote=True))
         .replace("__LINK__", escape(link, quote=True)),
         media_type="text/html",
         headers={**PRIVATE, "Content-Security-Policy": policy},
@@ -239,19 +280,38 @@ async def connection(sid: int, token: str, req: Request, d=D):
     ):
         raise HTTPException(404)
     item = (
-        await d.execute(
-            select(subs.c.link)
-            .join(users, users.c.id == subs.c.uid)
-            .where(
-                subs.c.id == sid,
-                subs.c.status == "active",
-                subs.c.end > now(),
-                ~subs.c.transition,
-                ~users.c.blocked,
+        (
+            await d.execute(
+                select(
+                    subs.c.link,
+                    subs.c.id,
+                    subs.c.end,
+                    subs.c.devices,
+                    subs.c.traffic_cap,
+                    tariffs.c.devices.label("plan_devices"),
+                    tariffs.c.trial,
+                    tariffs.c.name,
+                    tariffs.c.traffic,
+                    tariffs.c.days,
+                    tariffs.c.enabled,
+                )
+                .join(tariffs, tariffs.c.id == subs.c.tid)
+                .join(users, users.c.id == subs.c.uid)
+                .where(
+                    subs.c.id == sid,
+                    subs.c.status == "active",
+                    subs.c.end > now(),
+                    ~subs.c.transition,
+                    ~users.c.blocked,
+                )
             )
         )
-    ).scalar_one_or_none()
-    url = reveal(item)
+        .mappings()
+        .one_or_none()
+    )
+    if not item:
+        raise HTTPException(404)
+    url = reveal(item.link)
     if not allowed_upstream(url) or not hmac.compare_digest(token_for(sid, url), token):
         raise HTTPException(404)
     if req.method == "HEAD":
@@ -266,7 +326,7 @@ async def connection(sid: int, token: str, req: Request, d=D):
             if short and env("SUBSCRIPTION_PROVIDER_IMPORT") == "1"
             else f"{public}{req.url.path}"
         )
-        return await asyncio.to_thread(landing, target)
+        return await asyncio.to_thread(landing, target, item)
     # The provider decides whether this device can enroll; never synthesize identity.
     headers = {
         name: req.headers[name] for name in REQUEST_HEADERS if name in req.headers

@@ -210,7 +210,7 @@ def shop(plans, days=None, *, category=None):
     )
 
 
-def activation(s, t, renew):
+def activation(s, t, renew, *, allow_traffic=False):
     title = (
         "Подписка продлена"
         if renew
@@ -254,8 +254,22 @@ def activation(s, t, renew):
         rows.append([B(text="Устройства", callback_data=f"devices:{s.id}")])
     if t.trial:
         rows.append([B(text="Выбрать тариф", callback_data="buy")])
+    elif not s.transition:
+        if t.days:
+            rows.append(
+                [B(text="Продлить подписку", callback_data=f"plan:{s.tid}:{s.id}")]
+            )
+        if (
+            allow_traffic
+            and (s.traffic_cap or t.traffic)
+            and s.status == "active"
+            and s.end > now()
+        ):
+            rows.append(
+                [B(text="Докупить ГБ · Белые списки", callback_data=f"packs:{s.id}")]
+            )
     rows.append([B(text="К подпискам", callback_data="subscriptions")])
     return (
-        f"{title}\n\n{lead}\n\n• Тариф · {t.name}\n• Устройств · {s.devices}\n• Белые списки · {traffic(t.traffic)}\n• Срок · {until}",
+        f"{title}\n\n{lead}\n\n• Тариф · {t.name}\n• Устройств · {s.devices}\n• Белые списки · {traffic(s.traffic_cap or t.traffic)}\n• Срок · {until}",
         rows,
     )

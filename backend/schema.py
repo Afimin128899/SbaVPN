@@ -107,6 +107,7 @@ subs = table(
     c("end", BigInteger, index=True),
     field("link"),
     num("used"),
+    c("traffic_cap", BigInteger, 0, server_default="0"),
     num("devices"),
     num("synced"),
     flag("transition"),
@@ -289,4 +290,28 @@ fund_rewards = table(
     num("first_bonus"),
     num("release"),
     UniqueConstraint("source"),
+)
+
+visits = table(
+    "visits",
+    fk("uid"),
+    c("channel"),
+    num("day"),
+    num("hits"),
+    UniqueConstraint("uid", "channel", "day"),
+    Index("ix_visits_created", "created"),
+)
+
+traffic_sales = table(
+    "traffic_sales",
+    fk("uid"),
+    fk("sid", "subscriptions"),
+    c("ref", unique=True),
+    c("remote"),
+    num("gb"),
+    num("amount"),
+    num("cost"),
+    flag("sandbox"),
+    c("status"),
+    num("settled"),
 )

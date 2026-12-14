@@ -1,3 +1,4 @@
+import { Traffic } from "./Traffic";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -276,7 +277,7 @@ function Wallet({
   reload: () => unknown;
   openOrder?: (o: any) => void;
 }) {
-  const [rub, setRub] = useState("500");
+  const [rub, setRub] = useState(String(me.wallet.minimum || 10));
   const [provider, setProvider] = useState("");
   const [bill, setBill] = useState<any>(null);
   const [error, setError] = useState("");
@@ -1405,6 +1406,14 @@ function App() {
                   {s.transition ? "Завершить переход" : "Подключить VPN"}
                   <ArrowRight />
                 </button>
+              )}
+            {s.link &&
+              !s.trial &&
+              !s.transition &&
+              s.traffic > 0 &&
+              s.status === "active" &&
+              s.end > Date.now() / 1000 && (
+                <Traffic sid={s.id} reload={reload} />
               )}
             {s.link && connecting && <ConnectApps key={s.id} link={s.link} />}
             {s.link && !mini && !connecting && (

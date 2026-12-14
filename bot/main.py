@@ -72,7 +72,6 @@ from bot.storefront import (
 dp = Dispatcher()
 commands = dict(
     start="Начать",
-    version="Версия и статус иконок",
     menu="Главное меню",
     profile="Профиль",
     balance="Баланс и оплата",
@@ -325,6 +324,55 @@ async def page(d, u, key):
             text += " Повторите поиск через 30 секунд для следующей группы."
         row(button("Мои подписки", "subscriptions"), button("Поддержка", "support"))
         p = "subscriptions"
+    elif p == "packs":
+        from backend.traffic import offers
+
+        sid = int(args[0])
+        choices = await offers(d, u.id, sid, True)
+        title = "Белые списки"
+        text = (
+            "Выберите пакет. Указанная сумма спишется с баланса после подтверждения."
+            if choices
+            else "Сейчас нет доступных пакетов. Попробуйте позже."
+        )
+        for pack in choices:
+            row(
+                button(
+                    f"{pack['gb']} ГБ · {rubles.rub(pack['amount'])}",
+                    "pack:" + pack["quote"],
+                )
+            )
+        back = f"sub:{sid}"
+        p = "subscriptions"
+    elif p == "pack":
+        raw = await cache.get("pack:" + args[0])
+        require(raw, "Цена устарела. Выберите пакет заново.")
+        owner, sid, pack, chat, test = json.loads(raw)
+        require(owner == u.id and chat)
+        title = "Проверка заказа"
+        text = f"Белые списки · {pack['gb']} ГБ\nСтоимость · {rubles.rub(pack['amount'])}\nБаланс · {rubles.rub((await summary(d, u.id))['kopecks'])}"
+        if (await summary(d, u.id))["kopecks"] >= pack["amount"]:
+            row(
+                rubles.primary(
+                    "Списать " + rubles.rub(pack["amount"]), "packpay:" + args[0]
+                )
+            )
+        else:
+            row(button("Пополнить баланс", "fund"))
+        p = "subscriptions"
+        back = f"packs:{sid}"
+    elif p == "packpay":
+        from backend.traffic import purchase
+
+        result = await purchase(d, u.id, args[0], True)
+        title = "Белые списки"
+        text = {
+            "pending": "Подключаем пакет. Когда трафик станет доступен, мы сообщим.",
+            "issued": "Пакет уже подключён.",
+            "refunded": "Деньги возвращены на баланс.",
+        }[result["status"]]
+        row(button("Моя подписка", f"sub:{result['sid']}"))
+        p = "subscriptions"
     elif p == "sub":
         s = await owned(d, u.id, int(args[0]))
         t = await one(d, tariffs, tariffs.c.id == s.tid)
@@ -338,7 +386,7 @@ async def page(d, u, key):
             if not t.days
             else f"До {date(s.end)} · {max(0, (s.end - now() + 86399) // 86400)} дн."
         )
-        text = f"{t.name} · {status}\n{until}\nУстройств · {s.devices}\nБелые списки · {traffic(t.traffic)}"
+        text = f"{t.name} · {status}\n{until}\nУстройств · {s.devices}\nБелые списки · {traffic(s.traffic_cap or t.traffic)}"
         if s.transition:
             text += "\n\nЗавершите переход на новую сеть. В разделе устройств получите приглашение, импортируйте ссылку в VPN-клиент, обновите профиль и нажмите «Проверить переход»."
         if s.link and not s.transition and s.status == "active" and s.end > now():
@@ -351,6 +399,15 @@ async def page(d, u, key):
                 row(B(text="Страница подключения · QR", url=branded))
         if t.days and not t.trial and not s.transition and s.status != "frozen":
             row(button("Продлить", f"plan:{t.id}:{s.id}"))
+        if (
+            not t.trial
+            and not s.transition
+            and s.status == "active"
+            and s.end > now()
+            and (s.traffic_cap or t.traffic)
+            and await methods(d, "rub_chat")
+        ):
+            row(button("Докупить ГБ · Белые списки", f"packs:{s.id}"))
         if t.trial:
             row(button("Выбрать тариф", "buy"))
         row(mini("Подключить VPN", f"connect&sid={s.id}"))
@@ -599,7 +656,9 @@ async def page(d, u, key):
             s = await owned(d, u.id, o.issued)
             if s.status == "active" and s.end > now():
                 t = await one(d, tariffs, tariffs.c.id == s.tid)
-                body, actions = activation(s, t, o.renew)
+                body, actions = activation(
+                    s, t, o.renew, allow_traffic=bool(await methods(d, "rub_chat"))
+                )
                 heading, _, rest = body.partition("\n\n")
                 return (
                     "active",
@@ -765,7 +824,23 @@ async def render(m, u, key, editing):
             u.username,
             key[10:] if key.startswith("start ref_") else "",
         )
+        target = re.fullmatch(r"start (renew|packs|sub)_([1-9][0-9]{0,8})", key)
+        open_plans = key == "start plans"
         key = key.split()[0]
+        if key in ("start", "menu") and not editing:
+            from backend.activity import visit
+
+            await visit(d, user.id, "bot")
+        if open_plans:
+            key = "buy"
+        if target:
+            action, sid = target.groups()
+            sub = await one(d, subs, subs.c.uid == user.id, subs.c.id == int(sid))
+            key = "subscriptions"
+            if sub:
+                key = (
+                    f"plan:{sub.tid}:{sid}" if action == "renew" else f"{action}:{sid}"
+                )
         if key == "login":
             code = await code_for(user.id)
             await m.answer(
@@ -915,7 +990,7 @@ async def click(q: CallbackQuery):
         await route(q.message, q.from_user, q.data or "menu", True)
 
 
-VERSION = "0.9.13"
+VERSION = "0.9.14"
 
 
 def is_admin(m):
@@ -926,7 +1001,7 @@ def is_admin(m):
 
 @dp.message(Command("version"))
 async def version(m: Message):
-    if m.chat.type == "private":
+    if is_admin(m):
         await m.answer(
             f"SbaVPN {VERSION} · Загружено иконок: {len(icons.ids)}/{len(icons.files)}"
         )
@@ -1059,7 +1134,7 @@ async def main():
                     )
             except TelegramAPIError:
                 print(
-                    "Не удалось настроить кнопку Mini App. Откройте приложение через /menu.",
+                    "Не удалось настроить кнопку Mini App. Приложение доступно в главном меню.",
                     flush=True,
                 )
         await dp.start_polling(bot, handle_as_tasks=False)
