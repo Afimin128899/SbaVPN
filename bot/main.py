@@ -486,7 +486,7 @@ async def page(d, u, key):
             )
         available = await credits(d, u.id)
         if (
-            (available or await rubles.enabled(d))
+            available
             and not await cache.get("promo:" + str(u.id))
             and rub_plan.prices.get("stars")
             and "stars" in await methods(d, "mini")
@@ -501,8 +501,6 @@ async def page(d, u, key):
                 renew,
                 preview=True,
             )
-            if alt["amount"] > available and await rubles.enabled(d):
-                row(button(f"Пополнить Stars · тариф {alt['amount']} ед.", "starpack"))
             if 0 < alt["amount"] <= available:
                 row(
                     button(
@@ -639,7 +637,13 @@ async def page(d, u, key):
                 else:
                     text += "Готовим счёт. Обновите статус через несколько секунд."
             if o.method == "stars":
-                text = f"{o.amount} ед. SbaVPN · {o.amount} ⭐\n\n" + text
+                if "star_kopecks" in o.snapshot:
+                    text = (
+                        f"К оплате · {o.amount} ⭐\nНа баланс · {rubles.rub(o.snapshot['deposit'])}\n1 ⭐ = {rubles.rub(o.snapshot['star_kopecks'])}\n\n"
+                        + text
+                    )
+                else:
+                    text = f"{o.amount} ед. SbaVPN · {o.amount} ⭐\n\n" + text
             if o.status == "credited":
                 text = "Оплата подтверждена. Средства зачислены."
                 row(button("Выбрать тариф", "buy"))
@@ -908,7 +912,7 @@ async def click(q: CallbackQuery):
         await route(q.message, q.from_user, q.data or "menu", True)
 
 
-VERSION = "0.9.10"
+VERSION = "0.9.11"
 
 
 def is_admin(m):

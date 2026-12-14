@@ -5,7 +5,13 @@ from decimal import Decimal
 from aiogram.types import InlineKeyboardButton as B
 
 from backend.core import cache, env, one, require, reveal, setting
-from backend.funding import PACKS, credits, funding, funding_options, stars_available
+from backend.funding import (
+    PACKS,
+    STAR_KOPECKS,
+    funding,
+    funding_options,
+    stars_available,
+)
 from backend.integrations.payments import units
 from backend.schema import topups
 from backend.wallet import balance, display, minimum_rub, operators, request_topup
@@ -26,6 +32,10 @@ async def enabled(d):
 
 def rub(n):
     return display(n, None)
+
+
+def star_count(kopecks):
+    return (kopecks + STAR_KOPECKS - 1) // STAR_KOPECKS
 
 
 def companion(text, key):
@@ -83,15 +93,29 @@ async def screen(d, u, p, args):
     elif p == "starpack":
         require(await stars_available(d), "Пополнение Stars сейчас недоступно")
         if args:
-            require(len(args) == 1 and args[0] in {str(n) for n in PACKS})
+            require(
+                len(args) == 1
+                and args[0].isascii()
+                and args[0].isdigit()
+                and len(args[0]) <= 6
+            )
             result = await funding(d, u.id, "stars", int(args[0]), bot=True, chat=True)
             return result["ref"]
         title = "Telegram Stars"
-        text = f"Предоплата · {await credits(d, u.id)} ед.\n\n1 ⭐ даёт 1 единицу SbaVPN для оплаты тарифов в боте. Баланс в рублях не изменится. Выберите пакет."
-        for i in range(0, len(PACKS), 2):
-            buttons.append(
-                [companion(f"{n} ⭐", f"starpack:{n}") for n in PACKS[i : i + 2]]
-            )
+        text = f"1 ⭐ = {rub(STAR_KOPECKS)}\n\nВыберите пакет. После подтверждения Telegram сумма поступит на ваш баланс в рублях."
+        packs = sorted(
+            {
+                star_count(minimum * 100),
+                *(n for n in PACKS if n * STAR_KOPECKS >= minimum * 100),
+            }
+        )
+        for n in packs:
+            if n * STAR_KOPECKS <= 10000000:
+                buttons.append(
+                    [companion(f"{n} ⭐ → {rub(n * STAR_KOPECKS)}", f"starpack:{n}")]
+                )
+        if not buttons:
+            text = "Для текущих лимитов пополнения нет подходящих пакетов Stars."
         back = "fund"
     elif p == "customrub":
         await cache.set("input:" + str(u.id), "customrub", ex=180)
@@ -150,12 +174,19 @@ async def screen(d, u, p, args):
             for key, method in GATES.items():
                 if method in options:
                     buttons.append([companion(NAMES[method], f"{key}:{n}")])
+            stars = star_count(n * 100)
+            if stars * STAR_KOPECKS <= 10000000 and await stars_available(d):
+                buttons.append(
+                    [
+                        companion(
+                            f"Telegram Stars · {stars} ⭐ → {rub(stars * STAR_KOPECKS)}",
+                            f"starpack:{stars}",
+                        )
+                    ]
+                )
+                text += f"\n\n1 ⭐ = {rub(STAR_KOPECKS)}. При оплате Stars зачислим {rub(stars * STAR_KOPECKS)} за {stars} ⭐."
             if not buttons:
                 text = "Сейчас способы пополнения в рублях недоступны. Обратитесь в поддержку."
-            if await stars_available(d):
-                buttons.append(
-                    [companion("Telegram Stars · отдельные пакеты", "starpack")]
-                )
         elif p == "manual":
             title = "Крипта через администратора"
             section = "crypto"
@@ -224,7 +255,7 @@ async def diagnostics(d):
         + (
             "настроено"
             if await stars_available(d)
-            else "проверьте провайдер stars и цены Stars"
+            else "проверьте stars, wallet и рублёвые цены"
         )
     )
     lines.append(

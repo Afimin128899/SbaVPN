@@ -1,3 +1,9 @@
+0.9.11 · scripts/test.sh
+No new upgrade operations detected.
+........................................................................ [ 82%]
+...............                                                          [100%]
+87 passed in 19.93s
+
 0.9.10 · scripts/test.sh
 No new upgrade operations detected.
 ........................................................................ [ 85%]

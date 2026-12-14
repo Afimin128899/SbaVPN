@@ -480,8 +480,17 @@ async def paid(d, o, charge, value, currency, fee=None):
         value = o.snapshot["deposit"]
         require(value > 0)
         if o.method == "stars":
-            require(value == o.amount and currency == "XTR")
-            label = f"{value} ед. SbaVPN"
+            require(currency == "XTR")
+            if "star_kopecks" in o.snapshot:
+                from .wallet import display
+
+                rate = o.snapshot["star_kopecks"]
+                require(type(rate) is int and rate > 0 and value == o.amount * rate)
+                await credit_topup(d, o.uid, value, "fund:" + o.ref)
+                label = display(value, None)
+            else:
+                require(value == o.amount)
+                label = f"{value} ед. SbaVPN"
         else:
             require(o.method in ("xrocket", "usdt", "ton", "lave"))
             await credit_topup(d, o.uid, value, "fund:" + o.ref)

@@ -2451,7 +2451,7 @@ async def test_stars_alongside_rubles(monkeypatch):
         choices = (await page(d, u, "sum:10"))[2]
         for method in ["starpack", "fl", "fx", "fu", "ft", "sbprub"]:
             callback(choices, method)
-        assert "100 ⭐" in [
+        assert "100 ⭐ → 130.00 ₽" in [
             b.text for row in (await page(d, u, "starpack"))[2] for b in row
         ]
         await page(d, u, "starpack:100")
@@ -2467,8 +2467,11 @@ async def test_stars_alongside_rubles(monkeypatch):
         assert await one(d, notes, notes.c.key == "update-invoice:" + o.ref)
         assert not await one(d, notes, notes.c.key == "invoice:" + o.ref)
         await stars(d, u.tg, o.ref, 100, "XTR", "fixture")
-        assert await credits(d, u.id) == 100 and await balance(d, u.id) == 0
-        assert callback((await page(d, u, "plan:1"))[2], "spend")
+        await stars(d, u.tg, o.ref, 100, "XTR", "fixture")
+        assert await credits(d, u.id) == 0 and await balance(d, u.id) == 13000
+        assert callback((await page(d, u, "plan:1"))[2], "rubpay")
+        assert callback(choices, "starpack") == "starpack:8"
+        assert "10.40 ₽" in (await page(d, u, "starpack:8"))[1]
         monkeypatch.setenv("CRYPTO_TOKEN", "")
         report = await diagnostics(d)
         assert "CRYPTO_TOKEN" in report and "test_only" not in report
@@ -2501,3 +2504,73 @@ async def test_single_lifetime_offer(monkeypatch):
         assert callback((await page(d, u, "term:0"))[2], "plan") == f"plan:{uids[1]}"
         with pytest.raises(HTTPException, match="актуальный тариф"):
             await checkout(d, u.id, uids[0], "wallet", "site", preview=True)
+
+
+async def test_force_ruble_price_list(monkeypatch):
+    from backend.sales import catalog
+    from scripts.prices import apply_prices
+
+    async with db.begin() as d:
+        u = await register(d, 1, "Owner")
+
+        async def plan(days, devices, discount=0):
+            return await add(
+                d,
+                tariffs,
+                plan=str(uuid4()),
+                name="VPN",
+                days=days,
+                devices=devices,
+                enabled=True,
+                prices={"wallet": 123, "stars": 90},
+                discount=discount,
+            )
+
+        i = await plan(30, 2, 17)
+        assert await apply_prices(d, u.id) == 1
+        await edit(d, tariffs, i, prices={"wallet": 999, "stars": 90})
+        other = await plan(30, 2)
+        forever = await plan(0, 5)
+        custom = await plan(45, 5)
+        assert await apply_prices(d, u.id, force=True) == 3
+        assert await apply_prices(d, u.id, force=True) == 0
+        for channel in ("mini", "site"):
+            data = await catalog(d, channel)
+            assert {
+                t["id"]: t["prices"]["wallet"] * (100 - t["discount"]) // 100
+                for t in data
+            } == {i: 13900, other: 13900, forever: 199900, custom: 123}
+        assert (await one(d, tariffs, tariffs.c.id == i)).prices["stars"] == 90
+        assert "139 ₽" in (await page(d, u, "term:30"))[1]
+        assert "1999 ₽" in (await page(d, u, "term:0"))[1]
+
+
+async def test_star_rate_preserves_legacy_invoice(monkeypatch):
+    from backend.funding import credits
+    from backend.wallet import balance
+
+    async with db.begin() as d:
+        u = await chat_payments(d, monkeypatch)
+        await add(
+            d,
+            orders,
+            uid=u.id,
+            ref="old-invoice",
+            method="stars",
+            amount=100,
+            currency="XTR",
+            status="pending",
+            expires=now() + 600,
+            snapshot={"deposit": 100, "chat": True, "name": "old"},
+        )
+        await page(d, u, "starpack:100")
+        current = await one(d, orders, orders.c.ref != "old-invoice")
+        assert current.snapshot["deposit"] == 13000
+        assert current.snapshot["star_kopecks"] == 130
+        with pytest.raises(HTTPException):
+            await stars(d, u.tg, current.ref, 99, "XTR", "underpaid")
+        assert await balance(d, u.id) == 0
+        await stars(d, u.tg, "old-invoice", 100, "XTR", "legacy")
+        await stars(d, u.tg, current.ref, 100, "XTR", "new")
+        assert await balance(d, u.id) == 13000
+        assert await credits(d, u.id) == 100

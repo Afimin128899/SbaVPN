@@ -10,12 +10,17 @@ from .core import add, cache, count, digest, enqueue, env, now, one, require
 from .integrations.payments import currencies, units
 from .schema import events, orders, tariffs, users
 
+STAR_KOPECKS = 130
 PACKS = (50, 100, 250, 500, 1000, 2500)
 
 
 async def credits(d, uid):
     delta = case(
-        (orders.c.status == "credited", orders.c.amount),
+        (
+            (orders.c.status == "credited")
+            & orders.c.snapshot["star_kopecks"].as_integer().is_(None),
+            orders.c.amount,
+        ),
         (orders.c.method == "prepaid", -orders.c.amount),
         else_=0,
     )
@@ -47,15 +52,19 @@ def conversion(m):
 async def stars_available(d):
     from .sales import methods
 
-    return "stars" in await methods(d, "mini") and bool(
-        await d.scalar(
-            select(tariffs.c.id)
-            .where(
-                tariffs.c.enabled,
-                ~tariffs.c.trial,
-                tariffs.c.prices["stars"].as_integer() > 0,
+    return (
+        "stars" in await methods(d, "mini")
+        and "wallet" in await methods(d, "site")
+        and bool(
+            await d.scalar(
+                select(tariffs.c.id)
+                .where(
+                    tariffs.c.enabled,
+                    ~tariffs.c.trial,
+                    tariffs.c.prices["wallet"].as_integer() > 0,
+                )
+                .limit(1)
             )
-            .limit(1)
         )
     )
 
@@ -77,10 +86,12 @@ async def funding(d, uid, method, value, *, bot=False, quote="", chat=False):
     user = await one(d, users, users.c.id == uid, lock=True)
     require(user and not user.blocked)
     ref = str(uuid4())
+    rate_info = {}
     if bot:
         from .sales import rub_catalog
 
-        if await rub_catalog(d):
+        rubles = await rub_catalog(d)
+        if rubles:
             from .core import setting
 
             require(
@@ -92,12 +103,22 @@ async def funding(d, uid, method, value, *, bot=False, quote="", chat=False):
             )
         require(
             method == "stars"
-            and value in PACKS
+            and type(value) is int
+            and (1 <= value <= 10000000 // STAR_KOPECKS if rubles else value in PACKS)
             and "stars" in await methods(d, "mini"),
             "Пополнение недоступно",
         )
         total = value
         title = f"Предоплата SbaVPN · {value} ед."
+        if rubles:
+            from .wallet import display
+
+            value = total * STAR_KOPECKS
+            require(
+                value >= 100 * await minimum_rub(d), "Сумма меньше минимума пополнения"
+            )
+            rate_info = {"star_kopecks": STAR_KOPECKS}
+            title = f"На баланс SbaVPN · {display(value, None)} за {total} ⭐"
     else:
         require(
             method in await funding_options(d)
@@ -170,7 +191,7 @@ async def funding(d, uid, method, value, *, bot=False, quote="", chat=False):
         currency=currencies[method],
         status="pending",
         expires=now() + 1800,
-        snapshot={"deposit": value, "name": title, "chat": chat},
+        snapshot={"deposit": value, "name": title, "chat": chat, **rate_info},
     )
     await add(d, events, oid=oid, event="created")
     await enqueue(d, "invoice", oid)
