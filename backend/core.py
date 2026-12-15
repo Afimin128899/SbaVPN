@@ -120,6 +120,10 @@ async def register(d, tg, name, username="", ref=""):
         .on_conflict_do_nothing(index_elements=["tg"])
         .returning(users.c.id)
     )
+    if i:
+        from .operations import emit
+
+        await emit(d, i, f"registration:{i}", "Новая регистрация")
     if i and ref:
         parent = await one(d, users, users.c.invite == ref, ~users.c.blocked)
         if parent and parent.id != i:

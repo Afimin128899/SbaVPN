@@ -44,6 +44,7 @@ pytest-asyncio==1.5.0
 python-dotenv==1.2.4
 pyyaml==6.0.4
 redis==8.2.0
+qrcode==8.2
 ruff==0.17.7
 sqlalchemy==2.1.10
 starlette==1.10.0

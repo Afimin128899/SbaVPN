@@ -13,7 +13,7 @@ from backend.integrations.payments import configured, units
 from backend.schema import audit, providers, tariffs
 
 credentials = {
-    "wallet": ("SBP_INSTRUCTIONS",),
+    "wallet": (),
     "xrocket": ("XROCKET_TOKEN", "XROCKET_WEBHOOK_SECRET"),
     "usdt": ("CRYPTO_TOKEN",),
     "lave": ("LAVE_API_KEY", "LAVE_WEBHOOK_SECRET"),

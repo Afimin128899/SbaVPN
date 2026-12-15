@@ -1,3 +1,6 @@
+import { TrafficPricing } from "./Traffic";
+import { Operations } from "./Operations";
+import { Activity } from "./Activity";
 import React, { useEffect, useState } from "react";
 import { api, labels } from "./shared";
 import { SitePaymentSetup } from "./sitePayments";
@@ -37,9 +40,16 @@ const actions = {
     },
   ],
   provider: ["Платёжный метод", { name: "stars", enabled: false }],
+  funding: ["Пополнение баланса", { minimum_rub: 10, manual_crypto: true }],
   referral: [
     "Реферальные условия",
     {
+      on_deposit: false,
+      threshold_rub: 120,
+      welcome_rub: 5,
+      inviter_rub: 10,
+      deposit_percent: 20,
+      payout_rub: 500,
       percent: 0,
       currency: "RUB",
       fixed: 0,
@@ -130,7 +140,13 @@ export function Panel({ Ticket }) {
   function choose(k, i = 0, v = actions[k][1]) {
     O(k);
     I(i);
-    D(JSON.stringify(v, null, 2));
+    D(
+      JSON.stringify(
+        ["referral", "funding"].includes(k) ? { ...v, ...stats?.[k] } : v,
+        null,
+        2,
+      ),
+    );
     V(null);
   }
   function exportData() {
@@ -147,6 +163,13 @@ export function Panel({ Ticket }) {
   return (
     <>
       <h2>Управление</h2>
+      {stats?.resources?.includes("tariffs") && (
+        <>
+          <Operations />
+          <Activity />
+        </>
+      )}
+      {stats?.resources?.includes("tariffs") && <TrafficPricing />}
       {stats?.backup && (
         <button
           onClick={() => {
@@ -159,8 +182,16 @@ export function Panel({ Ticket }) {
             selectSbp(null);
           }}
         >
-          Заявки СБП · {stats.pending_sbp}
+          Заявки СБП и крипта · {stats.pending_sbp}
         </button>
+      )}
+      {stats?.resources?.includes("tariffs") && (
+        <RubEditor
+          refresh={async () => {
+            await dashboard();
+            await load();
+          }}
+        />
       )}
       {stats?.site_payments && (
         <SitePaymentSetup
@@ -184,6 +215,8 @@ export function Panel({ Ticket }) {
                 "sales",
                 "backup",
                 "site_payments",
+                "referral",
+                "funding",
               ].includes(k),
           )
           .map(([k, v]) => (
@@ -192,7 +225,7 @@ export function Panel({ Ticket }) {
                 {{
                   balance: "Депозит HexPartners",
                   usd_rub: "USD / RUB · ЦБ РФ",
-                  pending_sbp: "Проверка СБП",
+                  pending_sbp: "Проверка пополнений",
                 }[k] || k}
               </small>
               <h3>{String(v ?? "—")}</h3>
@@ -222,7 +255,12 @@ export function Panel({ Ticket }) {
         >
           {stats?.resources?.map((k) => (
             <option key={k} value={k}>
-              {k === "referral_payouts" ? "Реферальные выплаты" : k}
+              {{
+                referral_payouts: "Реферальные выплаты",
+                fund_rewards: "Доход с пополнений",
+                sbp_requests: "СБП и крипта",
+                tariffs: "Тарифы",
+              }[k] || k}
             </option>
           ))}
         </select>
@@ -306,9 +344,48 @@ export function Panel({ Ticket }) {
       {name === "sbp_requests" && sbp && (
         <article key={sbp.id}>
           <h3>
-            Заявка №{sbp.id} · Пользователь #{sbp.uid} ·{" "}
-            {(sbp.amount / 100).toFixed(2)} ₽
+            {sbp.method === "crypto" ? "Крипта" : "СБП"} · Заявка №{sbp.id} ·
+            Пользователь #{sbp.uid} · {(sbp.amount / 100).toFixed(2)} ₽
           </h3>
+          {sbp.status === "pending" &&
+            sbp.method !== "sbp" &&
+            sbp.invoice_ready && (
+              <p>Счёт уже выдан. Дождитесь перевода и проверьте его сумму.</p>
+            )}
+          {sbp.status === "pending" &&
+            sbp.method !== "sbp" &&
+            !sbp.invoice_ready && (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const url = String(
+                    new FormData(e.currentTarget).get("url"),
+                  ).trim();
+                  try {
+                    await api("admin/action/issue_invoice", {
+                      id: sbp.id,
+                      data: { url },
+                    });
+                    alert("Счёт выдан");
+                    selectSbp(null);
+                    await load();
+                  } catch (e) {
+                    alert(e.message);
+                  }
+                }}
+              >
+                <label>
+                  Ссылка на счёт
+                  <input
+                    required
+                    type="url"
+                    name="url"
+                    placeholder="https://"
+                  />
+                </label>
+                <button>Выдать счёт</button>
+              </form>
+            )}
           {sbp.status === "pending" ? (
             <form
               onSubmit={async (e) => {
@@ -331,26 +408,35 @@ export function Panel({ Ticket }) {
                   )
                 )
                   return;
-                await api(
-                  "admin/action/" + (approve ? "approve_sbp" : "reject_sbp"),
-                  { id: sbp.id, data },
-                );
-                selectSbp(null);
-                await load();
-                await dashboard();
+                try {
+                  await api(
+                    "admin/action/" + (approve ? "approve_sbp" : "reject_sbp"),
+                    { id: sbp.id, data },
+                  );
+                  selectSbp(null);
+                  await load();
+                  await dashboard();
+                } catch (e) {
+                  alert(e.message);
+                }
               }}
             >
               <p>
-                Проверьте поступление в выписке банка. Номер операции
-                используется для исключения повторов.
+                Проверьте сумму и поступление в банке или криптокошельке. Номер
+                операции используется для исключения повторов.
               </p>
               <input
                 name="bank_ref"
-                placeholder="Номер операции, без реквизитов карты"
+                placeholder="Номер операции или хеш транзакции"
               />
               <input name="comment" placeholder="Комментарий пользователю" />
               <div className="row">
-                <button value="approve">Подтвердить зачисление</button>
+                <button
+                  disabled={sbp.method !== "sbp" && !sbp.invoice_ready}
+                  value="approve"
+                >
+                  Подтвердить зачисление
+                </button>
                 <button value="reject">Отклонить</button>
               </div>
             </form>
@@ -501,6 +587,14 @@ export function Panel({ Ticket }) {
   );
 }
 const fieldNames = {
+  minimum_rub: "Минимум пополнения, ₽",
+  manual_crypto: "Крипта через администратора",
+  on_deposit: "Начислять за пополнения вместо покупок с баланса",
+  threshold_rub: "Первое пополнение для бонусов, ₽",
+  welcome_rub: "Бонус другу на баланс, ₽",
+  inviter_rub: "Бонус пригласившему, ₽",
+  deposit_percent: "С каждого пополнения, %",
+  payout_rub: "Вывод от, ₽ (минимум 500)",
   name: "Название",
   description: "Описание",
   plan: "UUID поставщика",
@@ -568,7 +662,16 @@ function Fields({ data, onChange, op, files }) {
           ["uid", "tid"].includes(k) || (k === "renew" && op === "grant");
         return (
           <label key={k}>
-            {fieldNames[k] || k}
+            {op === "referral"
+              ? {
+                  percent: "С прямых покупок, %",
+                  first: "Первая покупка, баллы",
+                  fixed: "За покупку, баллы",
+                  renew: "За продление, баллы",
+                }[k] ||
+                fieldNames[k] ||
+                k
+              : fieldNames[k] || k}
             {k === "prices" ? (
               <div className="row">
                 {modes.map((m) => (
@@ -735,5 +838,125 @@ function DatabaseBackup({ backup, refresh }) {
         </form>
       )}
     </article>
+  );
+}
+
+function RubEditor({ refresh }) {
+  const [items, setItems] = useState<any[]>([]),
+    [chosen, pick] = useState(0),
+    [raw, setRaw] = useState(""),
+    [busy, setBusy] = useState(false),
+    [message, status] = useState("");
+  const t = items.find((x) => x.id === chosen);
+  const load = async () => {
+    let all: any[] = [];
+    for (let page = 0; ; page++) {
+      const batch = await api("admin/tariffs?sort=days&asc=true&page=" + page);
+      all.push(...batch.filter((x) => !x.trial));
+      if (batch.length < 50) break;
+    }
+    setItems(all);
+  };
+  const value = raw.trim().replace(",", ".");
+  const [whole, fraction = ""] = value.split(".");
+  const cents = /^\d{1,7}(\.\d{1,2})?$/.test(value)
+    ? Number(whole) * 100 + Number(fraction.padEnd(2, "0"))
+    : 0;
+  const final = t ? Math.floor((cents * (100 - t.discount)) / 100) : 0;
+  return (
+    <details
+      className="rub-editor"
+      onToggle={(e) => {
+        if (e.currentTarget.open) load().catch((e) => status(e.message));
+      }}
+    >
+      <summary>Цены тарифов в рублях</summary>
+      <p>
+        Общая цена для рублёвого баланса на сайте, в боте и Mini App. Другие
+        валюты сохранятся.
+      </p>
+      <form
+        onSubmit={async (e) => {
+          e.preventDefault();
+          if (!t || busy || !final) return;
+          setBusy(true);
+          try {
+            await api("admin/action/rub_price", {
+              id: t.id,
+              data: {
+                kopecks: cents,
+                previous: t.prices.wallet ?? null,
+                discount: t.discount,
+              },
+            });
+            status(
+              "Сохранено · " +
+                t.name +
+                " · " +
+                (final / 100).toFixed(2) +
+                " ₽ со скидкой",
+            );
+            await load();
+            await refresh();
+          } catch (err) {
+            status(err.message);
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        <label>
+          Тариф
+          <select
+            disabled={busy}
+            value={chosen}
+            onChange={(e) => {
+              const id = Number(e.target.value);
+              pick(id);
+              status("");
+              const old = items.find((x) => x.id === id)?.prices.wallet;
+              setRaw(old ? (old / 100).toFixed(2) : "");
+            }}
+          >
+            <option value={0}>Выберите тариф</option>
+            {items.map((x) => (
+              <option key={x.id} value={x.id}>
+                {x.name} · {x.days ? x.days + " дн." : "Навсегда"} · {x.devices}{" "}
+                устр. {x.enabled ? "" : "· скрыт"} · №{x.id}
+              </option>
+            ))}
+          </select>
+        </label>
+        {t && (
+          <>
+            <label>
+              Цена до скидки, ₽
+              <input
+                disabled={busy}
+                inputMode="decimal"
+                value={raw}
+                onChange={(e) => {
+                  status("");
+                  setRaw(e.target.value);
+                }}
+              />
+            </label>
+            <p>
+              Себестоимость ${(t.cost / 100).toFixed(2)} · Скидка {t.discount}%
+            </p>
+            <h3>Итого {(final / 100).toFixed(2)} ₽</h3>
+            <button
+              className="primary"
+              disabled={
+                !final || busy || cents > 100000000 || cents === t.prices.wallet
+              }
+            >
+              Сохранить цену
+            </button>
+          </>
+        )}
+      </form>
+      <p role="status">{message}</p>
+    </details>
   );
 }

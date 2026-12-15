@@ -13,4 +13,5 @@ pillow
 pytest
 pytest-asyncio
 aiosqlite
+qrcode
 ruff

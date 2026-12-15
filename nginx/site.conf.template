@@ -23,6 +23,7 @@ server {
  proxy_set_header X-Real-IP $remote_addr;
  proxy_set_header X-Forwarded-Proto https;
  resolver 127.0.0.11 valid=10s ipv6=off;
+ location ^~ /sub/ {add_header X-Content-Type-Options nosniff always; limit_req zone=api burst=40 nodelay; set $up backend:8000; proxy_pass http://$up;}
  location /api/ {limit_req zone=api burst=40 nodelay; set $up backend:8000; proxy_pass http://$up;}
  location /admin/ {set $up admin; proxy_pass http://$up;}
  location /mini/ {set $up miniapp; proxy_pass http://$up;}

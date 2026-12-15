@@ -3,25 +3,34 @@
 import asyncio
 import base64
 import hmac
+import io
 import ipaddress
 import re
 import socket
+from datetime import datetime, timedelta, timezone
 from html import escape
 from pathlib import Path
 from secrets import token_urlsafe
 from urllib.parse import urlsplit
 
 import httpx
+import qrcode
 from fastapi import APIRouter, HTTPException, Request, Response
 from sqlalchemy import select
 
 from backend.auth import D
 from backend.core import digest, env, now, reveal
-from backend.schema import subs, users
+from backend.schema import subs, tariffs, users
 
 router = APIRouter()
 CONNECT_PATH = re.compile(r"/api/connect/[1-9][0-9]{0,17}/[a-f0-9]{64}")
+SHORT_PATH = re.compile(r"/sub/[1-9][0-9]{0,17}-[a-f0-9]{64}")
+CLIENT = re.compile(
+    r"\b(happ|incy|v2raytun|v2rayng|hiddify|sing-box|clash|mihomo|streisand|nekobox)\b",
+    re.I,
+)
 REQUEST_HEADERS = (
+    "accept",
     "user-agent",
     "x-hwid",
     "x-device-os",
@@ -109,6 +118,8 @@ def connect_url(sid, encrypted_link):
     url = reveal(encrypted_link)
     if not allowed_upstream(url):
         return ""
+    if env("SUBSCRIPTION_PROVIDER_IMPORT") == "1":
+        return f"{public}/sub/{sid}-{token_for(sid, url)}"
     return f"{public}/api/connect/{sid}/{token_for(sid, url)}"
 
 
@@ -117,19 +128,65 @@ _LANDING = (
     .with_name("connect.html")
     .read_text()
     .replace(
+        "__WAVE__", base64.b64encode(Path("assets/50_wave.png").read_bytes()).decode()
+    )
+    .replace(
         "__LOGO__", base64.b64encode(Path("assets/28_logo.png").read_bytes()).decode()
     )
 )
 
 
-def landing(link):
+def landing(link, item):
+    until = (
+        datetime.fromtimestamp(item.end, timezone(timedelta(hours=3))).strftime(
+            "%d.%m.%Y · %H:%M МСК"
+        )
+        if item.days
+        else "Бессрочно"
+    )
+    capacity = item.traffic_cap or item.traffic
+    traffic = (
+        f"<div><dt>Белые списки</dt><dd>{capacity / 2**30:g} ГБ</dd></div>"
+        + f'<div><dt>Осталось</dt><dd>{max(0, capacity - getattr(item, "used", 0)) / 2**30:.2f} ГБ <progress max="{capacity}" value="{max(0, capacity - getattr(item, "used", 0))}"></progress></dd></div>'
+        if capacity
+        else ""
+    )
+    bot = (env("BOT_USERNAME") or "").lstrip("@")
+    actions = []
+    if re.fullmatch(r"[a-zA-Z0-9_]{3,32}", bot):
+
+        def action(name, label):
+            actions.append(
+                f'<a href="https://t.me/{bot}?start={name}_{item.id}">{label}</a>'
+            )
+
+        if not item.trial:
+            if item.days and item.enabled:
+                action("renew", "Продлить подписку")
+            if capacity:
+                action("packs", "Докупить ГБ")
+        else:
+            actions.append(
+                f'<a href="https://t.me/{bot}?start=plans">Выбрать тариф</a>'
+            )
+
+    buf = io.BytesIO()
+    qrcode.make(link, box_size=6, border=4).save(buf, format="PNG")
+    qr = base64.b64encode(buf.getvalue()).decode()
     nonce = token_urlsafe()
     policy = (
         "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; "
         f"img-src data:; style-src 'nonce-{nonce}'; script-src 'nonce-{nonce}'"
     )
     return Response(
-        _LANDING.replace("__NONCE__", nonce).replace("__LINK__", link),
+        _LANDING.replace("__NONCE__", nonce)
+        .replace("__QR__", qr)
+        .replace("__UNTIL__", until)
+        .replace("__ACTIONS__", "".join(actions))
+        .replace("__TRAFFIC__", traffic)
+        .replace("__DEVICES__", str(item.devices or item.plan_devices or "—"))
+        .replace("__TITLE__", escape(item.name, quote=True))
+        .replace("__LINK__", escape(link, quote=True)),
         media_type="text/html",
         headers={**PRIVATE, "Content-Security-Policy": policy},
     )
@@ -191,6 +248,12 @@ async def download(url, host, headers):
                 if len(body) + len(chunk) > MAX_BODY:
                     raise HTTPException(502)
                 body.extend(chunk)
+            if upstream.is_success and (
+                not body.strip()
+                or "text/html" in upstream.headers.get("content-type", "").lower()
+                or body.lstrip().lower().startswith((b"<!doctype html", b"<html"))
+            ):
+                raise HTTPException(502)
             metadata = {
                 name: upstream.headers[name]
                 for name in RESPONSE_HEADERS
@@ -206,32 +269,95 @@ async def download(url, host, headers):
         raise HTTPException(502) from None
 
 
+@router.api_route("/sub/{sid}-{token}", methods=["GET", "HEAD"])
 @router.api_route("/api/connect/{sid}/{token}", methods=["GET", "HEAD"])
 async def connection(sid: int, token: str, req: Request, d=D):
     public = origin()
-    if not public or sid > 2147483647 or not CONNECT_PATH.fullmatch(req.url.path):
+    short = SHORT_PATH.fullmatch(req.url.path)
+    if (
+        not public
+        or sid > 2147483647
+        or not (short or CONNECT_PATH.fullmatch(req.url.path))
+    ):
         raise HTTPException(404)
     item = (
-        await d.execute(
-            select(subs.c.link)
-            .join(users, users.c.id == subs.c.uid)
-            .where(
-                subs.c.id == sid,
-                subs.c.status == "active",
-                subs.c.end > now(),
-                ~subs.c.transition,
-                ~users.c.blocked,
+        (
+            await d.execute(
+                select(
+                    subs.c.link,
+                    subs.c.id,
+                    subs.c.end,
+                    subs.c.status,
+                    subs.c.used,
+                    subs.c.devices,
+                    subs.c.traffic_cap,
+                    tariffs.c.devices.label("plan_devices"),
+                    tariffs.c.trial,
+                    tariffs.c.name,
+                    tariffs.c.traffic,
+                    tariffs.c.days,
+                    tariffs.c.enabled,
+                )
+                .join(tariffs, tariffs.c.id == subs.c.tid)
+                .join(users, users.c.id == subs.c.uid)
+                .where(
+                    subs.c.id == sid,
+                    subs.c.status.in_(["active", "expired"]),
+                    ~subs.c.transition,
+                    ~users.c.blocked,
+                )
             )
         )
-    ).scalar_one_or_none()
-    url = reveal(item)
+        .mappings()
+        .one_or_none()
+    )
+    if not item:
+        raise HTTPException(404)
+    url = reveal(item.link)
     if not allowed_upstream(url) or not hmac.compare_digest(token_for(sid, url), token):
         raise HTTPException(404)
+    if item.status == "expired" or item.end <= now():
+        agent = req.headers.get("user-agent", "")
+        if (
+            req.method == "HEAD"
+            or req.headers.get("x-hwid")
+            or CLIENT.search(agent)
+            or "text/html" not in req.headers.get("accept", "")
+        ):
+            return Response(status_code=404, headers=PRIVATE)
+        bot = (env("BOT_USERNAME") or "").lstrip("@")
+        renew = item.days and item.enabled and not item.trial
+        action = f"renew_{sid}" if renew else "plans"
+        label = "Продлить подписку" if renew else "Выбрать тариф"
+        link = (
+            f'<a href="https://t.me/{bot}?start={action}">{label}</a>'
+            if re.fullmatch(r"[a-zA-Z0-9_]{3,32}", bot)
+            else "Откройте SbaVPN в Telegram"
+        )
+        body = f"""<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>SbaVPN</title><style>body{{background:#080808;color:white;font:18px system-ui;max-width:28em;margin:15vh auto;padding:24px}}a{{display:block;background:white;color:black;padding:16px;border-radius:16px;text-decoration:none;text-align:center}}</style><strong>SbaVPN</strong><h1>Срок подписки истёк</h1><p>Чтобы снова подключиться, откройте бота. После оплаты обновите профиль в VPN-приложении.</p>{link}</html>"""
+        return Response(
+            body,
+            status_code=404,
+            media_type="text/html",
+            headers={
+                **PRIVATE,
+                "Content-Security-Policy": PRIVATE["Content-Security-Policy"]
+                + "; style-src 'unsafe-inline'",
+            },
+        )
     if req.method == "HEAD":
         return Response(headers=PRIVATE)
-    if not req.headers.get("x-hwid", "").strip():
-        own = escape(f"{public}{req.url.path}", quote=True)
-        return landing(own)
+    agent = req.headers.get("user-agent", "")
+    device = req.headers.get("x-hwid", "").strip() or CLIENT.search(agent)
+    if not device:
+        if short and "telegrambot" in agent.lower():
+            return Response(status_code=204, headers=PRIVATE)
+        target = (
+            url
+            if short and env("SUBSCRIPTION_PROVIDER_IMPORT") == "1"
+            else f"{public}{req.url.path}"
+        )
+        return await asyncio.to_thread(landing, target, item)
     # The provider decides whether this device can enroll; never synthesize identity.
     headers = {
         name: req.headers[name] for name in REQUEST_HEADERS if name in req.headers

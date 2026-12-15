@@ -1,3 +1,4 @@
+import { Traffic } from "./Traffic";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -70,6 +71,23 @@ const titles = {
   order: "Заказ",
   login: "Вход",
 };
+function detectOS() {
+  const a = navigator.userAgent;
+  return /Android TV|SmartTV|BRAVIA|AFT|GoogleTV/i.test(a)
+    ? "Android TV"
+    : /Android/i.test(a)
+      ? "Android"
+      : /iPhone|iPad|iPod/i.test(a) ||
+          (/Macintosh/.test(a) && navigator.maxTouchPoints > 1)
+        ? "iOS"
+        : /Windows/.test(a)
+          ? "Windows"
+          : /Mac/.test(a)
+            ? "macOS"
+            : /Linux/.test(a)
+              ? "Linux"
+              : "Android";
+}
 const devices = ["Android", "iOS", "Windows", "macOS", "Linux", "Android TV"];
 const hash = () => {
   const key = location.hash.slice(1).split(/[?&]/)[0];
@@ -276,7 +294,9 @@ function Wallet({
   reload: () => unknown;
   openOrder?: (o: any) => void;
 }) {
-  const [rub, setRub] = useState("500");
+  const [rub, setRub] = useState(
+    String(me.suggested || me.wallet.minimum || 10),
+  );
   const [provider, setProvider] = useState("");
   const [bill, setBill] = useState<any>(null);
   const [error, setError] = useState("");
@@ -286,13 +306,23 @@ function Wallet({
   const pending = me.topups.find((t) => t.status === "pending");
   return (
     <section className="wallet">
+      {me.finish && (
+        <p>
+          После зачисления автоматически спишем {money(me.finish.amount, "RUB")}{" "}
+          за «{me.finish.name}». Остаток сохранится на балансе.{" "}
+          <button onClick={me.cancelFinish}>Только пополнить</button>
+        </p>
+      )}
       <small>БАЛАНС</small>
       <h2>{(w.kopecks / 100).toLocaleString("ru")} ₽</h2>
       <button onClick={reload}>Обновить данные</button>
       {!!me.credits && <p>Для покупок в боте · {me.credits} ед. SbaVPN</p>}
-      {!mini && openOrder && me.funding?.length > 0 && (
+      {openOrder && (me.can_pay ?? !mini) && (
         <details>
           <summary>Пополнить онлайн</summary>
+          {!me.funding?.length && (
+            <p>Пока нет доступных онлайн-касс. Обратитесь в поддержку.</p>
+          )}
           <form
             onSubmit={async (e) => {
               e.preventDefault();
@@ -301,6 +331,7 @@ function Wallet({
               setError("");
               try {
                 const response = await api("funding", {
+                  intent: me.finish?.intent || "",
                   rub: Number(rub),
                   method: provider,
                   quote: bill?.quote || "",
@@ -315,11 +346,30 @@ function Wallet({
               }
             }}
           >
+            <div className="fund-presets">
+              {[...new Set([w.minimum || 10, 100, 300, 500])]
+                .filter((x) => x >= (w.minimum || 10))
+                .map((x) => (
+                  <button
+                    type="button"
+                    disabled={sending}
+                    key={x}
+                    aria-pressed={rub === String(x)}
+                    onClick={() => {
+                      setRub(String(x));
+                      setBill(null);
+                      setError("");
+                    }}
+                  >
+                    {x} ₽
+                  </button>
+                ))}
+            </div>
             <label>
               Зачислить на баланс, ₽
               <input
                 type="number"
-                min="100"
+                min={w.minimum || 10}
                 max="100000"
                 required
                 disabled={sending}
@@ -331,10 +381,16 @@ function Wallet({
                 }}
               />
             </label>
-            {me.funding.map((m: string) => (
+            {[
+              "xrocket",
+              "usdt",
+              "ton",
+              "lave",
+              ...(me.funding?.includes("stars") ? ["stars"] : []),
+            ].map((m: string) => (
               <button
                 type="button"
-                disabled={sending}
+                disabled={sending || !me.funding?.includes(m)}
                 key={m}
                 aria-pressed={provider === m}
                 className={provider === m ? "primary" : ""}
@@ -345,11 +401,13 @@ function Wallet({
                 }}
               >
                 {labels[m]}
+                {!me.funding?.includes(m) && " · недоступно"}
               </button>
             ))}
             {bill && (
               <p>
-                К оплате {money(bill.amount, bill.currency)} · зачислим {rub} ₽
+                К оплате {money(bill.amount, bill.currency)} · зачислим{" "}
+                {bill.deposit ? money(bill.deposit, "RUB") : rub + " ₽"}
               </p>
             )}
             {error && <p role="alert">{error}</p>}
@@ -363,20 +421,50 @@ function Wallet({
           </form>
         </details>
       )}
-      {!mini && me.sbp_enabled && (
+      {!mini && !me.sbp_enabled && <p>СБП · недоступно</p>}
+      {(me.sbp_enabled || pending) && (
         <details open={!!pending}>
-          <summary>Пополнить через СБП</summary>
+          <summary>
+            {pending?.method === "crypto"
+              ? "Заявка на криптооплату"
+              : "Пополнить через СБП"}
+          </summary>
           {pending ? (
             <>
               <h3>
                 Заявка №{pending.id} · {money(pending.amount, "RUB")}
               </h3>
+              {pending.url ? (
+                <a className="primary" href={pending.url}>
+                  Оплатить счёт
+                </a>
+              ) : (
+                <p>
+                  {me.sbp ||
+                    "Ожидаем ссылку от администратора. Обновите данные, чтобы проверить статус."}
+                </p>
+              )}
               <p>
-                Переведите указанную сумму один раз. В комментарии к переводу
-                укажите номер заявки, если банк позволяет. После сверки с
-                выпиской администратор зачислит деньги.
+                Уже оплатили? Дождитесь сверки, не переводите деньги повторно.
               </p>
-              <p>{me.sbp}</p>
+              <button
+                onClick={async () => {
+                  if (
+                    confirm(
+                      "Отменить неоплаченную заявку? Если вы уже перевели деньги, дождитесь проверки.",
+                    )
+                  ) {
+                    try {
+                      await api("topups/" + pending.id + "/cancel", {});
+                      await reload();
+                    } catch (e) {
+                      alert(e.message);
+                    }
+                  }
+                }}
+              >
+                Отменить заявку
+              </button>
               <a href="#support">Сообщить о проблеме →</a>
             </>
           ) : (
@@ -391,13 +479,16 @@ function Wallet({
                 const amount = Number(rub) * 100 + Number(kop.padEnd(2, "0"));
                 if (
                   !/^\d{1,6}(\.\d{1,2})?$/.test(value) ||
-                  amount < 100 ||
+                  amount < (w.minimum || 10) * 100 ||
                   amount > 10000000
                 )
-                  return alert("Введите от 1 до 100 000 ₽");
+                  return alert(`Введите от ${w.minimum || 10} до 100 000 ₽`);
                 setSending(true);
                 try {
-                  await api("topups", { amount });
+                  await api("topups", {
+                    amount,
+                    intent: me.finish?.intent || "",
+                  });
                   await reload();
                 } finally {
                   setSending(false);
@@ -410,12 +501,13 @@ function Wallet({
                   required
                   inputMode="decimal"
                   name="rub"
+                  defaultValue={me.suggested}
                   placeholder="Например, 250,50"
                 />
               </label>
               <p>
-                После создания заявки появятся реквизиты. Зачисление вручную
-                после проверки перевода.
+                Администратор пришлёт ссылку на оплату. Зачисление вручную после
+                проверки перевода.
               </p>
               <button className="primary" disabled={sending}>
                 Оставить заявку
@@ -435,6 +527,8 @@ function Wallet({
                   pending: "На проверке",
                   approved: "Зачислено",
                   rejected: "Отклонено",
+                  cancelled: "Отменено",
+                  expired: "Истекла",
                 }[t.status]
               }{" "}
               {t.comment}
@@ -651,6 +745,11 @@ function ConnectApps({ link }) {
         >
           <Copy /> Скопировать ссылку
         </button>
+        {app === "Happ" && (
+          <a className="connect-install" href={"happ://add/" + link}>
+            Добавить в Happ <ArrowUpRight />
+          </a>
+        )}
         {app === "INCY" && (
           <a className="connect-install" href={`incy://import/${link}`}>
             Открыть в INCY <ArrowUpRight />
@@ -694,6 +793,34 @@ function Referral({ me, reload, go, copy }) {
   return (
     <article>
       <h3>Приглашено: {me.invited}</h3>
+      {r?.stats && (
+        <div className="ref-grid">
+          {[
+            ["Пополнили", r.stats.funded],
+            ["Активны", r.stats.active],
+            ["Конверсия", r.stats.conversion + "%"],
+            ["За 30 дней", rubles(r.stats.month)],
+            ["Заработано", rubles(r.stats.total)],
+            ["Доступно", rubles(r.available)],
+          ].map(([label, n]) => (
+            <div key={label}>
+              <small>{label}</small>
+              <strong>{n}</strong>
+            </div>
+          ))}
+        </div>
+      )}
+      {r?.on_deposit && (
+        <p>
+          С каждого пополнения друга вы получаете {r.deposit_percent}%. При
+          первом пополнении от {r.threshold} ₽ друг получит {r.welcome} ₽, вы —
+          ещё {r.inviter} ₽.
+        </p>
+      )}
+      <details className="invite-qr">
+        <summary>Показать QR-код приглашения</summary>
+        <QRCodeSVG value={me.ref} size={208} marginSize={4} />
+      </details>
       <p>Друг должен впервые запустить бота по вашей ссылке.</p>
       <p>{me.ref}</p>
       <button onClick={() => copy(me.ref)}>Скопировать ссылку</button>
@@ -704,7 +831,9 @@ function Referral({ me, reload, go, copy }) {
               ? r.currency === "RUB"
                 ? `Вы получаете ${r.percent}% с подходящих покупок друзей в рублях на сайте.`
                 : `Вознаграждение: ${r.percent}% за платежи в ${r.currency}. Это не рублёвый баланс для вывода.`
-              : "Процент пока не настроен."}
+              : r.on_deposit
+                ? ""
+                : "Процент пока не настроен."}
             {r.hold > 0 && ` Ожидание начисления: ${r.hold} дн.`}
           </p>
           <p>
@@ -774,6 +903,11 @@ function Referral({ me, reload, go, copy }) {
 }
 
 function App() {
+  const [finish, setFinish] = useState<any>(null);
+  useEffect(() => {
+    if (location.hash !== "#profile") setFinish(null);
+  }, [location.hash]);
+  const [suggested, suggest] = useState<number>();
   const [duration, Duration] = useState(0),
     [seats, Seats] = useState(0),
     [term, setTerm] = useState(() => miniParam("days")),
@@ -790,7 +924,7 @@ function App() {
     [code, K] = useState(""),
     [quote, Q] = useState<any>(),
     [order, S] = useState<any>(),
-    [device, V] = useState(devices[0]),
+    [device, V] = useState(detectOS),
     [network, N] = useState<any>(),
     [deviceRefresh, setDeviceRefresh] = useState<Record<number, number>>({}),
     [method, F] = useState("");
@@ -921,7 +1055,8 @@ function App() {
   });
   // Only preview the terms when opening checkout. A separate tap creates the order.
   useEffect(() => {
-    if (!mini || page !== "buy" || !choice || quote) return;
+    if (!mini || page !== "buy" || !choice || quote || choice.prices.wallet)
+      return;
     let active = true;
     setSending(true);
     api("order?preview=true", checkoutData())
@@ -1017,12 +1152,23 @@ function App() {
   const pick = (t, renew = null) => {
     if (
       !t ||
-      (!t.trial && (mini ? !t.prices.stars : !siteMethods(t.prices).length))
+      (!t.trial &&
+        (mini
+          ? !(t.prices.wallet || t.prices.stars)
+          : !siteMethods(t.prices).length))
     )
       return E("Тариф временно недоступен");
     C({ ...t, renew });
     Q(null);
-    F(t.trial ? "free" : mini ? "stars" : siteMethods(t.prices)[0]);
+    F(
+      t.trial
+        ? "free"
+        : mini
+          ? t.prices.wallet
+            ? "wallet"
+            : "stars"
+          : siteMethods(t.prices)[0],
+    );
     go("buy");
   };
   const available = mini ? eligiblePlans(plans, me) : [];
@@ -1060,24 +1206,26 @@ function App() {
                 </option>
               ))}
           </select>
-          <select
-            aria-label="Количество устройств"
-            value={seats}
-            onChange={(e) => Seats(+e.target.value)}
-          >
-            <option value="0">Все устройства</option>
-            {Array.from(
-              new Set<number>(
-                plans
-                  .filter((t) => !duration || duration === (t.days || -1))
-                  .map((t) => t.devices),
-              ),
-            ).map((n) => (
-              <option key={n} value={n}>
-                {n} устр.
-              </option>
-            ))}
-          </select>
+          {duration !== -1 && (
+            <select
+              aria-label="Количество устройств"
+              value={seats}
+              onChange={(e) => Seats(+e.target.value)}
+            >
+              <option value="0">Все устройства</option>
+              {Array.from(
+                new Set<number>(
+                  plans
+                    .filter((t) => !duration || duration === (t.days || -1))
+                    .map((t) => t.devices),
+                ),
+              ).map((n) => (
+                <option key={n} value={n}>
+                  {n} устр.
+                </option>
+              ))}
+            </select>
+          )}
         </div>
       )}
       <div className="cards">
@@ -1090,13 +1238,26 @@ function App() {
           .map((t) => {
             const m = siteMethods(t.prices)[0];
             return (
-              <article key={t.id}>
+              <article key={t.id} className="offer">
+                <Silver
+                  name={
+                    t.trial
+                      ? "referral"
+                      : !t.days
+                        ? "infinity"
+                        : t.devices >= 10
+                          ? "plans"
+                          : t.devices >= 5
+                            ? "bolt"
+                            : "layers"
+                  }
+                />
                 <small>
                   {t.days ? t.days + " ДНЕЙ" : "НАВСЕГДА"} · {t.devices} УСТР.
                 </small>
                 <h2>{t.name}</h2>
                 <p>{t.description}</p>
-                {!!t.traffic && <p>{(t.traffic / 2 ** 30).toFixed(1)} ГБ</p>}
+                {!!t.traffic && <p>Белые списки · {trafficText(t.traffic)}</p>}
                 <h3>
                   {t.trial
                     ? "Пробный период"
@@ -1320,8 +1481,21 @@ function App() {
             </p>
             <p>
               {devicesText(s.devices)} · Использовано {trafficText(s.used)}
-              {s.traffic > 0 && " · Пакет " + trafficText(s.traffic)}
+              {s.traffic > 0 && " · Белые списки · " + trafficText(s.traffic)}
             </p>
+            {s.traffic > 0 && (
+              <div>
+                <progress
+                  style={{ accentColor: "#d0d0d0", width: "100%" }}
+                  max={s.traffic}
+                  value={Math.max(0, s.traffic - s.used)}
+                />
+                <small>
+                  Осталось{" "}
+                  {(Math.max(0, s.traffic - s.used) / 2 ** 30).toFixed(2)} ГБ
+                </small>
+              </div>
+            )}
             {mini &&
               !connecting &&
               (s.link || s.transition) &&
@@ -1332,6 +1506,14 @@ function App() {
                   {s.transition ? "Завершить переход" : "Подключить VPN"}
                   <ArrowRight />
                 </button>
+              )}
+            {s.link &&
+              !s.trial &&
+              !s.transition &&
+              s.traffic > 0 &&
+              s.status === "active" &&
+              s.end > Date.now() / 1000 && (
+                <Traffic sid={s.id} reload={reload} />
               )}
             {s.link && connecting && <ConnectApps key={s.id} link={s.link} />}
             {s.link && !mini && !connecting && (
@@ -1356,6 +1538,48 @@ function App() {
                     Продлить
                   </button>
                 )}
+              {(() => {
+                const t = plans.find((x) => x.id === s.tid),
+                  limit = Math.floor(
+                    ((t?.prices.wallet || 0) * (100 - (t?.discount || 0))) /
+                      100,
+                  );
+                if (
+                  !s.auto_limit &&
+                  (!limit || !s.days || s.trial || !s.link || !me.can_pay)
+                )
+                  return null;
+                return (
+                  <button
+                    onClick={async () => {
+                      if (
+                        !s.auto_limit &&
+                        !confirm(
+                          "В последний час каждого срока с баланса будет списано до " +
+                            money(limit, "RUB") +
+                            " за " +
+                            s.days +
+                            " дн. Отключить можно здесь. Включить автопродление?",
+                        )
+                      )
+                        return;
+                      try {
+                        await api("auto-renew/" + s.id, {
+                          limit: s.auto_limit ? 0 : limit,
+                          tid: s.tid,
+                        });
+                        await reload();
+                      } catch (e) {
+                        E(e.message);
+                      }
+                    }}
+                  >
+                    {s.auto_limit
+                      ? "Отключить автопродление"
+                      : "Включить автопродление"}
+                  </button>
+                );
+              })()}
               <button onClick={() => run("sync")}>Обновить</button>
               {!mini && <a href="#connect">Инструкция</a>}
             </div>
@@ -1418,6 +1642,18 @@ function App() {
           );
         return (
           <>
+            {me && (
+              <div className="account-strip">
+                <Silver name="profile" />
+                <span>
+                  {me.user.name} ·{" "}
+                  {((me.wallet?.kopecks || 0) / 100).toLocaleString("ru")} ₽
+                </span>
+                <a href="#subscriptions">
+                  Подписки · {active.length} <ChevronRight />
+                </a>
+              </div>
+            )}
             <section className="hero">
               <div>
                 <small>SBAVPN &nbsp; / &nbsp; VPN-СЕРВИС</small>
@@ -1431,8 +1667,12 @@ function App() {
                   сайте и в Telegram с одного аккаунта.
                 </p>
                 <div className="row">
-                  <a className="primary" href="#plans">
-                    Выбрать тариф <ArrowUpRight />
+                  <a
+                    className="primary"
+                    href={active.length ? "#subscriptions" : "#plans"}
+                  >
+                    {active.length ? "Мои подписки" : "Выбрать тариф"}{" "}
+                    <ArrowUpRight />
                   </a>
                   <a href="#connect">
                     Как подключиться <ArrowRight />
@@ -1484,18 +1724,72 @@ function App() {
               }
             }}
           >
-            {mini ? (
-              <MiniCheckout
-                choice={choice}
-                quote={quote}
-                code={code}
-                sending={sending}
-                setCode={(value) => {
-                  K(value);
-                  Q(null);
-                  E("");
+            {quote?.intent && (
+              <button
+                type="button"
+                className="primary"
+                onClick={() => {
+                  setFinish({ ...quote, name: choice.name });
+                  suggest(quote.rub);
+                  go("profile");
                 }}
-              />
+              >
+                Пополнить на {quote.rub} ₽ и купить
+              </button>
+            )}
+            {mini ? (
+              <>
+                {choice.prices.wallet && !choice.trial && (
+                  <>
+                    <p>
+                      Баланс ·{" "}
+                      {money(me.wallet.kopecks, "RUB").replace(
+                        "Бесплатно",
+                        "0 ₽",
+                      )}
+                    </p>
+                    {me.can_pay === false && (
+                      <p>Покупка с рублёвого баланса в Mini App отключена.</p>
+                    )}
+                    {quote?.amount > me.wallet.kopecks && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          suggest(
+                            Math.max(
+                              me.wallet.minimum || 10,
+                              Math.ceil(
+                                (quote.amount - me.wallet.kopecks) / 100,
+                              ),
+                            ),
+                          );
+                          go("profile");
+                        }}
+                      >
+                        Пополнить баланс
+                      </button>
+                    )}
+                    <button type="button" onClick={() => go("plans")}>
+                      Вернуться к тарифам
+                    </button>
+                  </>
+                )}
+                <MiniCheckout
+                  choice={choice}
+                  quote={quote}
+                  code={code}
+                  sending={sending}
+                  insufficient={
+                    !!choice.prices.wallet &&
+                    (me.can_pay === false || quote?.amount > me.wallet.kopecks)
+                  }
+                  setCode={(value) => {
+                    K(value);
+                    Q(null);
+                    E("");
+                  }}
+                />
+              </>
             ) : (
               <>
                 <h2>
@@ -1591,7 +1885,7 @@ function App() {
               <button
                 className="primary"
                 onClick={() =>
-                  mini
+                  mini && order.method === "stars"
                     ? tg().openInvoice(order.url)
                     : location.assign(order.url)
                 }
@@ -1613,7 +1907,19 @@ function App() {
         if (mini)
           return (
             <MiniProfile me={me}>
-              <Wallet me={me} reload={reload} />
+              <Wallet
+                me={{
+                  ...me,
+                  suggested,
+                  finish,
+                  cancelFinish: () => setFinish(null),
+                }}
+                reload={reload}
+                openOrder={(o) => {
+                  S(o);
+                  go("order");
+                }}
+              />
             </MiniProfile>
           );
         return (
@@ -1623,7 +1929,12 @@ function App() {
             </small>
             <h2>{me.user.name}</h2>
             <Wallet
-              me={me}
+              me={{
+                ...me,
+                suggested,
+                finish,
+                cancelFinish: () => setFinish(null),
+              }}
               reload={reload}
               openOrder={(o) => {
                 S(o);

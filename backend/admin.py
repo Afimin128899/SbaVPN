@@ -52,12 +52,13 @@ from backend.schema import (
 from .assets import files, valid
 from .auth import A, D
 from .backup import KIND, allowed, request_export
-from .schema import topups, wallet_entries
+from .schema import devices, fund_rewards, topups, traffic_sales, wallet_entries
 from .site_pricing import SitePricing, payment_status, publish_prices
 from .wallet import review
 
 panel = APIRouter()
 tables = [
+    fund_rewards,
     topups,
     wallet_entries,
     users,
@@ -102,13 +103,27 @@ async def site_prices(policy: SitePricing, preview: bool = True, d=D, u=A):
     return await publish_prices(d, u.id, policy, preview=preview)
 
 
+@panel.get("/traffic-prices")
+async def traffic_prices(d=D, u=A):
+    from .traffic import catalog
+
+    return await catalog(d)
+
+
+@panel.get("/activity")
+async def activity(days: int = 7, kind: str = "", q: str = "", page: int = 0, d=D, u=A):
+    from .activity import report
+
+    return await report(d, days, kind, q, page)
+
+
 @panel.get("/dashboard")
 async def stats(d=D, u=A):
     n = await count(d, users)
     buyers = await d.scalar(
         select(func.count(func.distinct(orders.c.uid)))
         .select_from(orders.join(payments))
-        .where(orders.c.tid.is_not(None))
+        .where(orders.c.tid.is_not(None), orders.c.status != "refunded")
     )
     sales = await rows(
         d,
@@ -121,9 +136,30 @@ async def stats(d=D, u=A):
             func.sum(orders.c.cost).label("cost_usd_cent"),
         )
         .join(orders)
-        .where(orders.c.tid.is_not(None))
+        .where(orders.c.tid.is_not(None), orders.c.status != "refunded")
         .group_by(payments.c.currency),
     )
+    n_add, amount, cost = (
+        await d.execute(
+            select(
+                func.count(),
+                func.sum(traffic_sales.c.amount),
+                func.sum(traffic_sales.c.cost),
+            ).where(traffic_sales.c.status == "issued")
+        )
+    ).one()
+    if n_add:
+        rub = next((x for x in sales if x["currency"] == "RUB"), None)
+        if rub is None:
+            rub = dict(
+                currency="RUB", gross=0, cost_usd_cent=0, sales=0, known_fees=0, fees=0
+            )
+            sales.append(rub)
+        rub["gross"] += amount
+        rub["cost_usd_cent"] += cost
+        rub["sales"] += n_add
+        rub["known_fees"] += n_add
+        rub["fees"] = rub["fees"] or 0
     rates = await setting(d, "rates")
     fx = json.loads(await cache.get("usd:rub") or "null")
     deposit = await cache.get("balance")
@@ -165,6 +201,8 @@ async def stats(d=D, u=A):
             else "",
             time=latest.created if latest else 0,
         ),
+        referral=await setting(d, "referral"),
+        funding=await setting(d, "funding"),
         site_payments=await payment_status(d),
         pending_sbp=await count(d, topups, topups.c.status == "pending"),
         users=n,
@@ -190,6 +228,38 @@ async def stats(d=D, u=A):
     )
 
 
+@panel.get("/problems")
+async def problems(d=D, u=A):
+    from .operations import problems as pending
+
+    return await pending(d)
+
+
+@panel.get("/customer/{uid}")
+async def customer(uid: int, d=D, u=A):
+    from .wallet import balance
+
+    user = await one(d, users, users.c.id == uid)
+    require(user and uid > 0, "Клиент не найден", 404)
+    return dict(
+        name=user.name,
+        tg=user.tg,
+        blocked=user.blocked,
+        balance=await balance(d, uid),
+        subscriptions=await listing(subs.name, uid=uid, d=d, u=u),
+        orders=await listing(orders.name, uid=uid, d=d, u=u),
+        topups=await listing(topups.name, uid=uid, d=d, u=u),
+        tickets=await listing(tickets.name, uid=uid, d=d, u=u),
+        devices=await rows(
+            d,
+            select(devices.c.name, devices.c.sid)
+            .join(subs)
+            .where(subs.c.uid == uid)
+            .limit(100),
+        ),
+    )
+
+
 @panel.get("/{name}")
 async def listing(
     name: str,
@@ -207,8 +277,10 @@ async def listing(
     cols = [
         col
         for col in t.c
-        if col.name not in ("password", "otp", "link", "url", "snapshot")
+        if col.name not in ("password", "otp", "link", "url", "snapshot", "invoice")
     ]
+    if t is topups:
+        cols.append((topups.c.invoice != "").label("invoice_ready"))
     require(sort in {col.name for col in cols})
     query = select(*cols)
     if uid and "uid" in t.c:
@@ -274,8 +346,19 @@ class Action(BaseModel):
 async def act(op: str, b: Action, d=D, u=A):
     i, v = b.id, b.data
     await add(d, audit, uid=u.id, action=op, target=str(i))
+    if op == "resolve":
+        from .operations import resolve
+
+        return await resolve(
+            d, v.get("kind"), i, v.get("action"), str(v.get("reference", ""))
+        )
     if op in ("payout_paid", "payout_reject"):
         return await review_payout(d, u.id, i, op == "payout_paid")
+    if op in ("issue_crypto", "issue_invoice"):
+        from .wallet import issue_invoice
+
+        await issue_invoice(d, u.id, i, v.get("url"))
+        return {"id": i}
     if op in ("approve_sbp", "reject_sbp"):
         return await review(
             d,
@@ -285,7 +368,24 @@ async def act(op: str, b: Action, d=D, u=A):
             str(v.get("bank_ref", "")),
             str(v.get("comment", "")),
         )
-    if op in ("tariffs", "promo_codes"):
+    if op == "rub_price":
+        t = await one(d, tariffs, tariffs.c.id == i, lock=True)
+        require(t and not t.trial, "Выберите платный тариф")
+        price = v.get("kopecks")
+        require(
+            type(price) is int
+            and 0 < price <= 100000000
+            and price * (100 - t.discount) >= 100,
+            "Проверьте цену в рублях",
+        )
+        require(
+            v.get("previous") == t.prices.get("wallet")
+            and v.get("discount") == t.discount,
+            "Тариф изменился. Обновите список.",
+            409,
+        )
+        await edit(d, tariffs, i, prices={**t.prices, "wallet": price})
+    elif op in ("tariffs", "promo_codes"):
         table = resources[op]
         if table is tariffs:
             x = Plan(**v)
@@ -367,8 +467,42 @@ async def act(op: str, b: Action, d=D, u=A):
             await edit(d, assets, a.id, file=v["file"])
         else:
             await add(d, assets, section=v["section"], file=v["file"])
-    elif op in ("rates", "content", "referral"):
+    elif op in ("rates", "content", "referral", "funding", "traffic_prices"):
+        if op == "traffic_prices":
+            import re
+
+            require(
+                all(
+                    re.fullmatch(r"(term|lifetime)_[1-9][0-9]{0,8}", k)
+                    and type(n) is int
+                    and 0 <= n <= 100000
+                    for k, n in v.items()
+                )
+            )
+        if op == "funding":
+            require(
+                set(v) <= {"minimum_rub", "manual_crypto"}
+                and type(v.get("manual_crypto", True)) is bool
+                and type(v.get("minimum_rub")) is int
+                and 10 <= v["minimum_rub"] <= 100000,
+                "Минимум от 10 до 100 000 ₽",
+            )
         if op == "referral":
+            require(type(v.get("on_deposit", False)) is bool)
+            for k, upper in {
+                "deposit_percent": 100,
+                "welcome_rub": 100000,
+                "inviter_rub": 100000,
+                "threshold_rub": 100000,
+                "payout_rub": 10000000,
+            }.items():
+                require(
+                    type(v.get(k, 0)) is int
+                    and (500 if k == "payout_rub" else 0)
+                    <= v.get(k, 500 if k == "payout_rub" else 0)
+                    <= upper,
+                    "Проверьте условия наград и минимальную выплату от 500 ₽",
+                )
             require(
                 isinstance(v.get("currency", ""), str)
                 and (not v.get("percent") or v.get("currency") in currencies.values()),
@@ -380,6 +514,8 @@ async def act(op: str, b: Action, d=D, u=A):
                     type(n) is int and 0 <= n <= 10**15
                     for k, n in v.items()
                     if k != "currency"
+                    and not (op == "funding" and k == "manual_crypto")
+                    and not (op == "referral" and k == "on_deposit")
                 )
                 and v.get("percent", 0) <= 100
                 and v.get("hold", 0) <= 365
@@ -388,6 +524,8 @@ async def act(op: str, b: Action, d=D, u=A):
             require(all(isinstance(n, str) for n in v.values()))
         a = await one(d, settings, settings.c.key == op)
         if a:
+            if op == "traffic_prices":
+                v = {**a.value, **v}
             await edit(d, settings, a.id, value=v)
         else:
             await add(d, settings, key=op, value=v)

@@ -12,7 +12,7 @@ server {
     client_max_body_size 1k;
     add_header Strict-Transport-Security "max-age=86400" always;
     if ($host != "__HOST__") { return 404; }
-    location ^~ /api/connect/ {
+    location ~ ^/(api/connect|sub)/ {
         limit_req zone=sba_links burst=20 nodelay;
         limit_req_status 429;
         limit_except GET { deny all; }

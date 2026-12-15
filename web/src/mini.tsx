@@ -10,7 +10,7 @@ export type Plan = {
   days: number;
   devices: number;
   traffic: number;
-  prices: { stars?: number };
+  prices: { stars?: number; wallet?: number };
   discount: number;
 };
 
@@ -67,15 +67,17 @@ export function Silver({ name }: { name: string }) {
 export function eligiblePlans(plans: Plan[], me: Account) {
   const claimed = new Set(me.used_trials ?? me.subscriptions.map((s) => s.tid));
   return plans.filter((t) =>
-    t.trial ? !claimed.has(t.id) : (t.prices.stars ?? 0) > 0,
+    t.trial ? !claimed.has(t.id) : (t.prices.wallet ?? t.prices.stars ?? 0) > 0,
   );
 }
 
 const period = (days: number) =>
   ({ 0: "Навсегда", 30: "1 мес.", 90: "3 мес.", 180: "6 мес." })[days] ??
   days + " дн.";
-const stars = (t: Plan) =>
-  Math.floor(((t.prices.stars || 0) * (100 - t.discount)) / 100);
+const price = (t: Plan) =>
+  Math.floor(
+    ((t.prices.wallet || t.prices.stars || 0) * (100 - t.discount)) / 100,
+  );
 const planIcon = (t: Plan) => {
   if (t.trial) return "referral";
   if (!t.days) return "infinity";
@@ -254,7 +256,8 @@ export function MiniHome({
   pick: PickPlan;
   connect: (sid: number) => void;
 }) {
-  const current = active[0];
+  const [selected, select] = useState(0);
+  const current = active.find((x) => x.id === selected) || active[0];
   const trial = plans.find((t) => t.trial);
   const expired = me.subscriptions.length > 0;
   return (
@@ -267,7 +270,27 @@ export function MiniHome({
               Подписка активна
               <ChevronRight />
             </a>
+            {active.length > 1 && (
+              <div className="row">
+                {active.map((x) => (
+                  <button
+                    key={x.id}
+                    aria-pressed={x.id === current.id}
+                    onClick={() => select(x.id)}
+                  >
+                    №{x.id}
+                  </button>
+                ))}
+              </div>
+            )}
             <h2>{current.name}</h2>
+            <div className="account-strip">
+              <Silver name="wallet" />
+              <a href="#profile">
+                Баланс · {(me.wallet.kopecks / 100).toLocaleString("ru")} ₽
+              </a>
+              <ChevronRight />
+            </div>
             <div className="mini-stats">
               <div>
                 <span>Срок действия</span>
@@ -281,11 +304,32 @@ export function MiniHome({
               </div>
               {!!current.traffic && (
                 <div>
-                  <span>Пакет</span>
-                  <strong>{trafficText(current.traffic)}</strong>
+                  <span>Белые списки</span>
+                  <strong>
+                    {trafficText(Math.max(0, current.traffic - current.used))}{" "}
+                    из {trafficText(current.traffic)}
+                  </strong>
                 </div>
               )}
             </div>
+            {!!current.days && (
+              <div className="time-left">
+                <span>
+                  Осталось{" "}
+                  {daysText(
+                    Math.max(
+                      0,
+                      Math.ceil((current.end - Date.now() / 1000) / 86400),
+                    ),
+                  )}
+                </span>
+                <progress
+                  aria-label="Оставшийся срок"
+                  max={Math.max(1, current.end - current.created)}
+                  value={Math.max(0, current.end - Date.now() / 1000)}
+                />
+              </div>
+            )}
             <button className="primary" onClick={() => connect(current.id)}>
               <Silver name="connect" />
               {current.transition ? "Завершить переход" : "Подключить VPN"}
@@ -309,9 +353,7 @@ export function MiniHome({
               {trial
                 ? devicesText(trial.devices) +
                   (trial.traffic
-                    ? " · " +
-                      trafficText(trial.traffic) +
-                      " на лимитных серверах"
+                    ? " · " + trafficText(trial.traffic) + " для белых списков"
                     : "")
                 : expired
                   ? "Откройте свои подписки для продления или выберите новый тариф."
@@ -334,6 +376,13 @@ export function MiniHome({
               </a>
             )}
           </>
+        )}
+        {current && !current.transition && (
+          <a className="mini-browse" href="#subscriptions">
+            <Silver name="devices" />
+            Устройства
+            <ChevronRight />
+          </a>
         )}
         {(current || trial || expired) && (
           <a className="mini-browse" href="#plans">
@@ -400,7 +449,7 @@ export function MiniPlans({
       : preferred;
   const options = paid
     .filter((t) => t.days === days)
-    .sort((a, b) => a.devices - b.devices || stars(a) - stars(b));
+    .sort((a, b) => a.devices - b.devices || price(a) - price(b));
   function select(n: number) {
     if (n) remember(n);
     selectFeedback();
@@ -411,7 +460,7 @@ export function MiniPlans({
       .filter((t) => t.days > 0 && normalize(t.name) === normalize(focus.name))
       .sort(
         (a, b) =>
-          a.days - b.days || a.devices - b.devices || stars(a) - stars(b),
+          a.days - b.days || a.devices - b.devices || price(a) - price(b),
       );
     return (
       <div className="mini-catalog">
@@ -429,11 +478,13 @@ export function MiniPlans({
                 {t.traffic > 0 && " · " + trafficText(t.traffic)}
               </span>
             </span>
-            <span className="mini-price">{money(stars(t), "XTR")}</span>
+            <span className="mini-price">
+              {money(price(t), t.prices.wallet ? "RUB" : "XTR")}
+            </span>
             <ChevronRight />
           </button>
         ))}
-        <p className="mini-note">ГБ — пакет трафика на лимитных серверах.</p>
+        <p className="mini-note">ГБ — пакет трафика для белых списков.</p>
         <button onClick={showAll}>
           Все тарифы <ChevronRight />
         </button>
@@ -512,8 +563,15 @@ export function MiniPlans({
                   </span>
                 </span>
                 <span className="mini-price">
-                  {t.discount > 0 && <del>{money(t.prices.stars, "XTR")}</del>}
-                  {money(stars(t), "XTR")}
+                  {t.discount > 0 && (
+                    <del>
+                      {money(
+                        t.prices.wallet || t.prices.stars,
+                        t.prices.wallet ? "RUB" : "XTR",
+                      )}
+                    </del>
+                  )}
+                  {money(price(t), t.prices.wallet ? "RUB" : "XTR")}
                 </span>
                 <ChevronRight />
               </button>
@@ -525,8 +583,8 @@ export function MiniPlans({
               : "Платите один раз. Подписку продлевать не нужно. "}
             {options.some((t) => t.traffic > 0) &&
               (days
-                ? "ГБ — пакет трафика на лимитных серверах."
-                : "У пакета трафика на лимитных серверах нет срока действия.")}
+                ? "ГБ — пакет трафика для белых списков."
+                : "У пакета трафика для белых списков нет срока действия.")}
           </p>
         </>
       )}
@@ -558,6 +616,7 @@ export function MiniPlans({
 }
 
 export function MiniCheckout({
+  insufficient,
   choice,
   quote,
   code,
@@ -565,6 +624,7 @@ export function MiniCheckout({
   sending,
 }: {
   choice: Plan & { renew?: number };
+  insufficient?: boolean;
   quote?: { amount: number; currency: string; extra: number };
   code: string;
   setCode: (v: string) => void;
@@ -597,14 +657,16 @@ export function MiniCheckout({
         </div>
         {!!choice.traffic && (
           <div>
-            <dt>Лимитные серверы</dt>
+            <dt>Белые списки</dt>
             <dd>{trafficText(choice.traffic)}</dd>
           </div>
         )}
         {!choice.trial && (
           <div>
             <dt>Оплата</dt>
-            <dd>Telegram Stars</dd>
+            <dd>
+              {choice.prices.wallet ? "Рублёвый баланс" : "Telegram Stars"}
+            </dd>
           </div>
         )}
         {quote?.extra > 0 && (
@@ -632,10 +694,10 @@ export function MiniCheckout({
         <strong>
           {quote
             ? money(quote.amount, quote.currency)
-            : money(stars(choice), "XTR")}
+            : money(price(choice), choice.prices.wallet ? "RUB" : "XTR")}
         </strong>
       </div>
-      <button className="primary" disabled={sending}>
+      <button className="primary" disabled={sending || insufficient}>
         {sending
           ? "Подождите…"
           : !quote

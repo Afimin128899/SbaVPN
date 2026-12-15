@@ -67,9 +67,42 @@ actions = dict(
     subscriptions="key",
     balance="wallet",
     fund="wallet",
+    finish="wallet",
+    renewset="check",
+    renewask="clock",
+    history="clock",
+    ledger="wallet",
+    upgrade="layers",
+    upgradequote="crown",
+    cancelbill="cross",
+    closebill="check",
+    starpack="crown",
+    manual="wallet",
+    requestcrypto="card",
+    amount="wallet",
+    packs="bolt",
+    pack="bolt",
+    packpay="wallet",
+    sum="wallet",
+    customrub="wallet",
+    fx="card",
+    fl="card",
+    fu="card",
+    ft="card",
+    sbprub="wallet",
+    sbpcreate="check",
+    sbpinfo="clock",
+    rubpay="wallet",
     spend="wallet",
     promo="promo",
     referral="gift",
+    refshare="gift",
+    refqr="layers",
+    refstats="signal",
+    reflist="profile",
+    devices="devices",
+    unlink="cross",
+    unlinkyes="check",
     profile="profile",
     support="support",
     connect="signal",
@@ -106,7 +139,7 @@ def decorate(rows, custom=True):
                 "card"
                 if b.text.startswith("Оплатить")
                 else "signal"
-                if b.text == "Подключиться"
+                if b.text in ("Подключиться", "Страница подключения · QR")
                 else "bell"
             )
         if action == "category":
@@ -114,7 +147,7 @@ def decorate(rows, custom=True):
             key = {"премиум": "crown", "про": "bolt"}.get(name, "layers")
         if b.callback_data == "term:0":
             key = "infinity"
-        if b.text.startswith("Подключить VPN"):
+        if not b.web_app and b.text.startswith("Подключить VPN"):
             key = "signal"
         if b.text == "Продлить":
             key = "arrows"

@@ -4,48 +4,103 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
-<title>Подключение · SbaVPN</title>
+<title>Моя подписка · SbaVPN</title>
 <style nonce="__NONCE__">
 *{box-sizing:border-box}
-body{margin:0;min-height:100svh;display:grid;place-items:center;padding:32px 18px;background:radial-gradient(ellipse at 50% 0%,#252525,transparent 58%),#080808;color:white;font:16px/1.5 system-ui,sans-serif}
-main{width:min(100%,420px);min-width:0}
-header{display:flex;align-items:center;font-size:21px;font-weight:650;letter-spacing:-.7px;gap:8px}
-img{width:42px;height:42px}
-h1{font-size:clamp(28px,8vw,38px);letter-spacing:-1.6px;line-height:1.13;margin:34px 0 14px}
-p{color:#c3c3c3;margin:0 0 24px}
-a,button{display:block;width:100%;text-align:center;text-decoration:none;padding:15px 10px;border-radius:15px;font:inherit;font-weight:650;border:1px solid #444;color:white;background:#191919;cursor:pointer}
-a{background:linear-gradient(120deg,#bbb,white 45%,#ccc);border:none;color:#080808;margin:14px 0 10px}
-button:active,a:active{transform:scale(.99)}
-details{margin-top:22px;border-top:1px solid #303030;padding-top:18px;color:#ccc;font-size:14px}
-summary{cursor:pointer}
+body{margin:0;background:radial-gradient(ellipse at 50% 0%,#202020,transparent 58%),#080808;color:white;font:16px/1.5 system-ui,sans-serif;min-height:100svh}
+main{width:min(880px,93%);margin:auto;padding:30px 0 calc(32px + env(safe-area-inset-bottom))}
+header,nav,.status{display:flex;align-items:center;gap:10px}
+header{font-weight:680;letter-spacing:-.7px;font-size:23px;margin:0 6px 24px}
+header img{width:44px;height:44px}
+.status{margin-left:auto;border:1px solid #444;border-radius:20px;padding:6px 14px;font-size:13px;font-weight:500;letter-spacing:0}
+.status:before{content:"";width:6px;height:6px;border-radius:50%;background:white;box-shadow:0 0 9px white}
+section,.plan{border:1px solid #383838;border-radius:24px;padding:32px;min-width:0;background:#141414}
+.plan{position:relative;overflow:hidden;background:linear-gradient(100deg,#191919,#090909);isolation:isolate}
+.wave{position:absolute;inset:0 0 0 auto;width:70%;height:100%;object-fit:cover;opacity:.7;mask-image:linear-gradient(90deg,transparent,#000);z-index:-1}
+h1,h2{letter-spacing:-.04em;margin:0;line-height:1.15;overflow-wrap:anywhere}
+h1{font-size:clamp(29px,6vw,48px);margin:7px 0 18px}
+h2{font-size:23px}
+small,p,summary{color:#bababa}
+small{font-size:13px}
+p{margin:10px 0 18px}
+dl{display:flex;gap:18px 36px;flex-wrap:wrap;margin:0 0 22px}
+dt{font-size:13px;color:#bbb}
+dd{font-weight:600;margin:2px 0 0;text-shadow:0 1px 5px #000}
+nav{flex-wrap:wrap}
+a,button{display:block;text-decoration:none;text-align:center;padding:13px 18px;border-radius:14px;font:inherit;font-weight:620;font-size:15px;cursor:pointer;border:1px solid #464646;color:white;background:#202020}
+a:hover,button:hover{filter:brightness(1.14)}
+.primary{background:linear-gradient(120deg,#bbb,white 45%,#ccc);border:none;color:#080808}
+.grid{display:grid;grid-template-columns:1.35fr 1fr;gap:16px;margin:16px 0}
+.qr{text-align:center}
+.qr img{display:block;width:min(220px,100%);height:auto;margin:20px auto 0;border-radius:14px;image-rendering:pixelated}
+.qr p{font-size:14px;margin-bottom:0}
+.apps{display:flex;gap:6px;margin:22px 0 18px}
+.apps button{flex:1;background:none;border-color:transparent;color:#aaa;padding:9px 5px}
+.apps button[aria-pressed=true]{border-color:#505050;color:white;background:#272727}
+#copy{width:100%}
+[hidden]{display:none}
+summary{cursor:pointer;font-size:14px}
+details{margin-top:20px}
 code{display:block;overflow-wrap:anywhere;user-select:all;line-height:1.5;margin:12px 0}
-small{display:block;margin-top:24px;color:#a0a0a0}
-</style>
+footer{text-align:center;margin-top:22px}
+@media(max-width:700px){main{padding-top:16px}header{margin-bottom:16px}section,.plan{padding:21px;border-radius:20px}.grid{grid-template-columns:1fr}nav a{flex:auto;font-size:14px;padding:12px}dl{gap:14px 22px}.wave{opacity:.42}.qr img{width:186px}}
+select{color-scheme:dark;background:#222;color:white;width:100%;padding:12px;border:1px solid #444;border-radius:12px;font:inherit;margin-top:16px}h3{margin:22px 0 6px;font-size:17px}#copy{margin-top:8px}#download{border:1px solid #444}</style>
 </head>
 <body>
 <main>
-<header><img alt="" src="data:image/png;base64,__LOGO__">SbaVPN</header>
-<h1>Подключите VPN</h1>
-<p>Скопируйте ссылку, откройте Happ и добавьте подписку из буфера обмена. В INCY можно сразу перейти к импорту.</p>
-
-<button id="copy" aria-live="polite">Скопировать для Happ</button>
-<a href="incy://import/__LINK__">Открыть в INCY</a>
-<a href="v2raytun://import/__LINK__">Открыть в v2RayTun</a>
-<details><summary>Показать ссылку для ручного ввода</summary><code aria-label="Личная ссылка подписки">__LINK__</code></details>
-<small>Это ваша личная ссылка. Не пересылайте её другим людям. QR-код доступен в разделе «Подключение» в Mini App.</small>
+<header><img alt="" src="data:image/png;base64,__LOGO__">SbaVPN<span class="status">Активна</span></header>
+<div class="plan">
+<img class="wave" alt="" src="data:image/png;base64,__WAVE__">
+<small>МОЯ ПОДПИСКА</small>
+<h1>__TITLE__</h1>
+<dl><div><dt>Срок действия</dt><dd>__UNTIL__</dd></div><div><dt>Устройств</dt><dd>__DEVICES__</dd></div>__TRAFFIC__</dl>
+<nav>__ACTIONS__</nav>
+</div>
+<div class="grid">
+<section>
+<h2>Установка</h2>
+<select id="os" aria-label="Устройство" style="color-scheme:dark"><option>Android</option><option>iOS</option><option>Windows</option><option>macOS</option><option>Linux</option><option>Android TV</option></select>
+<h3>01 · Установите приложение</h3><p id="install"></p><a id="download" href="https://www.happ.su/" rel="noreferrer">Скачать Happ</a><h3>02 · Добавьте подписку</h3>
+<div class="apps" role="group" aria-label="Приложение">
+<button aria-pressed="true">Happ</button><button aria-pressed="false">INCY</button><button aria-pressed="false">v2RayTun</button>
+</div>
+<p id="guide">Нажмите «Добавить в Happ». Если приложение не открылось, скопируйте ссылку. В Happ нажмите «+», добавьте подписку из буфера обмена и включите VPN.</p>
+<a class="primary" href="happ://add/__LINK__">Добавить в Happ</a><button id="copy" aria-live="polite">Скопировать для Happ</button>
+<a class="primary" hidden href="incy://import/__LINK__">Открыть в INCY</a>
+<a class="primary" hidden href="v2raytun://import/__LINK__">Открыть в v2RayTun</a>
+<details><summary>Показать ссылку для ручного ввода</summary><code aria-label="Личная ссылка подписки">__LINK__</code></details><h3>03 · Подключитесь</h3><p>Выберите сервер и нажмите кнопку подключения. Подтвердите разрешение на VPN, если система его запросит.</p>
+</section>
+<section class="qr"><h2>Другое устройство</h2>
+<img alt="QR-код для импорта подписки" src="data:image/png;base64,__QR__">
+<p>Отсканируйте код в VPN-приложении на втором устройстве.</p>
+</section>
+</div>
+<footer><small>Ссылка и QR-код дают доступ к вашей подписке. Не пересылайте их другим людям.</small></footer>
 </main>
 <script nonce="__NONCE__">
-const button = document.querySelector('#copy');
-button.onclick = async () => {
-  const link = document.querySelector('code');
-  try {
-    await navigator.clipboard.writeText(link.textContent);
-    button.textContent = 'Ссылка скопирована';
-  } catch {
-    document.querySelector('details').open = true;
-    window.getSelection().selectAllChildren(link);
-    button.textContent = 'Скопируйте выделенную ссылку';
-  }
+function detectOS(){
+ const a=navigator.userAgent
+ return /Android TV|SmartTV|BRAVIA|AFT|GoogleTV/i.test(a)?"Android TV":/Android/i.test(a)?"Android":/iPhone|iPad|iPod/i.test(a)||(/Macintosh/.test(a)&&navigator.maxTouchPoints>1)?"iOS":/Windows/.test(a)?"Windows":/Mac/.test(a)?"macOS":/Linux/.test(a)?"Linux":"Android"
+}
+const os=document.querySelector('#os'),download=document.querySelector('#download')
+os.value=detectOS()
+os.onchange=()=>document.querySelector('#install').textContent=({Android:"Установите Happ из Google Play.",iOS:"Установите Happ из App Store.",Windows:"Скачайте установщик для Windows и запустите его.",macOS:"Установите Happ для macOS и разрешите сетевое расширение.",Linux:"Выберите пакет Happ для вашего дистрибутива и установите его.","Android TV":"Установите Happ на телевизор и телефон. Добавьте подписку на телефоне. В одной сети отсканируйте в Happ код с экрана телевизора."})[os.value]
+os.onchange()
+const button=document.querySelector('#copy'),guide=document.querySelector('#guide'),happ=guide.textContent;
+const tabs=document.querySelectorAll('.apps button');
+tabs.forEach((tab,i)=>tab.onclick=()=>{
+ download.hidden=i===2
+ download.href=i===1?'https://github.com/INCY-DEV/incy-platforms':'https://www.happ.su/'
+ download.textContent='Скачать '+tab.textContent
+ document.querySelector('#install').hidden=i!==0
+ tabs.forEach(b=>b.setAttribute('aria-pressed',String(b===tab)));
+ document.querySelectorAll('section .primary').forEach((el,j)=>el.hidden=i!==j);
+ guide.textContent=i?'Откройте '+tab.textContent+', подтвердите импорт подписки и включите VPN. Если приложение не открылось, добавьте ссылку вручную.':happ;
+});
+button.onclick=async()=>{
+ const link=document.querySelector('code');
+ try{await navigator.clipboard.writeText(link.textContent);button.textContent='Ссылка скопирована'}
+ catch{document.querySelector('details').open=true;window.getSelection().selectAllChildren(link);button.textContent='Скопируйте выделенную ссылку'}
 };
 </script>
 </body>

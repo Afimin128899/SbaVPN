@@ -103,10 +103,12 @@ subs = table(
     fk("uid"),
     fk("tid", "tariffs"),
     c("remote", unique=True),
+    c("renew_terms", JSON, dict, server_default="{}"),
     c("status", index=True),
     c("end", BigInteger, index=True),
     field("link"),
     num("used"),
+    c("traffic_cap", BigInteger, 0, server_default="0"),
     num("devices"),
     num("synced"),
     flag("transition"),
@@ -261,6 +263,8 @@ Index("owner_history", orders.c.uid, orders.c.created)
 
 topups = table(
     "sbp_requests",
+    c("method", default="sbp", server_default="sbp"),
+    c("invoice", default="", server_default=""),
     fk("uid"),
     num("amount"),
     c("status", index=True),
@@ -277,4 +281,56 @@ wallet_entries = table(
     num("amount"),
     c("ref", unique=True),
     CheckConstraint("amount <> 0"),
+)
+
+fund_rewards = table(
+    "fund_rewards",
+    fk("uid"),
+    fk("source", "wallet_entries"),
+    num("commission"),
+    num("first_bonus"),
+    num("release"),
+    UniqueConstraint("source"),
+)
+
+visits = table(
+    "visits",
+    fk("uid"),
+    c("channel"),
+    num("day"),
+    num("hits"),
+    UniqueConstraint("uid", "channel", "day"),
+    Index("ix_visits_created", "created"),
+)
+
+traffic_sales = table(
+    "traffic_sales",
+    fk("upgrade_tid", "tariffs", True),
+    c("target_plan", default="", server_default=""),
+    fk("uid"),
+    fk("sid", "subscriptions"),
+    c("ref", unique=True),
+    c("remote"),
+    num("gb"),
+    num("amount"),
+    num("cost"),
+    flag("sandbox"),
+    c("status"),
+    num("settled"),
+)
+
+refund_receipts = table(
+    "refund_receipts",
+    fk("oid", "orders"),
+    c("reference", unique=True),
+    UniqueConstraint("oid"),
+)
+
+purchases_after_topup = table(
+    "purchases_after_topup",
+    fk("uid"),
+    c("source", unique=True),
+    c("consent", unique=True),
+    obj("terms"),
+    field("status"),
 )

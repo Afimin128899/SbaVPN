@@ -8,14 +8,19 @@ from sqlalchemy import case, func, select
 
 from .core import add, cache, count, digest, enqueue, env, now, one, require
 from .integrations.payments import currencies, units
-from .schema import events, orders, users
+from .schema import events, orders, tariffs, users
 
+STAR_KOPECKS = 130
 PACKS = (50, 100, 250, 500, 1000, 2500)
 
 
 async def credits(d, uid):
     delta = case(
-        (orders.c.status == "credited", orders.c.amount),
+        (
+            (orders.c.status == "credited")
+            & orders.c.snapshot["star_kopecks"].as_integer().is_(None),
+            orders.c.amount,
+        ),
         (orders.c.method == "prepaid", -orders.c.amount),
         else_=0,
     )
@@ -44,6 +49,36 @@ def conversion(m):
     return None
 
 
+async def stars_available(d):
+    from .sales import methods
+
+    return (
+        "stars" in await methods(d, "mini")
+        and "wallet" in await methods(d, "site")
+        and bool(
+            await d.scalar(
+                select(tariffs.c.id)
+                .where(
+                    tariffs.c.enabled,
+                    ~tariffs.c.trial,
+                    tariffs.c.prices["wallet"].as_integer() > 0,
+                )
+                .limit(1)
+            )
+        )
+    )
+
+
+async def coefficient(method):
+    if method == "ton":
+        live = await cache.get("ton:per-usd")
+        if live:
+            return Decimal(live)
+        if env("TON_LIVE_ONLY") == "1":
+            return None
+    return conversion(method)
+
+
 async def funding_options(d):
     from .sales import methods
 
@@ -51,39 +86,63 @@ async def funding_options(d):
     fx = json.loads(await cache.get("usd:rub") or "null")
     if not fx or "wallet" not in enabled or now() - fx["updated"] > 86400:
         return []
-    return [m for m in enabled if conversion(m)]
+    return [m for m in enabled if await coefficient(m)]
 
 
-async def funding(d, uid, method, value, *, bot=False, quote=""):
+async def funding(d, uid, method, value, *, bot=False, quote="", chat=False, intent=""):
     from .sales import methods
+    from .wallet import minimum_rub
 
     user = await one(d, users, users.c.id == uid, lock=True)
     require(user and not user.blocked)
     ref = str(uuid4())
+    rate_info = {}
     if bot:
+        from .sales import rub_catalog
+
+        rubles = await rub_catalog(d)
+        if rubles:
+            from .core import setting
+
+            require(
+                chat
+                and (await setting(d, "rub_catalog")).get("bot") is True
+                and await stars_available(d),
+                "Пополнение звёздами отключено",
+                409,
+            )
         require(
             method == "stars"
-            and value in PACKS
+            and type(value) is int
+            and (1 <= value <= 10000000 // STAR_KOPECKS if rubles else value in PACKS)
             and "stars" in await methods(d, "mini"),
             "Пополнение недоступно",
         )
         total = value
         title = f"Предоплата SbaVPN · {value} ед."
+        if rubles:
+            from .wallet import display
+
+            value = total * STAR_KOPECKS
+            require(
+                value >= 100 * await minimum_rub(d), "Сумма меньше минимума пополнения"
+            )
+            rate_info = {"star_kopecks": STAR_KOPECKS}
+            title = f"На баланс SbaVPN · {display(value, None)} за {total} ⭐"
     else:
         require(
-            method in await funding_options(d) and 10000 <= value <= 10000000,
+            method in await funding_options(d)
+            and 100 * await minimum_rub(d) <= value <= 10000000,
             "Проверьте сумму, способ оплаты и курс",
         )
         fx = json.loads(await cache.get("usd:rub") or "null")
         require(fx, "Курс временно недоступен")
         cur = currencies[method]
+        ratio = await coefficient(method)
+        require(ratio, "Курс временно недоступен")
         total = int(
             (
-                Decimal(value)
-                * conversion(method)
-                * units[cur]
-                / 100
-                / Decimal(fx["rate"])
+                Decimal(value) * ratio * units[cur] / 100 / Decimal(fx["rate"])
             ).to_integral_value(rounding=ROUND_CEILING)
         )
         require(
@@ -108,7 +167,9 @@ async def funding(d, uid, method, value, *, bot=False, quote=""):
             "Курс изменился или расчёт устарел. Проверьте сумму заново.",
             409,
         )
-        ref = str(UUID(hex=digest(f"fund-order:{uid}:{quote}")[:32], version=4))
+        ref = str(
+            UUID(hex=digest(f"fund-order:{uid}:{quote}" + intent)[:32], version=4)
+        )
         if await one(d, orders, orders.c.uid == uid, orders.c.ref == ref):
             return {"ref": ref}
     previous = await one(
@@ -118,6 +179,9 @@ async def funding(d, uid, method, value, *, bot=False, quote=""):
         orders.c.tid.is_(None),
         orders.c.method == method,
         orders.c.amount == total,
+        orders.c.snapshot["intent"].as_string() == intent
+        if intent
+        else orders.c.snapshot["intent"].as_string().is_(None),
         orders.c.snapshot["deposit"].as_integer() == value,
         orders.c.status == "pending",
         orders.c.expires > now(),
@@ -140,8 +204,18 @@ async def funding(d, uid, method, value, *, bot=False, quote=""):
         currency=currencies[method],
         status="pending",
         expires=now() + 1800,
-        snapshot={"deposit": value, "name": title},
+        snapshot={
+            **({"intent": intent} if intent else {}),
+            "deposit": value,
+            "name": title,
+            "chat": chat,
+            **rate_info,
+        },
     )
+    if intent:
+        from .automatic import bind
+
+        await bind(d, uid, intent, "fund:" + ref)
     await add(d, events, oid=oid, event="created")
     await enqueue(d, "invoice", oid)
     return {"ref": ref}

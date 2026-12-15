@@ -182,9 +182,58 @@ try {
       if (path === "/api/tickets/77") return json([]);
       if (path === "/api/sessions" || path === "/api/admin/support_tickets")
         return json([]);
+      if (path === "/api/admin/problems") return json([]);
+      if (path === "/api/admin/customer/123")
+        return json({
+          name: "Клиент",
+          tg: 123,
+          balance: 2300,
+          subscriptions: [],
+          tickets: [],
+          devices: [],
+          orders: [],
+          topups: [],
+        });
+      if (path === "/api/admin/activity")
+        return json({
+          summary: {
+            registrations: 1,
+            visitors: 1,
+            trials: 0,
+            purchases: 0,
+            renewals: 0,
+            deposits: 1,
+            kopecks: 1000,
+          },
+          items: [
+            {
+              kind: "deposit",
+              ts: 1700000000,
+              seq: 1,
+              tg: 123,
+              uid: 123,
+              amount: 1000,
+              currency: "RUB",
+              detail: "sbp",
+              name: "Тестовый клиент",
+            },
+          ],
+          more: false,
+        });
+      if (path === "/api/admin/traffic-prices")
+        return json([
+          {
+            key: "term_10",
+            group: "term",
+            gb: 10,
+            amount: 7900,
+            cost: 67,
+            fixed: 79,
+          },
+        ]);
       if (path === "/api/admin/dashboard")
         return json({
-          resources: ["support_tickets"],
+          resources: ["support_tickets", "tariffs"],
           files: [],
           site_payments: [
             { method: "xrocket", enabled: false, missing: [], plans: 0 },
@@ -197,6 +246,26 @@ try {
             },
           ],
         });
+      if (path === "/api/admin/tariffs")
+        return json([
+          {
+            id: 88,
+            days: 30,
+            name: "Стандарт",
+            devices: 2,
+            enabled: true,
+            cost: 101,
+            discount: 10,
+            prices: { wallet: 20000 },
+          },
+        ]);
+      if (path === "/api/admin/action/rub_price") {
+        assert.deepEqual(route.request().postDataJSON(), {
+          id: 88,
+          data: { kopecks: 13950, previous: 20000, discount: 10 },
+        });
+        return json({ id: 88 });
+      }
       if (path === "/api/admin/site-prices") {
         const data = route.request().postDataJSON();
         assert.equal(data.markup, 30);
@@ -249,12 +318,13 @@ try {
             });
           const t = plans.find((t) => t.id === body.tid);
           const amount = Math.floor(
-            ((t.prices.stars || 0) * (100 - t.discount)) / 100,
+            ((t.prices.wallet || t.prices.stars || 0) * (100 - t.discount)) /
+              100,
           );
           return json({
             quote: "review-" + body.tid,
             amount: body.code === "SALE" ? amount - 10 : amount,
-            currency: t.trial ? "FREE" : "XTR",
+            currency: t.trial ? "FREE" : t.prices.wallet ? "RUB" : "XTR",
             extra: 0,
           });
         }
@@ -284,6 +354,7 @@ try {
           status: "pending",
           amount: 310,
           currency: "XTR",
+          method: "stars",
           expires: Math.floor(Date.now() / 1000) + 3600,
           url: "https://example.invalid/invoice",
         });
@@ -472,6 +543,18 @@ try {
     ...account,
     user: { ...account.user, name: "Александр Константинопольский" },
   };
+  plans = [{ ...tariffs.find((t) => t.id === 30), prices: { wallet: 12950 } }];
+  await visit("?page=plans");
+  const orderCount = orders.length;
+  await button(/Стандарт.*129,5 ₽/).click();
+  await button("Вернуться к тарифам").waitFor();
+  await check("rub-review");
+  assert.equal(orders.length, orderCount);
+  assert.ok(!(await page.locator("body").innerText()).includes("★"));
+  await button("Проверить заказ").click();
+  await button("Пополнить баланс").first().waitFor();
+  assert.equal(orders.at(-1).method, "wallet");
+  console.log("RUB Mini App catalog and review OK");
   plans = [
     plan(222, "Мой собственный тариф", 28, 3, 200, 270),
     plan(200, "Сайт", 30, 3, 20, 0),
@@ -562,6 +645,11 @@ try {
   await page.locator(".wallet").waitFor();
   assert.equal(await page.getByText(/Курс ЦБ|проверено/).count(), 0);
   await page.getByText("Пополнить онлайн").click();
+  assert.equal(
+    await page.locator(".wallet input[type=number]").first().inputValue(),
+    "10",
+  );
+  await button("500 ₽").click();
   await button(/xRocket/).click();
   await button("Рассчитать сумму").click();
   await page.getByText(/К оплате 5 USDT/).waitFor();
@@ -582,6 +670,19 @@ try {
   );
   await page.setViewportSize({ width: 1024, height: 820 });
   await page.goto("https://app.test/admin/");
+  await page.getByText("Тестовый клиент").waitFor();
+  await button("Проверить очередь").click();
+  await page.getByText("Задержек нет").waitFor();
+  await page.getByText("Клиент №123").click();
+  await page.getByText("Баланс · 23 ₽").waitFor();
+  await button("Загрузить цены пакетов").click();
+  assert.equal(await page.locator('input[name="term_10"]').inputValue(), "79");
+  await page.getByText("Цены тарифов в рублях").click();
+  await page.locator(".rub-editor select").selectOption("88");
+  await page.locator(".rub-editor input").fill("139,50");
+  await page.getByText(/Итого 125.55 ₽/).waitFor();
+  await button("Сохранить цену").click();
+  await page.getByText(/Сохранено · Стандарт/).waitFor();
   await page.getByText(/Оплата на сайте/).click();
   assert.ok(
     await page.getByRole("checkbox", { name: /Lave Pay/ }).isDisabled(),

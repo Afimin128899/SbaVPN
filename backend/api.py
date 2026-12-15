@@ -26,13 +26,20 @@ from backend.core import (
     setting,
 )
 from backend.devices import list_devices, remove_device
-from backend.funding import credits, funding, funding_options
+from backend.funding import (
+    STAR_KOPECKS,
+    credits,
+    funding,
+    funding_options,
+    stars_available,
+)
 from backend.integrations.hexpartners import ProviderError, hexapi, sandbox
 from backend.integrations.payments import adapters, verify_callback
-from backend.referrals import referral_info, request_payout
+from backend.referrals import referral_info, request_payout, statistics
 from backend.sales import (
     catalog,
     checkout,
+    methods,
     owned,
     reconcile,
     restore_subscriptions,
@@ -53,7 +60,7 @@ from backend.schema import (
     users,
     uses,
 )
-from backend.wallet import request_topup, summary
+from backend.wallet import cancel_request, operators, request_topup, summary
 
 from .admin import panel
 from .assets import manifest
@@ -159,6 +166,8 @@ async def profile(d, u):
             subs.c.end,
             subs.c.devices,
             subs.c.used,
+            subs.c.traffic_cap,
+            subs.c.renew_terms,
             subs.c.link,
             subs.c.transition,
             tariffs.c.name,
@@ -172,6 +181,8 @@ async def profile(d, u):
         .limit(100),
     )
     for s in plans:
+        s["auto_limit"] = s.pop("renew_terms").get("limit", 0)
+        s["traffic"] = s.pop("traffic_cap") or s["traffic"]
         s["link"] = (
             connect_url(s["id"], s["link"]) or reveal(s["link"])
             if not s["transition"] and s["status"] == "active" and s["end"] > now()
@@ -185,25 +196,40 @@ async def profile(d, u):
             topups.c.created,
             topups.c.status,
             topups.c.comment,
+            topups.c.invoice,
+            topups.c.method,
         )
-        .where(topups.c.uid == u.id)
+        .where(topups.c.uid == u.id, topups.c.method.in_(["sbp", "sbp_link", "crypto"]))
         .order_by(topups.c.id.desc())
         .limit(20),
     )
-    sbp_enabled = u.channel == "site" and bool(env("SBP_INSTRUCTIONS"))
+    can_pay = u.channel == "site" or (
+        u.channel == "mini" and bool(await methods(d, "rub_chat"))
+    )
+    sbp_enabled = can_pay and bool(await operators(d, u.id))
+    for req in requests:
+        encrypted = req.pop("invoice")
+        req["url"] = (
+            reveal(encrypted) if encrypted and req["status"] == "pending" else ""
+        )
+    online = await funding_options(d) if can_pay else []
+    if can_pay and u.channel == "mini" and await stars_available(d):
+        online.append("stars")
     return dict(
         user=dict(u),
         wallet=await summary(d, u.id),
         credits=await credits(d, u.id),
-        funding=await funding_options(d) if u.channel == "site" else [],
+        funding=online,
+        star_rate=STAR_KOPECKS,
+        can_pay=can_pay,
         sbp_enabled=sbp_enabled,
         sbp=env("SBP_INSTRUCTIONS")
-        if sbp_enabled and any(t["status"] == "pending" for t in requests)
+        if any(t["method"] == "sbp" and t["status"] == "pending" for t in requests)
         else "",
         topups=requests,
         subscriptions=plans,
         used_trials=await used_trials(d, u.id),
-        referral=await referral_info(d, u.id),
+        referral={**await referral_info(d, u.id), "stats": await statistics(d, u.id)},
         invited=await count(d, refs, refs.c.parent == u.id),
         ref="https://t.me/" + env("BOT_USERNAME") + "?start=ref_" + u.invite,
         orders=await rows(
@@ -217,7 +243,7 @@ async def profile(d, u):
                 orders.c.created,
                 orders.c.method,
             )
-            .where(orders.c.uid == u.id)
+            .where(orders.c.uid == u.id, orders.c.status != "pending")
             .order_by(orders.c.id.desc())
             .limit(100),
         ),
@@ -263,26 +289,83 @@ async def prefs(alerts: bool, marketing: bool, d=D, u=U):
     await edit(d, users, u.id, alerts=alerts, marketing=marketing)
 
 
+class RenewConsent(BaseModel):
+    limit: int = Field(strict=True, ge=0, le=100000000)
+    tid: int
+
+
+@app.post("/api/auto-renew/{sid}")
+async def auto_renew(sid: int, b: RenewConsent, d=D, u=U):
+    from .automatic import configure
+
+    require(
+        u.channel in ("site", "mini")
+        and (not b.limit or u.channel == "site" or await methods(d, "rub_chat"))
+    )
+    return await configure(d, u.id, sid, b.limit, b.tid)
+
+
 class Topup(BaseModel):
+    intent: str = Field("", max_length=32)
     amount: int = Field(strict=True, ge=100, le=10000000)
 
 
 @app.post("/api/topups")
 async def create_topup(b: Topup, d=D, u=U):
-    require(u.channel == "site", "Пополнение доступно на сайте", 403)
-    return {"id": await request_topup(d, u.id, b.amount)}
+    require(
+        u.channel == "site" or (u.channel == "mini" and await methods(d, "rub_chat")),
+        "Пополнение отключено",
+        403,
+    )
+    return {"id": await request_topup(d, u.id, b.amount, "sbp_link", b.intent)}
+
+
+@app.post("/api/topups/{i}/cancel")
+async def withdraw_request(i: int, d=D, u=U):
+    await cancel_request(d, u.id, i)
+    return {"ok": True}
+
+
+@app.get("/api/traffic/{sid}")
+async def traffic_options(sid: int, d=D, u=U):
+    from .traffic import offers
+
+    require(u.channel in ("site", "mini"), "Недоступно", 403)
+    return await offers(d, u.id, sid, u.channel == "mini")
+
+
+@app.post("/api/traffic/{quote}")
+async def buy_traffic(quote: str, d=D, u=U):
+    from .traffic import purchase
+
+    require(u.channel in ("site", "mini"), "Недоступно", 403)
+    return await purchase(d, u.id, quote, u.channel == "mini")
 
 
 class Funding(BaseModel):
-    rub: int = Field(strict=True, ge=100, le=100000)
+    intent: str = Field("", max_length=32)
+    rub: int = Field(strict=True, ge=10, le=100000)
     method: str = Field(max_length=16)
     quote: str = Field("", max_length=64)
 
 
 @app.post("/api/funding")
 async def fund(b: Funding, d=D, u=U):
-    require(u.channel == "site", "Пополнение доступно на сайте", 403)
-    return await funding(d, u.id, b.method, b.rub * 100, quote=b.quote)
+    require(
+        u.channel == "site" or (u.channel == "mini" and await methods(d, "rub_chat")),
+        "Пополнение отключено",
+        403,
+    )
+    if b.method == "stars":
+        require(u.channel == "mini" and await stars_available(d))
+        n = (b.rub * 100 + STAR_KOPECKS - 1) // STAR_KOPECKS
+        if not b.quote:
+            return dict(
+                amount=n, currency="XTR", deposit=n * STAR_KOPECKS, quote=str(n)
+            )
+        require(b.quote == str(n))
+        return await funding(d, u.id, "stars", n, bot=True, chat=True, intent=b.intent)
+    return await funding(d, u.id, b.method, b.rub * 100, quote=b.quote, intent=b.intent)
 
 
 class Buy(BaseModel):
@@ -315,7 +398,17 @@ async def status(ref: str, d=D, u=U):
         url=o.url
         if o.status == "pending"
         and o.expires > now()
-        and (u.channel == "site") == (o.method != "stars")
+        and (
+            (u.channel == "site" and o.method != "stars")
+            or (
+                u.channel == "mini"
+                and (
+                    o.method == "stars"
+                    or o.tid is None
+                    and await methods(d, "rub_chat")
+                )
+            )
+        )
         else "",
     )
 

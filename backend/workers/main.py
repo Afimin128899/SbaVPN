@@ -1,6 +1,7 @@
 import asyncio
 import json
 import sys
+from datetime import datetime, timedelta, timezone
 
 from aiogram import Bot
 from aiogram.exceptions import (
@@ -28,6 +29,7 @@ from backend.core import (
 )
 from backend.integrations.hexpartners import ProviderError, api_key, hexapi, sandbox
 from backend.integrations.payments import adapters
+from backend.operations import daily, low_balance, owners, quota
 from backend.sales import (
     cancel,
     credit,
@@ -51,6 +53,7 @@ from backend.schema import (
     subs,
     tariffs,
     users,
+    visits,
 )
 from backend.wallet import display, refresh_rate
 from bot import icons
@@ -79,17 +82,92 @@ async def deliver(d, bot, j):
     else:
         if u.blocked or (obj.key.startswith("expire:") and not u.alerts):
             return
+        message = obj.body
         kb = None
+        kind, _, ref = obj.key.partition(":")
+        actions = {
+            "fund": ("Мой баланс", "balance"),
+            "skip": ("Мои подписки", "subscriptions"),
+            "renewed": ("Мои подписки", "subscriptions"),
+            "welcome": ("Мой баланс", "balance"),
+            "sbp-result": ("Мой баланс", "balance"),
+            "manual-ready": ("Открыть заявку", "sbpinfo:" + ref),
+            "pay": ("Открыть заказ", "order:" + ref),
+            "delay": ("Помощь с оплатой", "paysupport"),
+            "credit": ("Мой профиль", "profile"),
+            "reply": ("Поддержка", "support"),
+            "referral-rub": ("Мои приглашения", "referral"),
+            "deposit-reward": ("Мои приглашения", "referral"),
+        }
+        if kind == "quota":
+            if not u.alerts:
+                return
+            actions[kind] = ("Моя подписка", "sub:" + ref.split(":")[0])
+        if kind == "refund":
+            actions[kind] = ("Мой баланс", "balance")
+        if kind == "traffic":
+            actions[kind] = ("Моя подписка", "sub:" + ref.split(":")[-1])
+        if kind in actions:
+            label, target = actions[kind]
+            kb = InlineKeyboardMarkup(
+                inline_keyboard=[
+                    [InlineKeyboardButton(text=label, callback_data=target)]
+                ]
+            )
+            if kind in ("fund", "delay"):
+                message = message.replace(
+                    " Откройте /balance для проверки.", ""
+                ).removesuffix(" /paysupport")
+        if obj.key.startswith(("manual-ready:", "update-invoice:")):
+            manual = obj.key.startswith("manual-ready:")
+            key = ("sbpinfo:" if manual else "order:") + obj.key.split(":", 1)[1]
+            async with cache.lock(
+                f"screen-lock:{u.tg}", timeout=45, blocking_timeout=40
+            ):
+                mid, _, current = (await cache.get(f"screen:{u.id}") or "").partition(
+                    "|"
+                )
+                if current == key and mid.isdigit():
+                    from bot.main import page
+                    from bot.rubles import enabled
+
+                    if not await enabled(d):
+                        return
+                    icons.ids = json.loads(await cache.get(f"icons:{bot.id}") or "{}")
+                    _, caption, buttons = await page(d, u, key)
+
+                    async def update(rows, custom):
+                        import re
+
+                        await bot.edit_message_caption(
+                            chat_id=u.tg,
+                            message_id=int(mid),
+                            caption=caption
+                            if custom
+                            else re.sub(r"</?tg-emoji[^>]*>", "", caption),
+                            parse_mode="HTML",
+                            reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
+                        )
+
+                    try:
+                        await icons.with_icons(buttons, update)
+                    except TelegramBadRequest as exc:
+                        if "not modified" not in exc.message.lower():
+                            raise
+                    await edit(d, notes, obj.id, sent=True)
+                    return
+            if not manual:
+                return
         if obj.key.startswith("invoice:"):
             bill = await one(
                 d,
                 orders,
                 orders.c.uid == u.id,
                 orders.c.ref == obj.key[8:],
-                orders.c.method == "stars",
             )
             if (
                 not bill
+                or bill.method != "stars"
                 or bill.status != "pending"
                 or bill.expires <= now()
                 or not bill.url
@@ -99,7 +177,9 @@ async def deliver(d, bot, j):
                 inline_keyboard=[
                     [
                         InlineKeyboardButton(
-                            text=f"Оплатить {bill.amount} ⭐",
+                            text=f"Оплатить {bill.amount} ⭐"
+                            if bill.method == "stars"
+                            else "Оплатить счёт",
                             url=bill.url,
                             style="primary",
                         )
@@ -118,21 +198,44 @@ async def deliver(d, bot, j):
                 return
 
             t = await one(d, tariffs, tariffs.c.id == s.tid)
+            from backend.sales import methods
+
+            rubles = await methods(d, "rub_chat")
+            method = "wallet" if rubles else "stars"
             can_renew = (
                 t.enabled
                 and t.days
                 and not t.trial
                 and not s.transition
-                and "stars" in t.prices
+                and t.prices.get(method)
+                and (rubles or "stars" in await methods(d, "mini"))
             )
+            message = reminder_text(
+                s.end,
+                now(),
+                "Пробный период" if t.trial else f"Подписка «{t.name}»",
+                can_renew=bool(can_renew),
+            )
+            from backend.automatic import price, trial_offer
+
+            offer = await trial_offer(d, u, s) if t.trial and s.end <= now() else None
+            if offer:
+                message = f"{u.name[:35]}, пробный период завершён.\n\nДля вас подобрали «{offer.name}» на {offer.days} дн. · до {offer.devices} устр. · {display(price(offer), None)}.\nСписание только после вашего подтверждения."
+                label, target = "Посмотреть тариф", f"plan:{offer.id}"
+            elif s.renew_terms and s.end > now():
+                message = f"До {date_for_renew(s.end)} действует «{t.name}». Включено автопродление с баланса до {display(s.renew_terms['limit'], None)}. Проверьте остаток средств."
+                label, target = "Управлять подпиской", f"sub:{s.id}"
+            elif s.transition:
+                label, target = "Завершить подключение", f"sub:{s.id}"
+            elif can_renew:
+                label, target = "Продлить подписку", f"plan:{s.tid}:{s.id}"
+            else:
+                label, target = "Выбрать тариф", "buy"
             kb = InlineKeyboardMarkup(
                 inline_keyboard=[
                     [
                         InlineKeyboardButton(
-                            text="Продлить" if can_renew else "Мои подписки",
-                            callback_data=f"plan:{s.tid}:{s.id}"
-                            if can_renew
-                            else "subscriptions",
+                            text=label, callback_data=target, style="primary"
                         )
                     ]
                 ]
@@ -142,7 +245,11 @@ async def deliver(d, bot, j):
             s = await owned(d, u.id, o.issued)
             t = await one(d, tariffs, tariffs.c.id == s.tid)
             if s.status == "active" and s.end > now():
-                caption, rows = activation(s, t, o.renew)
+                from backend.sales import methods
+
+                caption, rows = activation(
+                    s, t, o.renew, allow_traffic=bool(await methods(d, "rub_chat"))
+                )
                 card = root / (await manifest(d))["active"]
                 kb = InlineKeyboardMarkup(inline_keyboard=rows)
             else:
@@ -178,7 +285,7 @@ async def deliver(d, bot, j):
             )
         else:
             await bot.send_message(
-                u.tg, b.body if ads else obj.body, reply_markup=markup
+                u.tg, b.body if ads else message, reply_markup=markup
             )
 
     try:
@@ -200,8 +307,16 @@ async def deliver(d, bot, j):
 
 async def work(d, j, bot):
     k, i = j.kind, j.target
+    if k in ("finish_purchase", "auto_renew"):
+        from backend.automatic import execute
+
+        return await execute(d, j)
     if k in ("notify", "ad"):
         return await deliver(d, bot, j)
+    if k == "traffic":
+        from backend.traffic import issue
+
+        return await issue(d, i)
     if k == "release":
         r = await one(d, rewards, rewards.c.id == i, lock=True)
         if not r.paid and r.release <= now():
@@ -218,7 +333,9 @@ async def work(d, j, bot):
         return
     if k == "star_sync":
         # Recover an update lost after Telegram acknowledged it, without trusting the client.
-        transactions = (await bot.get_star_transactions(limit=100)).transactions
+        transactions = (
+            await bot.get_star_transactions(offset=i, limit=100)
+        ).transactions
         for tx in transactions:
             src = tx.source
             if (
@@ -239,16 +356,26 @@ async def work(d, j, bot):
                     )
                 except HTTPException:
                     await add(d, logs, action=k, error="star_mismatch")
+        if len(transactions) == 100:
+            await enqueue(
+                d,
+                "star_sync",
+                i + 100,
+                j.key.split(":page:")[0] + f":page:{i + 100}",
+                due=now() + 1,
+            )
         return
     if k == "balance":
         v = await hexapi.balance()
         await cache.set("balance", v["spendable_usd"], ex=600)
+        await low_balance(d, v["spendable_minor"])
         return
     if k == "sync":
         s = await one(d, subs, subs.c.id == i, lock=True)
         v = await hexapi.info(s.remote)
         values = subvalues(v)
         await edit(d, subs, i, **values)
+        await quota(d, await one(d, subs, subs.c.id == i))
         if j.key.startswith("hex:") and values["status"] != "frozen":
             await remind(
                 d,
@@ -269,12 +396,16 @@ async def work(d, j, bot):
         pid, url = await adapters[o.method].create(o)
         require(url.startswith("https://"))
         await edit(d, orders, i, provider_id=pid, url=url)
-        if o.method == "stars":
+        if o.method == "stars" and not o.snapshot.get("chat"):
             await notify(
                 d,
                 o.uid,
                 "invoice:" + o.ref,
                 f"Счёт №{o.id} · {o.snapshot['name']}\nК оплате {o.amount} ⭐. Подтвердите платёж в Telegram.",
+            )
+        elif o.tid is None and o.snapshot.get("chat"):
+            await notify(
+                d, o.uid, "update-invoice:" + o.ref, "Обновить карточку пополнения"
             )
     elif k == "check":
         if o.status != "pending":
@@ -338,6 +469,22 @@ async def tick(bot):
                 d, jobs, j.id, attempts=j.attempts + 1, error=code, due=now() + delay
             )
             await add(d, logs, action=j.kind, error=code)
+            if j.kind in ("traffic", "issue") and j.attempts >= 2:
+                await owners(
+                    d,
+                    f"problem:{j.kind}:{j.target}",
+                    f"Задержка выдачи №{j.target} · {j.kind} · {code}. Проверьте очередь в админке.",
+                )
+            if j.kind == "traffic" and j.attempts >= 2:
+                from backend.schema import traffic_sales
+
+                sale = await one(d, traffic_sales, traffic_sales.c.id == j.target)
+                await notify(
+                    d,
+                    sale.uid,
+                    f"delay:traffic:{j.target}",
+                    "Подключение пакета задерживается. Платить повторно не нужно.",
+                )
             if (
                 j.kind in ("issue", "extra")
                 and isinstance(e, ProviderError)
@@ -359,21 +506,36 @@ async def tick(bot):
                         d,
                         o.uid,
                         f"delay:{j.kind}:{o.id}",
-                        f"Заказ №{o.id}. {e.public} Повторная оплата не требуется. /paysupport",
+                        f"Заказ №{o.id}. {e.public} Повторно платить не нужно.",
                     )
         return True
+
+
+def date_for_renew(end):
+    return datetime.fromtimestamp(end, timezone(timedelta(hours=3))).strftime(
+        "%d.%m.%Y %H:%M МСК"
+    )
+
+
+def reminder_text(end, current, name="Подписка", *, can_renew=True):
+    date = datetime.fromtimestamp(end, timezone(timedelta(hours=3))).strftime(
+        "%d.%m.%Y в %H:%M"
+    )
+    if end <= current:
+        return f"{name} больше не действует.\n\nЧтобы снова подключиться к VPN, оформите доступ."
+    prompt = (
+        "Продлите доступ заранее, чтобы VPN работал без перерыва."
+        if can_renew
+        else "Выберите тариф, чтобы продолжить пользоваться VPN."
+    )
+    return f"{name} действует до {date} МСК.\n\n{prompt}"
 
 
 async def remind(d, sid, uid, end, created, n, *, confirmed_expired=False):
     # A webhook may be processed after an outage; deduplicate by subscription term.
     days = 0 if confirmed_expired and end <= n else (end - n + 86399) // 86400
     if days in (0, 1, 2, 3, 7) and (not days or end - created > days * 86400):
-        body = (
-            f"До окончания подписки №{sid} осталось не более {days * 24} ч."
-            if days
-            else f"Срок подписки №{sid} истёк."
-        )
-        await notify(d, uid, f"expire:{sid}:{end}:{days}", body + " /subscriptions")
+        await notify(d, uid, f"expire:{sid}:{end}:{days}", reminder_text(end, n))
 
 
 async def schedule():
@@ -383,6 +545,37 @@ async def schedule():
         if not await d.scalar(text("select pg_try_advisory_xact_lock(182902)")):
             return
         n = now()
+        from backend.schema import topups
+
+        await daily(d, n)
+        for t in (
+            await d.execute(
+                select(topups)
+                .where(topups.c.status == "pending", topups.c.created <= n - 86400)
+                .limit(100)
+                .with_for_update(skip_locked=True)
+            )
+        ).mappings():
+            await edit(
+                d,
+                topups,
+                t.id,
+                status="expired",
+                reviewed=n,
+                comment="Срок заявки истёк",
+            )
+            await notify(
+                d,
+                t.uid,
+                f"sbp-result:{t.id}",
+                f"Заявка №{t.id} закрыта через 24 часа. Если уже оплатили, обратитесь в поддержку.",
+            )
+            await owners(
+                d,
+                f"expired:{t.id}",
+                f"Заявка №{t.id} истекла. Проверьте поступления и закройте внешний счёт.",
+            )
+        await d.execute(delete(visits).where(visits.c.created < n - 90 * 86400))
         await d.execute(delete(sessions).where(sessions.c.expires <= n))
         await d.execute(
             delete(jobs).where(
@@ -392,9 +585,14 @@ async def schedule():
             )
         )
         if await one(
-            d, orders, orders.c.method == "stars", orders.c.status == "pending"
+            d,
+            orders,
+            orders.c.method == "stars",
+            (orders.c.status == "pending")
+            | ((orders.c.status == "expired") & (orders.c.expires > n - 86400)),
         ):
-            await enqueue(d, "star_sync", 0, f"stars:{n // 120}")
+            if not await one(d, jobs, jobs.c.kind == "star_sync", ~jobs.c.done):
+                await enqueue(d, "star_sync", 0, f"stars:{n // 120}")
         if api_key():
             await enqueue(d, "balance", 0, f"balance:{n // 300}")
         for t, k, conds in [
@@ -432,7 +630,16 @@ async def schedule():
                 )
             )
         ).mappings():
-            await remind(d, s.id, s.uid, s.end, s.created, n)
+            if s.renew_terms and n - 3600 < s.end <= n + 3600:
+                await enqueue(
+                    d,
+                    "auto_renew",
+                    s.id,
+                    f"auto:{s.id}:{s.end}:{s.renew_terms['accepted']}",
+                )
+            await remind(
+                d, s.id, s.uid, s.end, s.created, n, confirmed_expired=s.end <= n
+            )
         for b in (
             await d.execute(
                 select(casts).where(
@@ -480,6 +687,13 @@ async def process(mode, bot):
         await cache.set(mode, str(now()), ex=180)
         if mode == "scheduler":
             await schedule()
+            if await cache.set("ton:poll", "1", ex=300, nx=True):
+                from backend.wallet import refresh_ton
+
+                try:
+                    await refresh_ton()
+                except Exception:
+                    await cache.expire("ton:poll", 120)
             if await cache.set("cbr:poll", "1", ex=3600, nx=True):
                 try:
                     await refresh_rate()
