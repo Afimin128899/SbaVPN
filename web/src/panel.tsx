@@ -1,4 +1,5 @@
 import { TrafficPricing } from "./Traffic";
+import { Operations } from "./Operations";
 import { Activity } from "./Activity";
 import React, { useEffect, useState } from "react";
 import { api, labels } from "./shared";
@@ -162,7 +163,12 @@ export function Panel({ Ticket }) {
   return (
     <>
       <h2>Управление</h2>
-      {stats?.resources?.includes("tariffs") && <Activity />}
+      {stats?.resources?.includes("tariffs") && (
+        <>
+          <Operations />
+          <Activity />
+        </>
+      )}
       {stats?.resources?.includes("tariffs") && <TrafficPricing />}
       {stats?.backup && (
         <button

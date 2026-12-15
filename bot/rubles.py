@@ -34,6 +34,13 @@ def rub(n):
     return display(n, None)
 
 
+async def shortfall(d, n):
+    amount = max(await minimum_rub(d), (n + 99) // 100)
+    if amount > 100000:
+        return companion("Пополнить баланс", "fund")
+    return primary(f"Пополнить на {amount} ₽", f"sum:{amount}")
+
+
 def star_count(kopecks):
     return (kopecks + STAR_KOPECKS - 1) // STAR_KOPECKS
 
@@ -101,6 +108,17 @@ async def screen(d, u, p, args):
             buttons.append([companion("Статус заявки", f"sbpinfo:{pending.id}")])
         if not buttons:
             text += "\n\nСейчас нет доступных способов пополнения."
+        buttons.append([companion("История платежей", "history")])
+    elif p == "cancelbill":
+        title = "Отменить заявку?"
+        text = "Если деньги уже отправлены, дождитесь проверки. Отмена заявки не отменяет банковский перевод."
+        buttons.append([companion("Я не платил, отменить", "closebill:" + args[0])])
+        back = "sbpinfo:" + args[0]
+    elif p == "closebill":
+        from backend.wallet import cancel_request
+
+        await cancel_request(d, u.id, int(args[0]))
+        return await screen(d, u, "fund", [])
     elif p == "amount":
         available = await channels(d, u.id)
         require(
@@ -187,10 +205,16 @@ async def screen(d, u, p, args):
             buttons.append([companion("Обновить статус", f"sbpinfo:{t.id}")])
         else:
             text += (
-                ("Зачислено" if t.status == "approved" else "Отклонено")
+                {
+                    "approved": "Зачислено",
+                    "cancelled": "Отменено",
+                    "expired": "Срок истёк",
+                }.get(t.status, "Отклонено")
                 + "\n"
                 + t.comment
             )
+        if t.status == "pending":
+            buttons.append([companion("Отменить заявку", f"cancelbill:{t.id}")])
     else:
         require(args)
         n = parse_amount(args[0], minimum)
@@ -251,7 +275,7 @@ async def screen(d, u, p, args):
 async def diagnostics(d):
     from sqlalchemy import select
 
-    from backend.funding import conversion
+    from backend.funding import coefficient
     from backend.integrations.payments import configured
     from backend.schema import providers
     from backend.site_pricing import missing_keys
@@ -268,7 +292,7 @@ async def diagnostics(d):
             if method != "ton"
             else ([] if configured(method) else ["CRYPTO_TOKEN"])
         )
-        if not conversion(method):
+        if not await coefficient(method):
             missing.append(
                 "TOPUP_TON_PER_USD" if method == "ton" else "TOPUP_USDT_PER_USD"
             )

@@ -189,6 +189,9 @@ async def test_connect_flow(monkeypatch):
             await update_sub(end=expiry + 3600, link=seal(UPSTREAM))
             assert (await client.get(url)).status_code == 200
             await update_sub(end=now() - 1)
+            expired = await client.get(short, headers={"accept": "text/html"})
+            assert expired.status_code == 404 and "Срок подписки истёк" in expired.text
+            assert UPSTREAM not in expired.text and "data:image" not in expired.text
             assert (await client.get(short, headers=device)).status_code == 404
             assert (await client.get(url)).status_code == 404
             await update_sub(end=expiry, transition=True)

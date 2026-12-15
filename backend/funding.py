@@ -69,6 +69,16 @@ async def stars_available(d):
     )
 
 
+async def coefficient(method):
+    if method == "ton":
+        live = await cache.get("ton:per-usd")
+        if live:
+            return Decimal(live)
+        if env("TON_LIVE_ONLY") == "1":
+            return None
+    return conversion(method)
+
+
 async def funding_options(d):
     from .sales import methods
 
@@ -76,7 +86,7 @@ async def funding_options(d):
     fx = json.loads(await cache.get("usd:rub") or "null")
     if not fx or "wallet" not in enabled or now() - fx["updated"] > 86400:
         return []
-    return [m for m in enabled if conversion(m)]
+    return [m for m in enabled if await coefficient(m)]
 
 
 async def funding(d, uid, method, value, *, bot=False, quote="", chat=False):
@@ -128,13 +138,11 @@ async def funding(d, uid, method, value, *, bot=False, quote="", chat=False):
         fx = json.loads(await cache.get("usd:rub") or "null")
         require(fx, "Курс временно недоступен")
         cur = currencies[method]
+        ratio = await coefficient(method)
+        require(ratio, "Курс временно недоступен")
         total = int(
             (
-                Decimal(value)
-                * conversion(method)
-                * units[cur]
-                / 100
-                / Decimal(fx["rate"])
+                Decimal(value) * ratio * units[cur] / 100 / Decimal(fx["rate"])
             ).to_integral_value(rounding=ROUND_CEILING)
         )
         require(

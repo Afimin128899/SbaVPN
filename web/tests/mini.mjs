@@ -182,6 +182,18 @@ try {
       if (path === "/api/tickets/77") return json([]);
       if (path === "/api/sessions" || path === "/api/admin/support_tickets")
         return json([]);
+      if (path === "/api/admin/problems") return json([]);
+      if (path === "/api/admin/customer/123")
+        return json({
+          name: "Клиент",
+          tg: 123,
+          balance: 2300,
+          subscriptions: [],
+          tickets: [],
+          devices: [],
+          orders: [],
+          topups: [],
+        });
       if (path === "/api/admin/activity")
         return json({
           summary: {
@@ -199,6 +211,7 @@ try {
               ts: 1700000000,
               seq: 1,
               tg: 123,
+              uid: 123,
               amount: 1000,
               currency: "RUB",
               detail: "sbp",
@@ -305,12 +318,13 @@ try {
             });
           const t = plans.find((t) => t.id === body.tid);
           const amount = Math.floor(
-            ((t.prices.stars || 0) * (100 - t.discount)) / 100,
+            ((t.prices.wallet || t.prices.stars || 0) * (100 - t.discount)) /
+              100,
           );
           return json({
             quote: "review-" + body.tid,
             amount: body.code === "SALE" ? amount - 10 : amount,
-            currency: t.trial ? "FREE" : "XTR",
+            currency: t.trial ? "FREE" : t.prices.wallet ? "RUB" : "XTR",
             extra: 0,
           });
         }
@@ -340,6 +354,7 @@ try {
           status: "pending",
           amount: 310,
           currency: "XTR",
+          method: "stars",
           expires: Math.floor(Date.now() / 1000) + 3600,
           url: "https://example.invalid/invoice",
         });
@@ -536,6 +551,9 @@ try {
   await check("rub-review");
   assert.equal(orders.length, orderCount);
   assert.ok(!(await page.locator("body").innerText()).includes("★"));
+  await button("Проверить заказ").click();
+  await button("Пополнить баланс").first().waitFor();
+  assert.equal(orders.at(-1).method, "wallet");
   console.log("RUB Mini App catalog and review OK");
   plans = [
     plan(222, "Мой собственный тариф", 28, 3, 200, 270),
@@ -653,6 +671,10 @@ try {
   await page.setViewportSize({ width: 1024, height: 820 });
   await page.goto("https://app.test/admin/");
   await page.getByText("Тестовый клиент").waitFor();
+  await button("Проверить очередь").click();
+  await page.getByText("Задержек нет").waitFor();
+  await page.getByText("Клиент №123").click();
+  await page.getByText("Баланс · 23 ₽").waitFor();
   await button("Загрузить цены пакетов").click();
   assert.equal(await page.locator('input[name="term_10"]').inputValue(), "79");
   await page.getByText("Цены тарифов в рублях").click();

@@ -29,6 +29,7 @@ from backend.core import (
 )
 from backend.integrations.hexpartners import ProviderError, api_key, hexapi, sandbox
 from backend.integrations.payments import adapters
+from backend.operations import daily, low_balance, owners, quota
 from backend.sales import (
     cancel,
     credit,
@@ -96,6 +97,12 @@ async def deliver(d, bot, j):
             "referral-rub": ("Мои приглашения", "referral"),
             "deposit-reward": ("Мои приглашения", "referral"),
         }
+        if kind == "quota":
+            if not u.alerts:
+                return
+            actions[kind] = ("Моя подписка", "sub:" + ref.split(":")[0])
+        if kind == "refund":
+            actions[kind] = ("Мой баланс", "balance")
         if kind == "traffic":
             actions[kind] = ("Моя подписка", "sub:" + ref.split(":")[-1])
         if kind in actions:
@@ -311,7 +318,9 @@ async def work(d, j, bot):
         return
     if k == "star_sync":
         # Recover an update lost after Telegram acknowledged it, without trusting the client.
-        transactions = (await bot.get_star_transactions(limit=100)).transactions
+        transactions = (
+            await bot.get_star_transactions(offset=i, limit=100)
+        ).transactions
         for tx in transactions:
             src = tx.source
             if (
@@ -332,16 +341,26 @@ async def work(d, j, bot):
                     )
                 except HTTPException:
                     await add(d, logs, action=k, error="star_mismatch")
+        if len(transactions) == 100:
+            await enqueue(
+                d,
+                "star_sync",
+                i + 100,
+                j.key.split(":page:")[0] + f":page:{i + 100}",
+                due=now() + 1,
+            )
         return
     if k == "balance":
         v = await hexapi.balance()
         await cache.set("balance", v["spendable_usd"], ex=600)
+        await low_balance(d, v["spendable_minor"])
         return
     if k == "sync":
         s = await one(d, subs, subs.c.id == i, lock=True)
         v = await hexapi.info(s.remote)
         values = subvalues(v)
         await edit(d, subs, i, **values)
+        await quota(d, await one(d, subs, subs.c.id == i))
         if j.key.startswith("hex:") and values["status"] != "frozen":
             await remind(
                 d,
@@ -435,6 +454,12 @@ async def tick(bot):
                 d, jobs, j.id, attempts=j.attempts + 1, error=code, due=now() + delay
             )
             await add(d, logs, action=j.kind, error=code)
+            if j.kind in ("traffic", "issue") and j.attempts >= 2:
+                await owners(
+                    d,
+                    f"problem:{j.kind}:{j.target}",
+                    f"Задержка выдачи №{j.target} · {j.kind} · {code}. Проверьте очередь в админке.",
+                )
             if j.kind == "traffic" and j.attempts >= 2:
                 from backend.schema import traffic_sales
 
@@ -499,6 +524,36 @@ async def schedule():
         if not await d.scalar(text("select pg_try_advisory_xact_lock(182902)")):
             return
         n = now()
+        from backend.schema import topups
+
+        await daily(d, n)
+        for t in (
+            await d.execute(
+                select(topups)
+                .where(topups.c.status == "pending", topups.c.created <= n - 86400)
+                .limit(100)
+                .with_for_update(skip_locked=True)
+            )
+        ).mappings():
+            await edit(
+                d,
+                topups,
+                t.id,
+                status="expired",
+                reviewed=n,
+                comment="Срок заявки истёк",
+            )
+            await notify(
+                d,
+                t.uid,
+                f"sbp-result:{t.id}",
+                f"Заявка №{t.id} закрыта через 24 часа. Если уже оплатили, обратитесь в поддержку.",
+            )
+            await owners(
+                d,
+                f"expired:{t.id}",
+                f"Заявка №{t.id} истекла. Проверьте поступления и закройте внешний счёт.",
+            )
         await d.execute(delete(visits).where(visits.c.created < n - 90 * 86400))
         await d.execute(delete(sessions).where(sessions.c.expires <= n))
         await d.execute(
@@ -509,9 +564,14 @@ async def schedule():
             )
         )
         if await one(
-            d, orders, orders.c.method == "stars", orders.c.status == "pending"
+            d,
+            orders,
+            orders.c.method == "stars",
+            (orders.c.status == "pending")
+            | ((orders.c.status == "expired") & (orders.c.expires > n - 86400)),
         ):
-            await enqueue(d, "star_sync", 0, f"stars:{n // 120}")
+            if not await one(d, jobs, jobs.c.kind == "star_sync", ~jobs.c.done):
+                await enqueue(d, "star_sync", 0, f"stars:{n // 120}")
         if api_key():
             await enqueue(d, "balance", 0, f"balance:{n // 300}")
         for t, k, conds in [
@@ -597,6 +657,13 @@ async def process(mode, bot):
         await cache.set(mode, str(now()), ex=180)
         if mode == "scheduler":
             await schedule()
+            if await cache.set("ton:poll", "1", ex=300, nx=True):
+                from backend.wallet import refresh_ton
+
+                try:
+                    await refresh_ton()
+                except Exception:
+                    await cache.expire("ton:poll", 120)
             if await cache.set("cbr:poll", "1", ex=3600, nx=True):
                 try:
                     await refresh_rate()

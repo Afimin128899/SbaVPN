@@ -4,7 +4,7 @@ import asyncio
 import sys
 
 from backend.core import db, env, one
-from backend.funding import conversion, funding_options
+from backend.funding import coefficient, funding_options
 from backend.schema import users
 from backend.site_pricing import missing_keys
 from backend.wallet import operators, refresh_rate
@@ -24,7 +24,7 @@ async def validate(d, selected):
         missing = missing_keys("usdt" if method == "ton" else method)
         if missing:
             raise SystemExit(", ".join(missing))
-        if not conversion(method):
+        if not await coefficient(method):
             raise SystemExit("Проверьте коэффициент для " + method)
     tg = (env("ADMIN_IDS") or "").split(",")[0].strip()
     owner = (

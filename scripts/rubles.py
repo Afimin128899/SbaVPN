@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 
 from backend.core import add, cache, db, edit, env, now, one
-from backend.funding import conversion
+from backend.funding import coefficient
 from backend.integrations.payments import configured, units
 from backend.schema import audit, providers, settings, tariffs, users
 from backend.site_pricing import missing_keys
@@ -19,6 +19,7 @@ from scripts.tariffs import stars_price
 
 async def publish(d, uid, rate, *, bot=None):
     ready = ["wallet"]
+    factors = {}
     if bot and configured("stars"):
         ready.append("stars")
     for m in ("xrocket", "usdt", "lave", "ton"):
@@ -27,7 +28,8 @@ async def publish(d, uid, rate, *, bot=None):
             if m != "ton"
             else ([] if configured(m) else ["CRYPTO_TOKEN"])
         )
-        if not conversion(m):
+        factors[m] = await coefficient(m)
+        if not factors[m]:
             missing.append("TOPUP_TON_PER_USD" if m == "ton" else "TOPUP_USDT_PER_USD")
         if missing:
             print(m, "· нужны", ", ".join(missing))
@@ -64,7 +66,7 @@ async def publish(d, uid, rate, *, bot=None):
             cur = {"lave": "USD", "ton": "TON"}.get(m, "USDT")
             n = int(
                 (
-                    Decimal(prices["wallet"]) * conversion(m) * units[cur] / 100 / rate
+                    Decimal(prices["wallet"]) * factors[m] * units[cur] / 100 / rate
                 ).to_integral_value(rounding=ROUND_CEILING)
             )
             if n > 0 and (m != "lave" or 10 <= n <= 1000000):
@@ -75,8 +77,7 @@ async def publish(d, uid, rate, *, bot=None):
             updated += 1
     await activate(d, uid, ready, bot)
     print("Тарифов обновлено", updated, "· включены", ", ".join(ready))
-    if not env("SBP_INSTRUCTIONS"):
-        print("Для заявок СБП заполните SBP_INSTRUCTIONS")
+    print("Ссылки на оплату СБП выдаёт владелец панели")
 
 
 async def activate(d, uid, ready, bot):

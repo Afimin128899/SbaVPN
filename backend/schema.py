@@ -304,6 +304,8 @@ visits = table(
 
 traffic_sales = table(
     "traffic_sales",
+    fk("upgrade_tid", "tariffs", True),
+    c("target_plan", default="", server_default=""),
     fk("uid"),
     fk("sid", "subscriptions"),
     c("ref", unique=True),
@@ -314,4 +316,11 @@ traffic_sales = table(
     flag("sandbox"),
     c("status"),
     num("settled"),
+)
+
+refund_receipts = table(
+    "refund_receipts",
+    fk("oid", "orders"),
+    c("reference", unique=True),
+    UniqueConstraint("oid"),
 )

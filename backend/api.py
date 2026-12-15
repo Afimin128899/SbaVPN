@@ -26,13 +26,20 @@ from backend.core import (
     setting,
 )
 from backend.devices import list_devices, remove_device
-from backend.funding import credits, funding, funding_options
+from backend.funding import (
+    STAR_KOPECKS,
+    credits,
+    funding,
+    funding_options,
+    stars_available,
+)
 from backend.integrations.hexpartners import ProviderError, hexapi, sandbox
 from backend.integrations.payments import adapters, verify_callback
 from backend.referrals import referral_info, request_payout, statistics
 from backend.sales import (
     catalog,
     checkout,
+    methods,
     owned,
     reconcile,
     restore_subscriptions,
@@ -53,7 +60,7 @@ from backend.schema import (
     users,
     uses,
 )
-from backend.wallet import request_topup, summary
+from backend.wallet import cancel_request, operators, request_topup, summary
 
 from .admin import panel
 from .assets import manifest
@@ -187,20 +194,35 @@ async def profile(d, u):
             topups.c.created,
             topups.c.status,
             topups.c.comment,
+            topups.c.invoice,
+            topups.c.method,
         )
-        .where(topups.c.uid == u.id, topups.c.method == "sbp")
+        .where(topups.c.uid == u.id, topups.c.method.in_(["sbp", "sbp_link", "crypto"]))
         .order_by(topups.c.id.desc())
         .limit(20),
     )
-    sbp_enabled = u.channel == "site" and bool(env("SBP_INSTRUCTIONS"))
+    can_pay = u.channel == "site" or (
+        u.channel == "mini" and bool(await methods(d, "rub_chat"))
+    )
+    sbp_enabled = can_pay and bool(await operators(d, u.id))
+    for req in requests:
+        encrypted = req.pop("invoice")
+        req["url"] = (
+            reveal(encrypted) if encrypted and req["status"] == "pending" else ""
+        )
+    online = await funding_options(d) if can_pay else []
+    if can_pay and u.channel == "mini" and await stars_available(d):
+        online.append("stars")
     return dict(
         user=dict(u),
         wallet=await summary(d, u.id),
         credits=await credits(d, u.id),
-        funding=await funding_options(d) if u.channel == "site" else [],
+        funding=online,
+        star_rate=STAR_KOPECKS,
+        can_pay=can_pay,
         sbp_enabled=sbp_enabled,
         sbp=env("SBP_INSTRUCTIONS")
-        if sbp_enabled and any(t["status"] == "pending" for t in requests)
+        if any(t["method"] == "sbp" and t["status"] == "pending" for t in requests)
         else "",
         topups=requests,
         subscriptions=plans,
@@ -271,8 +293,18 @@ class Topup(BaseModel):
 
 @app.post("/api/topups")
 async def create_topup(b: Topup, d=D, u=U):
-    require(u.channel == "site", "Пополнение доступно на сайте", 403)
-    return {"id": await request_topup(d, u.id, b.amount)}
+    require(
+        u.channel == "site" or (u.channel == "mini" and await methods(d, "rub_chat")),
+        "Пополнение отключено",
+        403,
+    )
+    return {"id": await request_topup(d, u.id, b.amount, "sbp_link")}
+
+
+@app.post("/api/topups/{i}/cancel")
+async def withdraw_request(i: int, d=D, u=U):
+    await cancel_request(d, u.id, i)
+    return {"ok": True}
 
 
 @app.get("/api/traffic/{sid}")
@@ -299,7 +331,20 @@ class Funding(BaseModel):
 
 @app.post("/api/funding")
 async def fund(b: Funding, d=D, u=U):
-    require(u.channel == "site", "Пополнение доступно на сайте", 403)
+    require(
+        u.channel == "site" or (u.channel == "mini" and await methods(d, "rub_chat")),
+        "Пополнение отключено",
+        403,
+    )
+    if b.method == "stars":
+        require(u.channel == "mini" and await stars_available(d))
+        n = (b.rub * 100 + STAR_KOPECKS - 1) // STAR_KOPECKS
+        if not b.quote:
+            return dict(
+                amount=n, currency="XTR", deposit=n * STAR_KOPECKS, quote=str(n)
+            )
+        require(b.quote == str(n))
+        return await funding(d, u.id, "stars", n, bot=True, chat=True)
     return await funding(d, u.id, b.method, b.rub * 100, quote=b.quote)
 
 
@@ -333,7 +378,17 @@ async def status(ref: str, d=D, u=U):
         url=o.url
         if o.status == "pending"
         and o.expires > now()
-        and (u.channel == "site") == (o.method != "stars")
+        and (
+            (u.channel == "site" and o.method != "stars")
+            or (
+                u.channel == "mini"
+                and (
+                    o.method == "stars"
+                    or o.tid is None
+                    and await methods(d, "rub_chat")
+                )
+            )
+        )
         else "",
     )
 

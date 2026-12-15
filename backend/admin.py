@@ -52,7 +52,7 @@ from backend.schema import (
 from .assets import files, valid
 from .auth import A, D
 from .backup import KIND, allowed, request_export
-from .schema import fund_rewards, topups, wallet_entries
+from .schema import devices, fund_rewards, topups, traffic_sales, wallet_entries
 from .site_pricing import SitePricing, payment_status, publish_prices
 from .wallet import review
 
@@ -123,7 +123,7 @@ async def stats(d=D, u=A):
     buyers = await d.scalar(
         select(func.count(func.distinct(orders.c.uid)))
         .select_from(orders.join(payments))
-        .where(orders.c.tid.is_not(None))
+        .where(orders.c.tid.is_not(None), orders.c.status != "refunded")
     )
     sales = await rows(
         d,
@@ -136,9 +136,30 @@ async def stats(d=D, u=A):
             func.sum(orders.c.cost).label("cost_usd_cent"),
         )
         .join(orders)
-        .where(orders.c.tid.is_not(None))
+        .where(orders.c.tid.is_not(None), orders.c.status != "refunded")
         .group_by(payments.c.currency),
     )
+    n_add, amount, cost = (
+        await d.execute(
+            select(
+                func.count(),
+                func.sum(traffic_sales.c.amount),
+                func.sum(traffic_sales.c.cost),
+            ).where(traffic_sales.c.status == "issued")
+        )
+    ).one()
+    if n_add:
+        rub = next((x for x in sales if x["currency"] == "RUB"), None)
+        if rub is None:
+            rub = dict(
+                currency="RUB", gross=0, cost_usd_cent=0, sales=0, known_fees=0, fees=0
+            )
+            sales.append(rub)
+        rub["gross"] += amount
+        rub["cost_usd_cent"] += cost
+        rub["sales"] += n_add
+        rub["known_fees"] += n_add
+        rub["fees"] = rub["fees"] or 0
     rates = await setting(d, "rates")
     fx = json.loads(await cache.get("usd:rub") or "null")
     deposit = await cache.get("balance")
@@ -204,6 +225,38 @@ async def stats(d=D, u=A):
         usd_rub=(fx["rate"] + " ₽ · " + fx["date"]) if fx else None,
         files=sorted(files),
         resources=list(resources),
+    )
+
+
+@panel.get("/problems")
+async def problems(d=D, u=A):
+    from .operations import problems as pending
+
+    return await pending(d)
+
+
+@panel.get("/customer/{uid}")
+async def customer(uid: int, d=D, u=A):
+    from .wallet import balance
+
+    user = await one(d, users, users.c.id == uid)
+    require(user and uid > 0, "Клиент не найден", 404)
+    return dict(
+        name=user.name,
+        tg=user.tg,
+        blocked=user.blocked,
+        balance=await balance(d, uid),
+        subscriptions=await listing(subs.name, uid=uid, d=d, u=u),
+        orders=await listing(orders.name, uid=uid, d=d, u=u),
+        topups=await listing(topups.name, uid=uid, d=d, u=u),
+        tickets=await listing(tickets.name, uid=uid, d=d, u=u),
+        devices=await rows(
+            d,
+            select(devices.c.name, devices.c.sid)
+            .join(subs)
+            .where(subs.c.uid == uid)
+            .limit(100),
+        ),
     )
 
 
@@ -293,6 +346,12 @@ class Action(BaseModel):
 async def act(op: str, b: Action, d=D, u=A):
     i, v = b.id, b.data
     await add(d, audit, uid=u.id, action=op, target=str(i))
+    if op == "resolve":
+        from .operations import resolve
+
+        return await resolve(
+            d, v.get("kind"), i, v.get("action"), str(v.get("reference", ""))
+        )
     if op in ("payout_paid", "payout_reject"):
         return await review_payout(d, u.id, i, op == "payout_paid")
     if op in ("issue_crypto", "issue_invoice"):

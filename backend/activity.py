@@ -31,13 +31,13 @@ WITH activity(uid,ts,kind,detail,amount,currency,hits,seq) AS (
  SELECT o.uid,p.created,CASE WHEN o.renew IS NULL THEN 'purchase' ELSE 'renew' END,
    o.snapshot->>'name',p.amount,p.currency,1,p.id
  FROM payments p JOIN orders o ON o.id=p.oid
- WHERE o.tid IS NOT NULL AND p.created>=:since AND p.amount>0
+ WHERE o.tid IS NOT NULL AND o.status!='refunded' AND p.created>=:since AND p.amount>0
  UNION ALL
  SELECT o.uid,e.created,'trial',o.snapshot->>'name',0,'',1,e.id
  FROM payment_events e JOIN orders o ON o.id=e.oid
  WHERE e.event='issued' AND e.created>=:since AND o.snapshot->>'trial'='true'
  UNION ALL
- SELECT uid,settled,'traffic',CAST(gb AS text)||' ГБ',amount,'RUB',1,id FROM traffic_sales WHERE status='issued' AND settled>=:since
+ SELECT uid,settled,'traffic',CASE WHEN upgrade_tid IS NULL THEN CAST(gb AS text)||' ГБ' ELSE 'Смена тарифа' END,amount,'RUB',1,id FROM traffic_sales WHERE status='issued' AND settled>=:since
  UNION ALL
  SELECT w.uid,w.created,'deposit',coalesce(o.method,split_part(w.ref,':',1)),w.amount,'RUB',1,w.id
  FROM wallet_entries w LEFT JOIN orders o ON w.ref='fund:' || o.ref
@@ -93,6 +93,23 @@ async def report(d, days, kind, q, page):
         .mappings()
         .one()
     )
+    conversion = (
+        (
+            await d.execute(
+                text(
+                    FEED
+                    + """
+    SELECT count(*) AS started, count(*) FILTER(WHERE EXISTS(
+    SELECT 1 FROM payments p JOIN orders o ON p.oid=o.id
+    WHERE o.uid=t.uid AND o.tid IS NOT NULL AND p.amount>0 AND o.status!='refunded' AND p.created>=t.ts
+    )) AS converted FROM (SELECT uid,min(ts) ts FROM matched WHERE kind='trial' GROUP BY uid) t"""
+                ),
+                args,
+            )
+        )
+        .mappings()
+        .one()
+    )
     items = (
         (
             await d.execute(
@@ -109,5 +126,8 @@ async def report(d, days, kind, q, page):
         .all()
     )
     return dict(
-        summary=dict(summary), items=[dict(x) for x in items[:25]], more=len(items) > 25
+        conversion=dict(conversion),
+        summary=dict(summary),
+        items=[dict(x) for x in items[:25]],
+        more=len(items) > 25,
     )

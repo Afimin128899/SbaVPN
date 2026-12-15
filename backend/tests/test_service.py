@@ -356,7 +356,9 @@ async def test_scheduler(monkeypatch):
     await schedule()
     await schedule()
     monkeypatch.setattr(
-        hexapi, "balance", AsyncMock(return_value={"spendable_usd": "10.00"})
+        hexapi,
+        "balance",
+        AsyncMock(return_value={"spendable_usd": "10.00", "spendable_minor": 1000}),
     )
     assert await tick(None)
     assert not await tick(None)
@@ -855,6 +857,19 @@ async def test_wallet_api(monkeypatch):
         assert (await c.get("/api/me")).json()["sbp"] == ""
         i = (await c.post("/api/topups", json={"amount": 12345})).json()["id"]
         data = {"id": i, "data": {"bank_ref": "test-1000"}}
+        assert (
+            await a.post("/api/admin/action/approve_sbp", json=data)
+        ).status_code == 400
+        assert (
+            await a.post(
+                "/api/admin/action/issue_invoice",
+                json={"id": i, "data": {"url": "https://example.invalid/pay"}},
+            )
+        ).status_code == 200
+        assert (await a.get("/api/admin/problems")).json() == []
+        assert (await a.get(f"/api/admin/customer/{u.id}")).json()["topups"][0][
+            "id"
+        ] == i
         assert (
             await c.post("/api/admin/action/approve_sbp", json=data)
         ).status_code == 403
@@ -2144,7 +2159,7 @@ async def test_chat_sbp_and_ruble_purchase(monkeypatch):
     async with db.begin() as d:
         u = await chat_payments(d, monkeypatch)
         assert callback((await page(d, u, "menu"))[2], "fund") == "fund"
-        assert callback((await page(d, u, "plan:1"))[2], "fund") == "fund"
+        assert callback((await page(d, u, "plan:1"))[2], "sum") == "sum:130"
         await page(d, u, "customrub")
         assert await cache.getdel("input:2") == "customrub"
         assert parse_amount(" 500 ") == 500
@@ -2739,6 +2754,7 @@ async def test_activity_report(monkeypatch):
                     d, payments, oid=i, charge="secret", amount=13900, currency="RUB"
                 )
         data = await report(d, 7, "", "", 0)
+        assert data["conversion"] == dict(started=1, converted=1)
         assert data["summary"] == dict(
             registrations=2,
             visitors=1,
@@ -2891,3 +2907,208 @@ async def test_pack_prices(monkeypatch):
         assert [x["amount"] for x in await catalog(d)] == [7900, 29900, 50900, 0]
         await act("traffic_prices", Action(data={"term_10": 90, "term_50": 0}), d, u)
         assert [x["amount"] for x in await catalog(d)] == [9000, 0, 50900, 0]
+
+
+async def test_mini_wallet_and_failed_fulfillment(monkeypatch):
+    from backend.operations import daily, low_balance, problems, resolve
+    from backend.schema import wallet_entries
+    from backend.wallet import balance
+
+    async with db.begin() as d:
+        u = await chat_payments(d, monkeypatch)
+        role = await add(d, roles, role="owner")
+        await add(d, admins, uid=1, role_id=role, password="x", otp="x")
+        await add(d, wallet_entries, uid=u.id, amount=20000, ref="sbp:fixture")
+        preview = await checkout(d, u.id, 1, "wallet", "mini", preview=True)
+        assert preview["amount"] == 13000
+        hexapi.plans.return_value["plans"][0]["price_minor"] = 105
+        for _ in range(2):
+            await checkout(d, u.id, 1, "wallet", "mini", quote=preview["quote"])
+        await checkout(d, u.id, 1, "wallet", "rub_chat", quote=preview["quote"])
+        assert await balance(d, u.id) == 7000
+        o = await one(d, orders, orders.c.uid == u.id)
+        assert o.cost == 105
+        await edit(d, jobs, (await one(d, jobs, jobs.c.kind == "issue")).id, attempts=1)
+        assert (await problems(d))[0]["id"] == o.id
+        assert callback((await page(d, u, "history"))[2], "order") == "order:" + o.ref
+        assert "Подписка" in (await page(d, u, "ledger"))[1]
+        op = dict(custom_id=o.ref, status="unknown")
+        monkeypatch.setattr(
+            hexapi, "operation", AsyncMock(return_value=dict(operation=op))
+        )
+        with pytest.raises(HTTPException):
+            await resolve(d, "order", o.id, "refund")
+        op["status"] = "failed"
+        assert (await resolve(d, "order", o.id, "refund"))["status"] == "refunded"
+        with pytest.raises(HTTPException):
+            await resolve(d, "order", o.id, "refund")
+        assert await balance(d, u.id) == 20000
+        for _ in range(2):
+            await daily(d, now() + 86400)
+            await low_balance(d, 15)
+        assert await count(d, notes, notes.c.key.like("ops:%:daily:%")) == 1
+        assert await count(d, notes, notes.c.key.like("ops:%:low:%")) == 1
+
+
+async def test_change_plan_and_quota(monkeypatch):
+    from backend.operations import quota
+    from backend.schema import traffic_sales, wallet_entries
+    from backend.traffic import issue, purchase
+    from backend.wallet import balance
+
+    async with db.begin() as d:
+        u = await chat_payments(d, monkeypatch)
+        plan = str(uuid4())
+        target = await add(
+            d,
+            tariffs,
+            plan=plan,
+            name="Про",
+            days=30,
+            devices=5,
+            cost=150,
+            prices={"wallet": 17900},
+            enabled=True,
+        )
+        sid = await add(
+            d,
+            subs,
+            uid=u.id,
+            tid=1,
+            remote="sub",
+            status="active",
+            end=now() + 3600,
+            traffic_cap=100,
+            used=93,
+        )
+        await add(d, wallet_entries, uid=u.id, amount=50000, ref="sbp:fixture")
+        q = dict(subscription_id="sub", new_plan_uuid=plan, charge_minor=30)
+        monkeypatch.setattr(hexapi, "upgrade_quote", AsyncMock(return_value=q))
+        action = callback((await page(d, u, f"sub:{sid}"))[2], "upgrade")
+        option = callback((await page(d, u, action))[2], "upgradequote")
+        pay = callback((await page(d, u, option))[2], "packpay")
+        ref = pay.split(":")[1]
+        q["charge_minor"] = 31
+        with pytest.raises(HTTPException):
+            await purchase(d, u.id, ref, True)
+        q["charge_minor"] = 30
+        for _ in range(2):
+            await purchase(d, u.id, ref, True)
+            await quota(d, await owned(d, u.id, sid))
+        assert await count(d, notes, notes.c.key.like("quota:%")) == 1
+        assert await balance(d, u.id) == 46100
+        i = (await one(d, traffic_sales, traffic_sales.c.ref == ref)).id
+        result = dict(
+            custom_id=ref,
+            charged_minor=30,
+            subscription=dict(
+                subscription_id="sub",
+                plan_uuid=plan,
+                status="active",
+                end_date="2032-05-01T00:00:00Z",
+                devices=5,
+            ),
+        )
+        monkeypatch.setattr(hexapi, "upgrade", AsyncMock(return_value=result))
+        await issue(d, i)
+        await issue(d, i)
+        assert (await owned(d, u.id, sid)).tid == target
+        hexapi.upgrade.assert_awaited_once()
+
+
+async def test_cancel_manual_request(monkeypatch):
+    from backend.schema import topups
+    from backend.wallet import cancel_request, request_topup, review
+
+    async with db.begin() as d:
+        u = await chat_payments(d, monkeypatch)
+        role = await add(d, roles, role="owner")
+        await add(d, admins, uid=1, role_id=role, password="x", otp="x")
+        i = await request_topup(d, u.id, 1000, "sbp_link")
+        with pytest.raises(HTTPException):
+            await cancel_request(d, 1, i)
+        await page(d, u, f"closebill:{i}")
+        assert (await one(d, topups, topups.c.id == i)).status == "cancelled"
+        with pytest.raises(HTTPException):
+            await review(d, 1, i, True, "fixture", "")
+
+
+async def test_external_hold_and_record(monkeypatch):
+    from backend.operations import resolve
+    from backend.schema import refund_receipts
+
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+        order = await checkout(d, u.id, 1, "stars", "mini")
+        await stars(d, u.tg, order["ref"], 100, "XTR", "fixture")
+        o = await one(d, orders, orders.c.ref == order["ref"])
+        monkeypatch.setattr(
+            hexapi,
+            "operation",
+            AsyncMock(
+                return_value={"operation": {"status": "failed", "custom_id": o.ref}}
+            ),
+        )
+        with pytest.raises(HTTPException):
+            await resolve(d, "order", o.id, "refund", "receipt")
+        await resolve(d, "order", o.id, "hold")
+        with pytest.raises(HTTPException):
+            await resolve(d, "order", o.id, "retry")
+        await resolve(d, "order", o.id, "refund", "receipt")
+        assert await count(d, refund_receipts) == 1
+
+
+async def test_star_next_page_and_expiration(monkeypatch):
+    from types import SimpleNamespace
+
+    from backend.schema import topups
+    from backend.workers.main import work
+
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+        j = SimpleNamespace(kind="star_sync", target=0, key="stars:100")
+        fake = SimpleNamespace(
+            get_star_transactions=AsyncMock(
+                return_value=SimpleNamespace(
+                    transactions=[SimpleNamespace(source=None)] * 100
+                )
+            )
+        )
+        await work(d, j, fake)
+        assert (
+            await count(d, jobs, jobs.c.kind == "star_sync", jobs.c.target == 100) == 1
+        )
+        i = await add(
+            d,
+            topups,
+            uid=u.id,
+            ref="sbp",
+            method="sbp_link",
+            status="pending",
+            amount=1000,
+        )
+        await edit(d, topups, i, created=now() - 86401)
+    await schedule()
+    async with db.begin() as d:
+        assert (await one(d, topups, topups.c.id == i)).status == "expired"
+
+
+async def test_ton_coefficient_and_fallback(monkeypatch):
+    from backend.funding import coefficient
+    from backend.wallet import refresh_ton
+
+    monkeypatch.setenv("TOPUP_TON_PER_USD", "0.1")
+    monkeypatch.setenv("TON_LIVE_ONLY", "1")
+    await cache.delete("ton:per-usd")
+    assert await coefficient("ton") is None
+    response = httpx.Response(
+        200,
+        request=httpx.Request("GET", "https://example.invalid"),
+        json={"the-open-network": {"usd": 4, "last_updated_at": now()}},
+    )
+    monkeypatch.setattr(httpx.AsyncClient, "get", AsyncMock(return_value=response))
+    await refresh_ton()
+    assert str(await coefficient("ton")) == "0.25"
+    await cache.delete("ton:per-usd")
+    monkeypatch.setenv("TON_LIVE_ONLY", "0")
+    assert str(await coefficient("ton")) == "0.1"

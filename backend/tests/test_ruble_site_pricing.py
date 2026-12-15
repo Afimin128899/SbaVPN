@@ -12,8 +12,8 @@ def test_wallet_pricing_requires_a_manual_rate():
     assert sale_prices(199, policy) == {"wallet": 21522, "lave": 239}
 
 
-def test_wallet_setup_requires_sbp_requisites(monkeypatch):
+def test_wallet_setup_uses_admin_invoice_without_static_requisites(monkeypatch):
     monkeypatch.delenv("SBP_INSTRUCTIONS", raising=False)
-    assert missing_keys("wallet") == ["SBP_INSTRUCTIONS"]
+    assert missing_keys("wallet") == []
     monkeypatch.setenv("SBP_INSTRUCTIONS", "test fixture")
     assert missing_keys("wallet") == []

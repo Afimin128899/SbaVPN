@@ -592,6 +592,7 @@ export function MiniPlans({
 }
 
 export function MiniCheckout({
+  insufficient,
   choice,
   quote,
   code,
@@ -599,6 +600,7 @@ export function MiniCheckout({
   sending,
 }: {
   choice: Plan & { renew?: number };
+  insufficient?: boolean;
   quote?: { amount: number; currency: string; extra: number };
   code: string;
   setCode: (v: string) => void;
@@ -638,7 +640,9 @@ export function MiniCheckout({
         {!choice.trial && (
           <div>
             <dt>Оплата</dt>
-            <dd>Telegram Stars</dd>
+            <dd>
+              {choice.prices.wallet ? "Рублёвый баланс" : "Telegram Stars"}
+            </dd>
           </div>
         )}
         {quote?.extra > 0 && (
@@ -666,10 +670,10 @@ export function MiniCheckout({
         <strong>
           {quote
             ? money(quote.amount, quote.currency)
-            : money(price(choice), "XTR")}
+            : money(price(choice), choice.prices.wallet ? "RUB" : "XTR")}
         </strong>
       </div>
-      <button className="primary" disabled={sending}>
+      <button className="primary" disabled={sending || insufficient}>
         {sending
           ? "Подождите…"
           : !quote

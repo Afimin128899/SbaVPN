@@ -1,6 +1,7 @@
 import hmac
 import json
 from datetime import datetime
+from decimal import Decimal
 from uuid import UUID, uuid4
 
 from sqlalchemy import delete, select, update
@@ -111,16 +112,29 @@ def claimed_plans(uid):
 
 
 async def used_trials(d, uid):
-    return list(
-        await d.scalars(
-            select(tariffs.c.id).where(
-                tariffs.c.trial, tariffs.c.id.in_(claimed_plans(uid))
-            )
+    # A previous trial also counts after a supplier catalogue change.
+    taken = await d.scalar(
+        select(orders.c.id)
+        .where(
+            orders.c.uid == uid,
+            orders.c.snapshot["trial"].as_boolean().is_(True),
+            orders.c.status.in_(["paid", "issued"]),
         )
+        .limit(1)
     )
+    trial_ids = list(await d.scalars(select(tariffs.c.id).where(tariffs.c.trial)))
+    if not taken:
+        taken = await d.scalar(
+            select(subs.c.id)
+            .where(subs.c.uid == uid, subs.c.tid.in_(trial_ids))
+            .limit(1)
+        )
+    return trial_ids if taken else []
 
 
 async def available_trial(d, uid):
+    if await used_trials(d, uid):
+        return None
     return (
         await d.execute(
             select(tariffs.c.id, tariffs.c.days)
@@ -233,12 +247,26 @@ async def checkout(
     require(t, "Тариф недоступен")
     s = await owned(d, uid, renew, True) if renew else None
     if s:
+        from .schema import traffic_sales
+
+        require(
+            not await one(
+                d,
+                traffic_sales,
+                traffic_sales.c.sid == s.id,
+                traffic_sales.c.status == "pending",
+                traffic_sales.c.upgrade_tid.is_not(None),
+            ),
+            "Дождитесь смены тарифа",
+        )
         if s.transition:
             raise ProviderError("unsupported_for_product")
         require(
             s.tid == tid and t.days > 0 and not t.trial and s.status != "frozen",
             "Продление недоступно",
         )
+    if channel == "mini" and method == "wallet":
+        channel = "rub_chat"
     if quote and not preview:
         # Only the original user can retrieve a previously committed order on retry.
         replay_ref = str(
@@ -404,6 +432,7 @@ async def checkout(
         and (plan.get("traffic_limit_bytes") or 0) == t.traffic,
         "Обновите параметры тарифа",
     )
+    cost = t.cost
     if t.trial:
         require(plan["available"])
     else:
@@ -419,13 +448,20 @@ async def checkout(
         cost = await hexapi.quote(s.remote) if s else plan["price_minor"]
         if (await hexapi.balance())["spendable_minor"] < cost:
             raise ProviderError("insufficient_balance")
+        limit = t.cost
+        if cost > limit and currency == "RUB":
+            fx = json.loads(await cache.get("usd:rub") or "null")
+            if fx and Decimal(fx["rate"]) > 0 and now() - fx["updated"] < 86400:
+                limit = max(limit, int(Decimal(price) / Decimal(fx["rate"])))
+        elif currency == "USD":
+            limit = max(limit, price)
         require(
-            cost <= t.cost if not t.days else cost == t.cost,
+            cost <= limit,
             "Продажи временно приостановлены",
             503,
         )
     ref = replay_ref if quote else str(uuid4())
-    snap["vpn_request"] = purchase(ref, uid, t.cost, snap, u.tg)
+    snap["vpn_request"] = purchase(ref, uid, cost, snap, u.tg)
     oid = await add(
         d,
         orders,
@@ -436,7 +472,7 @@ async def checkout(
         method=method,
         amount=price,
         currency=currency,
-        cost=t.cost,
+        cost=cost,
         status="pending" if price else "paid",
         expires=now() + 1800,
         snapshot=snap,
@@ -505,6 +541,15 @@ async def paid(d, o, charge, value, currency, fee=None):
         return
     await edit(d, orders, o.id, status="paid")
     await enqueue(d, "issue", o.id)
+    from .operations import emit, money
+
+    await emit(
+        d,
+        o.uid,
+        f"purchase:{o.id}",
+        ("Продление" if o.renew else "Покупка")
+        + f" · {o.snapshot.get('name', 'VPN')} · {money(o.amount, o.currency)}",
+    )
     await notify(d, o.uid, "pay:" + o.ref, "Оплата получена. Подготавливаем подписку.")
 
 
@@ -617,6 +662,10 @@ async def fulfill(d, o):
             else ". Можно подключать устройства."
         ),
     )
+    if o.snapshot.get("trial"):
+        from .operations import emit
+
+        await emit(d, o.uid, f"trial:{o.id}", "Активирован пробный период")
     if o.snapshot["extra"]:
         await enqueue(d, "extra", o.id)
     if o.amount:

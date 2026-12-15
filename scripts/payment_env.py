@@ -57,7 +57,7 @@ def configure(raw, methods, ask):
     if "sbp" in selected:
         update(
             "SBP_INSTRUCTIONS",
-            "Реквизиты только для сайта (в боте ссылки выдаются через /bill)",
+            "Реквизиты для старых заявок (новые получают ссылку через /bill)",
             optional=True,
         )
     if "xrocket" in selected:
@@ -68,7 +68,9 @@ def configure(raw, methods, ask):
     if {"usdt", "xrocket"}.intersection(selected):
         update("TOPUP_USDT_PER_USD", "Сколько USDT за 1 USD (фиксировано)", "1")
     if "usdt" in selected and update(
-        "TOPUP_TON_PER_USD", "Сколько TON за 1 USD (фиксировано)", optional=True
+        "TOPUP_TON_PER_USD",
+        "Резервный курс TON за 1 USD при недоступности CoinGecko",
+        optional=True,
     ):
         selected.append("ton")
     return "".join(lines), selected

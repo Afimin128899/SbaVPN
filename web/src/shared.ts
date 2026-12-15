@@ -38,6 +38,7 @@ export const currency = {
 };
 export const labels = {
   stars: "Telegram Stars",
+  refunded: "Возврат оформлен",
   wallet: "Рубли · с баланса",
   credited: "Баланс пополнен",
   prepaid: "Баланс SbaVPN",

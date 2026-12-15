@@ -277,7 +277,9 @@ function Wallet({
   reload: () => unknown;
   openOrder?: (o: any) => void;
 }) {
-  const [rub, setRub] = useState(String(me.wallet.minimum || 10));
+  const [rub, setRub] = useState(
+    String(me.suggested || me.wallet.minimum || 10),
+  );
   const [provider, setProvider] = useState("");
   const [bill, setBill] = useState<any>(null);
   const [error, setError] = useState("");
@@ -291,7 +293,7 @@ function Wallet({
       <h2>{(w.kopecks / 100).toLocaleString("ru")} ₽</h2>
       <button onClick={reload}>Обновить данные</button>
       {!!me.credits && <p>Для покупок в боте · {me.credits} ед. SbaVPN</p>}
-      {!mini && openOrder && (
+      {openOrder && (me.can_pay ?? !mini) && (
         <details>
           <summary>Пополнить онлайн</summary>
           {!me.funding?.length && (
@@ -354,7 +356,13 @@ function Wallet({
                 }}
               />
             </label>
-            {["xrocket", "usdt", "ton", "lave"].map((m: string) => (
+            {[
+              "xrocket",
+              "usdt",
+              "ton",
+              "lave",
+              ...(me.funding?.includes("stars") ? ["stars"] : []),
+            ].map((m: string) => (
               <button
                 type="button"
                 disabled={sending || !me.funding?.includes(m)}
@@ -373,7 +381,8 @@ function Wallet({
             ))}
             {bill && (
               <p>
-                К оплате {money(bill.amount, bill.currency)} · зачислим {rub} ₽
+                К оплате {money(bill.amount, bill.currency)} · зачислим{" "}
+                {bill.deposit ? money(bill.deposit, "RUB") : rub + " ₽"}
               </p>
             )}
             {error && <p role="alert">{error}</p>}
@@ -388,20 +397,49 @@ function Wallet({
         </details>
       )}
       {!mini && !me.sbp_enabled && <p>СБП · недоступно</p>}
-      {!mini && me.sbp_enabled && (
+      {(me.sbp_enabled || pending) && (
         <details open={!!pending}>
-          <summary>Пополнить через СБП</summary>
+          <summary>
+            {pending?.method === "crypto"
+              ? "Заявка на криптооплату"
+              : "Пополнить через СБП"}
+          </summary>
           {pending ? (
             <>
               <h3>
                 Заявка №{pending.id} · {money(pending.amount, "RUB")}
               </h3>
+              {pending.url ? (
+                <a className="primary" href={pending.url}>
+                  Оплатить счёт
+                </a>
+              ) : (
+                <p>
+                  {me.sbp ||
+                    "Ожидаем ссылку от администратора. Обновите данные, чтобы проверить статус."}
+                </p>
+              )}
               <p>
-                Переведите указанную сумму один раз. В комментарии к переводу
-                укажите номер заявки, если банк позволяет. После сверки с
-                выпиской администратор зачислит деньги.
+                Уже оплатили? Дождитесь сверки, не переводите деньги повторно.
               </p>
-              <p>{me.sbp}</p>
+              <button
+                onClick={async () => {
+                  if (
+                    confirm(
+                      "Отменить неоплаченную заявку? Если вы уже перевели деньги, дождитесь проверки.",
+                    )
+                  ) {
+                    try {
+                      await api("topups/" + pending.id + "/cancel", {});
+                      await reload();
+                    } catch (e) {
+                      alert(e.message);
+                    }
+                  }
+                }}
+              >
+                Отменить заявку
+              </button>
               <a href="#support">Сообщить о проблеме →</a>
             </>
           ) : (
@@ -435,12 +473,13 @@ function Wallet({
                   required
                   inputMode="decimal"
                   name="rub"
+                  defaultValue={me.suggested}
                   placeholder="Например, 250,50"
                 />
               </label>
               <p>
-                После создания заявки появятся реквизиты. Зачисление вручную
-                после проверки перевода.
+                Администратор пришлёт ссылку на оплату. Зачисление вручную после
+                проверки перевода.
               </p>
               <button className="primary" disabled={sending}>
                 Оставить заявку
@@ -460,6 +499,8 @@ function Wallet({
                   pending: "На проверке",
                   approved: "Зачислено",
                   rejected: "Отклонено",
+                  cancelled: "Отменено",
+                  expired: "Истекла",
                 }[t.status]
               }{" "}
               {t.comment}
@@ -829,6 +870,7 @@ function Referral({ me, reload, go, copy }) {
 }
 
 function App() {
+  const [suggested, suggest] = useState<number>();
   const [duration, Duration] = useState(0),
     [seats, Seats] = useState(0),
     [term, setTerm] = useState(() => miniParam("days")),
@@ -1081,7 +1123,15 @@ function App() {
       return E("Тариф временно недоступен");
     C({ ...t, renew });
     Q(null);
-    F(t.trial ? "free" : mini ? "stars" : siteMethods(t.prices)[0]);
+    F(
+      t.trial
+        ? "free"
+        : mini
+          ? t.prices.wallet
+            ? "wallet"
+            : "stars"
+          : siteMethods(t.prices)[0],
+    );
     go("buy");
   };
   const available = mini ? eligiblePlans(plans, me) : [];
@@ -1396,6 +1446,19 @@ function App() {
               {devicesText(s.devices)} · Использовано {trafficText(s.used)}
               {s.traffic > 0 && " · Белые списки · " + trafficText(s.traffic)}
             </p>
+            {s.traffic > 0 && (
+              <div>
+                <progress
+                  style={{ accentColor: "#d0d0d0", width: "100%" }}
+                  max={s.traffic}
+                  value={Math.max(0, s.traffic - s.used)}
+                />
+                <small>
+                  Осталось{" "}
+                  {(Math.max(0, s.traffic - s.used) / 2 ** 30).toFixed(2)} ГБ
+                </small>
+              </div>
+            )}
             {mini &&
               !connecting &&
               (s.link || s.transition) &&
@@ -1553,35 +1616,6 @@ function App() {
         return features;
       case "buy":
         if (!choice) return cards;
-        if (mini && choice.prices.wallet && !choice.trial)
-          return (
-            <article className="mini-checkout">
-              <small>ТАРИФ</small>
-              <h2>{choice.name}</h2>
-              <p>
-                {choice.days ? daysText(choice.days) : "Без срока окончания"} ·{" "}
-                {devicesText(choice.devices)}
-              </p>
-              <p>{choice.description}</p>
-              <div className="mini-total">
-                <span>Стоимость</span>
-                <strong>
-                  {money(
-                    Math.floor(
-                      (choice.prices.wallet * (100 - choice.discount)) / 100,
-                    ),
-                    "RUB",
-                  )}
-                </strong>
-              </div>
-              <p>
-                На балансе{" "}
-                {money(me.wallet.kopecks, "RUB").replace("Бесплатно", "0 ₽")}
-              </p>
-              <button onClick={() => go("profile")}>Мой профиль</button>
-              <button onClick={() => go("plans")}>Вернуться к тарифам</button>
-            </article>
-          );
         return (
           <form
             className={mini ? "mini-checkout" : undefined}
@@ -1612,17 +1646,58 @@ function App() {
             }}
           >
             {mini ? (
-              <MiniCheckout
-                choice={choice}
-                quote={quote}
-                code={code}
-                sending={sending}
-                setCode={(value) => {
-                  K(value);
-                  Q(null);
-                  E("");
-                }}
-              />
+              <>
+                {choice.prices.wallet && !choice.trial && (
+                  <>
+                    <p>
+                      Баланс ·{" "}
+                      {money(me.wallet.kopecks, "RUB").replace(
+                        "Бесплатно",
+                        "0 ₽",
+                      )}
+                    </p>
+                    {me.can_pay === false && (
+                      <p>Покупка с рублёвого баланса в Mini App отключена.</p>
+                    )}
+                    {quote?.amount > me.wallet.kopecks && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          suggest(
+                            Math.max(
+                              me.wallet.minimum || 10,
+                              Math.ceil(
+                                (quote.amount - me.wallet.kopecks) / 100,
+                              ),
+                            ),
+                          );
+                          go("profile");
+                        }}
+                      >
+                        Пополнить баланс
+                      </button>
+                    )}
+                    <button type="button" onClick={() => go("plans")}>
+                      Вернуться к тарифам
+                    </button>
+                  </>
+                )}
+                <MiniCheckout
+                  choice={choice}
+                  quote={quote}
+                  code={code}
+                  sending={sending}
+                  insufficient={
+                    !!choice.prices.wallet &&
+                    (me.can_pay === false || quote?.amount > me.wallet.kopecks)
+                  }
+                  setCode={(value) => {
+                    K(value);
+                    Q(null);
+                    E("");
+                  }}
+                />
+              </>
             ) : (
               <>
                 <h2>
@@ -1718,7 +1793,7 @@ function App() {
               <button
                 className="primary"
                 onClick={() =>
-                  mini
+                  mini && order.method === "stars"
                     ? tg().openInvoice(order.url)
                     : location.assign(order.url)
                 }
@@ -1740,7 +1815,14 @@ function App() {
         if (mini)
           return (
             <MiniProfile me={me}>
-              <Wallet me={me} reload={reload} />
+              <Wallet
+                me={{ ...me, suggested }}
+                reload={reload}
+                openOrder={(o) => {
+                  S(o);
+                  go("order");
+                }}
+              />
             </MiniProfile>
           );
         return (

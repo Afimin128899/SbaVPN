@@ -1,3 +1,11 @@
+0.9.15 · scripts/test.sh · PostgreSQL 17 и Redis 7
+Миграции 007 → 010, проверка сохранённых настроек, Alembic check без расхождений.
+102 passed in 48.89s
+Сборка Vite, Chromium на пяти размерах экрана, карточка клиента и очередь в панели, оплата в Mini App, сайт. API в браузерных тестах имитировался.
+Проверены Ruff F/I, install.sh --check, docker compose --profile links config -q.
+Сценарии обновления, отката и защиты локальных изменений проверены на временном Git-репозитории с имитацией Docker. Для rotate-key.sh проверены замена ключа и отказ без записи при 401 на имитации HTTPS.
+Запуска на VPS, реальных платежей, внешних возвратов, живой выдачи HexPartners и отзыва ключа не было.
+
 0.9.14 · scripts/test.sh · PostgreSQL + Redis
 Миграция 007 → 009 с сохранённым минимумом 100 ₽ и manual_crypto=false. Минимум после миграции 10 ₽, параметр manual_crypto сохранён.
 No new upgrade operations detected.

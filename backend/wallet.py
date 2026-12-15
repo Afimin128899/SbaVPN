@@ -29,11 +29,50 @@ def parse_rate(raw):
     )
 
 
+async def refresh_ton():
+    async with httpx.AsyncClient(timeout=8) as client:
+        r = await client.get(
+            "https://api.coingecko.com/api/v3/simple/price",
+            params={
+                "ids": "the-open-network",
+                "vs_currencies": "usd",
+                "include_last_updated_at": "true",
+            },
+        )
+        r.raise_for_status()
+        data = json.loads(r.content, parse_float=Decimal)["the-open-network"]
+        usd = Decimal(data["usd"])
+        require(0 < usd < 100000 and abs(now() - data["last_updated_at"]) < 1800)
+        await cache.set("ton:per-usd", str(Decimal(1) / usd), ex=900)
+
+
 async def refresh_rate():
     async with httpx.AsyncClient(timeout=8) as client:
-        r = await client.get(CBR)
-        r.raise_for_status()
-        value = parse_rate(r.content)
+        try:
+            r = await client.get(CBR)
+            r.raise_for_status()
+            value = parse_rate(r.content)
+        except (
+            httpx.HTTPError,
+            ElementTree.ParseError,
+            ValueError,
+            TypeError,
+            AttributeError,
+        ):
+            r = await client.get("https://www.cbr-xml-daily.ru/daily_json.js")
+            r.raise_for_status()
+            data = json.loads(r.content, parse_float=Decimal)
+            usd = data["Valute"]["USD"]
+            stamp = datetime.fromisoformat(data["Date"])
+            require(abs(now() - stamp.timestamp()) < 7 * 86400)
+            rate = Decimal(usd["Value"]) / usd["Nominal"]
+            require(0 < rate < 10000)
+            value = dict(
+                rate=str(rate),
+                date=stamp.date().isoformat(),
+                updated=now(),
+                source="cbr-xml-daily.ru",
+            )
         await cache.set("usd:rub", json.dumps(value), ex=86400)
 
 
@@ -114,6 +153,26 @@ async def request_topup(d, uid, n, method="sbp"):
     return i
 
 
+async def cancel_request(d, uid, i):
+    t = await one(d, topups, topups.c.id == i, topups.c.uid == uid, lock=True)
+    require(t and t.status == "pending", "Заявка уже закрыта", 409)
+    await edit(
+        d,
+        topups,
+        i,
+        status="cancelled",
+        reviewed=now(),
+        comment="Отменено пользователем",
+    )
+    for a in await operators(d, uid):
+        await notify(
+            d,
+            a,
+            f"cancel-topup:{i}:{a}",
+            f"Клиент отменил заявку №{i}. Проверьте выписку перед закрытием внешнего счёта.",
+        )
+
+
 async def review(d, reviewer, i, approve, reference, comment):
     t = await one(d, topups, topups.c.id == i, lock=True)
     require(t and t.status == "pending", "Заявка уже обработана или отсутствует", 409)
@@ -164,6 +223,9 @@ async def credit_topup(d, uid, amount, ref):
     from .schema import fund_rewards, refs
 
     user = await one(d, users, users.c.id == uid, lock=True)
+    from .operations import emit
+
+    await emit(d, uid, "deposit:" + ref, "Пополнение · " + display(amount, None))
     source = await add(d, wallet_entries, uid=uid, amount=amount, ref=ref)
     cfg = await setting(d, "referral")
     if not cfg.get("on_deposit") or user.blocked:

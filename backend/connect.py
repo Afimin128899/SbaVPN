@@ -147,6 +147,7 @@ def landing(link, item):
     capacity = item.traffic_cap or item.traffic
     traffic = (
         f"<div><dt>Белые списки</dt><dd>{capacity / 2**30:g} ГБ</dd></div>"
+        + f'<div><dt>Осталось</dt><dd>{max(0, capacity - getattr(item, "used", 0)) / 2**30:.2f} ГБ <progress max="{capacity}" value="{max(0, capacity - getattr(item, "used", 0))}"></progress></dd></div>'
         if capacity
         else ""
     )
@@ -286,6 +287,8 @@ async def connection(sid: int, token: str, req: Request, d=D):
                     subs.c.link,
                     subs.c.id,
                     subs.c.end,
+                    subs.c.status,
+                    subs.c.used,
                     subs.c.devices,
                     subs.c.traffic_cap,
                     tariffs.c.devices.label("plan_devices"),
@@ -299,8 +302,7 @@ async def connection(sid: int, token: str, req: Request, d=D):
                 .join(users, users.c.id == subs.c.uid)
                 .where(
                     subs.c.id == sid,
-                    subs.c.status == "active",
-                    subs.c.end > now(),
+                    subs.c.status.in_(["active", "expired"]),
                     ~subs.c.transition,
                     ~users.c.blocked,
                 )
@@ -314,6 +316,35 @@ async def connection(sid: int, token: str, req: Request, d=D):
     url = reveal(item.link)
     if not allowed_upstream(url) or not hmac.compare_digest(token_for(sid, url), token):
         raise HTTPException(404)
+    if item.status == "expired" or item.end <= now():
+        agent = req.headers.get("user-agent", "")
+        if (
+            req.method == "HEAD"
+            or req.headers.get("x-hwid")
+            or CLIENT.search(agent)
+            or "text/html" not in req.headers.get("accept", "")
+        ):
+            return Response(status_code=404, headers=PRIVATE)
+        bot = (env("BOT_USERNAME") or "").lstrip("@")
+        renew = item.days and item.enabled and not item.trial
+        action = f"renew_{sid}" if renew else "plans"
+        label = "Продлить подписку" if renew else "Выбрать тариф"
+        link = (
+            f'<a href="https://t.me/{bot}?start={action}">{label}</a>'
+            if re.fullmatch(r"[a-zA-Z0-9_]{3,32}", bot)
+            else "Откройте SbaVPN в Telegram"
+        )
+        body = f"""<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>SbaVPN</title><style>body{{background:#080808;color:white;font:18px system-ui;max-width:28em;margin:15vh auto;padding:24px}}a{{display:block;background:white;color:black;padding:16px;border-radius:16px;text-decoration:none;text-align:center}}</style><strong>SbaVPN</strong><h1>Срок подписки истёк</h1><p>Чтобы снова подключиться, откройте бота. После оплаты обновите профиль в VPN-приложении.</p>{link}</html>"""
+        return Response(
+            body,
+            status_code=404,
+            media_type="text/html",
+            headers={
+                **PRIVATE,
+                "Content-Security-Policy": PRIVATE["Content-Security-Policy"]
+                + "; style-src 'unsafe-inline'",
+            },
+        )
     if req.method == "HEAD":
         return Response(headers=PRIVATE)
     agent = req.headers.get("user-agent", "")

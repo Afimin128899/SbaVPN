@@ -1,3 +1,4 @@
+import { Customer } from "./Operations";
 import React, { useEffect, useState } from "react";
 import { api, money } from "./shared";
 
@@ -8,7 +9,7 @@ const types = {
   purchase: "Покупка",
   renew: "Продление",
   deposit: "Пополнение",
-  traffic:"Белые списки",
+  traffic: "Белые списки",
 };
 const channels = {
   site: "Сайт",
@@ -107,6 +108,20 @@ export function Activity() {
             ["Регистрации", s.registrations],
             ["Заходили", s.visitors],
             ["Пробники", s.trials],
+            [
+              "После пробника купили",
+              result.conversion?.started
+                ? result.conversion.converted +
+                  " из " +
+                  result.conversion.started +
+                  " · " +
+                  (
+                    (100 * result.conversion.converted) /
+                    result.conversion.started
+                  ).toFixed(1) +
+                  "%"
+                : "—",
+            ],
             ["Покупки", s.purchases],
             ["Продления", s.renewals],
             [
@@ -139,6 +154,7 @@ export function Activity() {
         <div className="activity-event" key={x.kind + x.seq}>
           <div>
             <strong>{x.name || "Пользователь"}</strong>
+            {x.uid && <Customer uid={x.uid} />}
             <small>
               {x.username ? "@" + x.username + " · " : ""}ID {x.tg}
             </small>

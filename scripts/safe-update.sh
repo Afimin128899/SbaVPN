@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Run from the checkout. Preserve the running app images and never rewind the DB.
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+exec 9>.git/sba-update.lock
+flock -n 9 || { echo "Обновление уже выполняется"; exit 1; }
+branch=dot/rubles-097
+[[ $(git branch --show-current) == "$branch" && -f .env ]] || { echo "Проверьте ветку $branch и .env"; exit 1; }
+clean() { git diff --quiet && git diff --cached --quiet; }
+clean || { echo "Сначала сохраните локальные изменения"; exit 1; }
+git fetch origin "$branch"
+old=$(git rev-parse HEAD)
+new=$(git rev-parse FETCH_HEAD)
+git merge-base --is-ancestor "$old" "$new" || { echo "Ветки разошлись, требуется проверка"; exit 1; }
+tag="rollback-$(date -u +%Y%m%d%H%M%S)"
+pin() {
+ local id
+ id=$(docker compose ps -q "$1")
+ [[ -n $id ]] || { echo "Сервис $1 не запущен"; exit 1; }
+ docker image tag "$(docker inspect --format '{{.Image}}' "$id")" "$2:$tag"
+}
+pin backend sbavpn-api
+pin website sbavpn-ui
+echo "Сохранены образы с меткой $tag, версия $old"
+git merge --ff-only --no-overwrite-ignore "$new"
+if bash scripts/update-vpn.sh; then
+ echo "Установлена версия $new"
+ exit 0
+fi
+echo "Ошибка обновления. Проверяем возможность отката приложений." >&2
+[[ $(git rev-parse HEAD) == "$new" ]] && clean || { echo "Файлы изменились во время установки, автоматический откат остановлен"; exit 1; }
+git reset --keep "$old"
+for image in sbavpn-api sbavpn-ui; do docker image tag "$image:$tag" "$image:local"; done
+apps=(backend worker scheduler bot website miniapp admin)
+if grep -q '^SBA_LINKS_SERVICE=1' .env; then apps+=(links); fi
+docker compose --profile links up -d --wait --wait-timeout 180 --no-deps --no-build --force-recreate "${apps[@]}"
+echo "Приложения возвращены на $old. Схема и данные PostgreSQL сохранены." >&2
+exit 1
