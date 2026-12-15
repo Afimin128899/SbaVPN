@@ -113,7 +113,7 @@ async def debit(d, uid, n, ref):
     await add(d, wallet_entries, uid=uid, amount=-n, ref="order:" + ref)
 
 
-async def request_topup(d, uid, n, method="sbp"):
+async def request_topup(d, uid, n, method="sbp", intent=""):
     minimum = await minimum_rub(d)
     require(minimum * 100 <= n <= 10000000, f"Сумма от {minimum} до 100 000 ₽")
     owners = await operators(d, uid)
@@ -142,6 +142,13 @@ async def request_topup(d, uid, n, method="sbp"):
     i = await add(
         d, topups, uid=uid, amount=n, ref=uuid4().hex, status="pending", method=method
     )
+    if intent:
+        from .automatic import bind
+
+        req = await one(d, topups, topups.c.id == i)
+        await bind(
+            d, uid, intent, ("crypto:" if method == "crypto" else "sbp:") + req.ref
+        )
     label = "Крипта" if method == "crypto" else "СБП"
     for a in owners:
         prompt = (
@@ -227,6 +234,9 @@ async def credit_topup(d, uid, amount, ref):
 
     await emit(d, uid, "deposit:" + ref, "Пополнение · " + display(amount, None))
     source = await add(d, wallet_entries, uid=uid, amount=amount, ref=ref)
+    from .automatic import credited
+
+    await credited(d, uid, ref)
     cfg = await setting(d, "referral")
     if not cfg.get("on_deposit") or user.blocked:
         return

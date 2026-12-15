@@ -882,3 +882,5 @@
   .device-list li { grid-template-columns: auto minmax(0, 1fr); }
   .device-list li > button { grid-column: 2; justify-self: start; }
 }
+.mini .mini-status{background:linear-gradient(115deg,#161616 10%,#101010a8),url(/assets/50_wave.png) center/cover;border-color:#494949;box-shadow:inset 0 1px #ffffff22,0 12px 30px #0006}
+.mini .account-strip{display:flex;align-items:center;gap:10px;padding:12px 0;border-block:1px solid #ffffff24;font-weight:600}.mini .account-strip a{flex:1;color:white}.mini .account-strip img{width:24px;height:24px}.mini .mini-status button[aria-pressed=true]{background:#eee;color:#111}

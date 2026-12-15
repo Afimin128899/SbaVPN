@@ -87,7 +87,7 @@ def amount_target(target, raw, minimum):
     return f"{method}:{parse_amount(raw, minimum)}"
 
 
-async def screen(d, u, p, args):
+async def screen(d, u, p, args, intent=""):
     require(await enabled(d), "Пополнение в чате отключено")
     minimum = await minimum_rub(d)
     buttons = []
@@ -149,7 +149,9 @@ async def screen(d, u, p, args):
                 and args[0].isdigit()
                 and len(args[0]) <= 6
             )
-            result = await funding(d, u.id, "stars", int(args[0]), bot=True, chat=True)
+            result = await funding(
+                d, u.id, "stars", int(args[0]), bot=True, chat=True, intent=intent
+            )
             return result["ref"]
         title = "Telegram Stars"
         text = f"1 ⭐ = {rub(STAR_KOPECKS)}\n\nВыберите пакет. После подтверждения Telegram сумма поступит на ваш баланс в рублях."
@@ -246,7 +248,7 @@ async def screen(d, u, p, args):
             text = f"Зачислим {n} ₽. Администратор подготовит счёт. Оплачивайте только после проверки суммы и валюты."
             buttons.append([primary("Запросить счёт", f"requestcrypto:{n}")])
         elif p == "requestcrypto":
-            i = await request_topup(d, u.id, n * 100, "crypto")
+            i = await request_topup(d, u.id, n * 100, "crypto", intent)
             return await screen(d, u, "sbpinfo", [str(i)])
         elif p == "sbprub":
             require(await operators(d, u.id), "СБП недоступна")
@@ -255,14 +257,16 @@ async def screen(d, u, p, args):
             text = f"Сумма {n} ₽. Администратор пришлёт ссылку на оплату в эту карточку. После перевода дождитесь проверки."
             buttons.append([primary("Создать заявку", f"sbpcreate:{n}")])
         elif p == "sbpcreate":
-            i = await request_topup(d, u.id, n * 100, "sbp_link")
+            i = await request_topup(d, u.id, n * 100, "sbp_link", intent)
             return await screen(d, u, "sbpinfo", [str(i)])
         else:
             method = GATES[p]
             require(len(args) in (1, 2))
             section = "crypto" if method != "lave" else "card"
             quote = args[1] if len(args) == 2 else ""
-            v = await funding(d, u.id, method, n * 100, quote=quote, chat=True)
+            v = await funding(
+                d, u.id, method, n * 100, quote=quote, chat=True, intent=intent
+            )
             if "ref" in v:
                 return v["ref"]
             title = NAMES[method]

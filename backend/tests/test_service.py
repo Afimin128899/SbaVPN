@@ -3112,3 +3112,55 @@ async def test_ton_coefficient_and_fallback(monkeypatch):
     await cache.delete("ton:per-usd")
     monkeypatch.setenv("TON_LIVE_ONLY", "0")
     assert str(await coefficient("ton")) == "0.1"
+
+
+async def test_finish_specific_deposit(monkeypatch):
+    from backend.automatic import execute
+    from backend.schema import topups
+    from backend.wallet import balance, credit_topup
+
+    async with db.begin() as d:
+        u = await chat_payments(d, monkeypatch)
+        role = await add(d, roles, role="owner")
+        await add(d, admins, uid=1, role_id=role, password="x", otp="x")
+        screen = await page(d, u, "plan:1")
+        for _ in range(3):
+            screen = await page(d, u, callback(screen[2], "finish"))
+        req = await one(d, topups, topups.c.uid == u.id)
+        await credit_topup(d, u.id, 1000, "sbp:other")
+        assert not await count(d, jobs, jobs.c.kind == "finish_purchase")
+        await credit_topup(d, u.id, req.amount, "sbp:" + req.ref)
+        j = await one(d, jobs, jobs.c.kind == "finish_purchase")
+        await execute(d, j)
+        await execute(d, j)
+        assert await balance(d, u.id) == 1000
+        assert await count(d, payments) == 1
+
+
+@pytest.mark.parametrize("change", [True, False])
+async def test_renew_authorization(monkeypatch, change):
+    from backend.automatic import configure, execute
+    from backend.schema import wallet_entries
+    from backend.wallet import balance
+
+    async with db.begin() as d:
+        u = await chat_payments(d, monkeypatch)
+        sid = await add(
+            d, subs, uid=u.id, tid=1, remote="sub", status="active", end=now() + 1800
+        )
+        await add(d, wallet_entries, uid=u.id, amount=50000, ref="sbp:fixture")
+        await configure(d, u.id, sid, 13000, 1)
+        if change:
+            await edit(d, tariffs, 1, prices={"wallet": 14000})
+    await schedule()
+    async with db.begin() as d:
+        monkeypatch.setattr(
+            hexapi,
+            "info",
+            AsyncMock(
+                return_value=dict(plan_uuid="plan", status="active", is_trial=False)
+            ),
+        )
+        monkeypatch.setattr(hexapi, "quote", AsyncMock(return_value=100))
+        await execute(d, await one(d, jobs, jobs.c.kind == "auto_renew"))
+        assert await balance(d, u.id) == (50000 if change else 37000)

@@ -71,6 +71,23 @@ const titles = {
   order: "Заказ",
   login: "Вход",
 };
+function detectOS() {
+  const a = navigator.userAgent;
+  return /Android TV|SmartTV|BRAVIA|AFT|GoogleTV/i.test(a)
+    ? "Android TV"
+    : /Android/i.test(a)
+      ? "Android"
+      : /iPhone|iPad|iPod/i.test(a) ||
+          (/Macintosh/.test(a) && navigator.maxTouchPoints > 1)
+        ? "iOS"
+        : /Windows/.test(a)
+          ? "Windows"
+          : /Mac/.test(a)
+            ? "macOS"
+            : /Linux/.test(a)
+              ? "Linux"
+              : "Android";
+}
 const devices = ["Android", "iOS", "Windows", "macOS", "Linux", "Android TV"];
 const hash = () => {
   const key = location.hash.slice(1).split(/[?&]/)[0];
@@ -289,6 +306,13 @@ function Wallet({
   const pending = me.topups.find((t) => t.status === "pending");
   return (
     <section className="wallet">
+      {me.finish && (
+        <p>
+          После зачисления автоматически спишем {money(me.finish.amount, "RUB")}{" "}
+          за «{me.finish.name}». Остаток сохранится на балансе.{" "}
+          <button onClick={me.cancelFinish}>Только пополнить</button>
+        </p>
+      )}
       <small>БАЛАНС</small>
       <h2>{(w.kopecks / 100).toLocaleString("ru")} ₽</h2>
       <button onClick={reload}>Обновить данные</button>
@@ -307,6 +331,7 @@ function Wallet({
               setError("");
               try {
                 const response = await api("funding", {
+                  intent: me.finish?.intent || "",
                   rub: Number(rub),
                   method: provider,
                   quote: bill?.quote || "",
@@ -460,7 +485,10 @@ function Wallet({
                   return alert(`Введите от ${w.minimum || 10} до 100 000 ₽`);
                 setSending(true);
                 try {
-                  await api("topups", { amount });
+                  await api("topups", {
+                    amount,
+                    intent: me.finish?.intent || "",
+                  });
                   await reload();
                 } finally {
                   setSending(false);
@@ -717,6 +745,11 @@ function ConnectApps({ link }) {
         >
           <Copy /> Скопировать ссылку
         </button>
+        {app === "Happ" && (
+          <a className="connect-install" href={"happ://add/" + link}>
+            Добавить в Happ <ArrowUpRight />
+          </a>
+        )}
         {app === "INCY" && (
           <a className="connect-install" href={`incy://import/${link}`}>
             Открыть в INCY <ArrowUpRight />
@@ -870,6 +903,10 @@ function Referral({ me, reload, go, copy }) {
 }
 
 function App() {
+  const [finish, setFinish] = useState<any>(null);
+  useEffect(() => {
+    if (location.hash !== "#profile") setFinish(null);
+  }, [location.hash]);
   const [suggested, suggest] = useState<number>();
   const [duration, Duration] = useState(0),
     [seats, Seats] = useState(0),
@@ -887,7 +924,7 @@ function App() {
     [code, K] = useState(""),
     [quote, Q] = useState<any>(),
     [order, S] = useState<any>(),
-    [device, V] = useState(devices[0]),
+    [device, V] = useState(detectOS),
     [network, N] = useState<any>(),
     [deviceRefresh, setDeviceRefresh] = useState<Record<number, number>>({}),
     [method, F] = useState("");
@@ -1501,6 +1538,48 @@ function App() {
                     Продлить
                   </button>
                 )}
+              {(() => {
+                const t = plans.find((x) => x.id === s.tid),
+                  limit = Math.floor(
+                    ((t?.prices.wallet || 0) * (100 - (t?.discount || 0))) /
+                      100,
+                  );
+                if (
+                  !s.auto_limit &&
+                  (!limit || !s.days || s.trial || !s.link || !me.can_pay)
+                )
+                  return null;
+                return (
+                  <button
+                    onClick={async () => {
+                      if (
+                        !s.auto_limit &&
+                        !confirm(
+                          "В последний час каждого срока с баланса будет списано до " +
+                            money(limit, "RUB") +
+                            " за " +
+                            s.days +
+                            " дн. Отключить можно здесь. Включить автопродление?",
+                        )
+                      )
+                        return;
+                      try {
+                        await api("auto-renew/" + s.id, {
+                          limit: s.auto_limit ? 0 : limit,
+                          tid: s.tid,
+                        });
+                        await reload();
+                      } catch (e) {
+                        E(e.message);
+                      }
+                    }}
+                  >
+                    {s.auto_limit
+                      ? "Отключить автопродление"
+                      : "Включить автопродление"}
+                  </button>
+                );
+              })()}
               <button onClick={() => run("sync")}>Обновить</button>
               {!mini && <a href="#connect">Инструкция</a>}
             </div>
@@ -1645,6 +1724,19 @@ function App() {
               }
             }}
           >
+            {quote?.intent && (
+              <button
+                type="button"
+                className="primary"
+                onClick={() => {
+                  setFinish({ ...quote, name: choice.name });
+                  suggest(quote.rub);
+                  go("profile");
+                }}
+              >
+                Пополнить на {quote.rub} ₽ и купить
+              </button>
+            )}
             {mini ? (
               <>
                 {choice.prices.wallet && !choice.trial && (
@@ -1816,7 +1908,12 @@ function App() {
           return (
             <MiniProfile me={me}>
               <Wallet
-                me={{ ...me, suggested }}
+                me={{
+                  ...me,
+                  suggested,
+                  finish,
+                  cancelFinish: () => setFinish(null),
+                }}
                 reload={reload}
                 openOrder={(o) => {
                   S(o);
@@ -1832,7 +1929,12 @@ function App() {
             </small>
             <h2>{me.user.name}</h2>
             <Wallet
-              me={me}
+              me={{
+                ...me,
+                suggested,
+                finish,
+                cancelFinish: () => setFinish(null),
+              }}
               reload={reload}
               openOrder={(o) => {
                 S(o);

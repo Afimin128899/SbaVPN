@@ -44,7 +44,7 @@ details{margin-top:20px}
 code{display:block;overflow-wrap:anywhere;user-select:all;line-height:1.5;margin:12px 0}
 footer{text-align:center;margin-top:22px}
 @media(max-width:700px){main{padding-top:16px}header{margin-bottom:16px}section,.plan{padding:21px;border-radius:20px}.grid{grid-template-columns:1fr}nav a{flex:auto;font-size:14px;padding:12px}dl{gap:14px 22px}.wave{opacity:.42}.qr img{width:186px}}
-</style>
+select{color-scheme:dark;background:#222;color:white;width:100%;padding:12px;border:1px solid #444;border-radius:12px;font:inherit;margin-top:16px}h3{margin:22px 0 6px;font-size:17px}#copy{margin-top:8px}#download{border:1px solid #444}</style>
 </head>
 <body>
 <main>
@@ -58,15 +58,17 @@ footer{text-align:center;margin-top:22px}
 </div>
 <div class="grid">
 <section>
-<h2>Подключить VPN</h2>
+<h2>Установка</h2>
+<select id="os" aria-label="Устройство" style="color-scheme:dark"><option>Android</option><option>iOS</option><option>Windows</option><option>macOS</option><option>Linux</option><option>Android TV</option></select>
+<h3>01 · Установите приложение</h3><p id="install"></p><a id="download" href="https://www.happ.su/" rel="noreferrer">Скачать Happ</a><h3>02 · Добавьте подписку</h3>
 <div class="apps" role="group" aria-label="Приложение">
 <button aria-pressed="true">Happ</button><button aria-pressed="false">INCY</button><button aria-pressed="false">v2RayTun</button>
 </div>
-<p id="guide">Скопируйте ссылку. В Happ нажмите «+», добавьте подписку из буфера обмена и включите VPN.</p>
-<button class="primary" id="copy" aria-live="polite">Скопировать для Happ</button>
+<p id="guide">Нажмите «Добавить в Happ». Если приложение не открылось, скопируйте ссылку. В Happ нажмите «+», добавьте подписку из буфера обмена и включите VPN.</p>
+<a class="primary" href="happ://add/__LINK__">Добавить в Happ</a><button id="copy" aria-live="polite">Скопировать для Happ</button>
 <a class="primary" hidden href="incy://import/__LINK__">Открыть в INCY</a>
 <a class="primary" hidden href="v2raytun://import/__LINK__">Открыть в v2RayTun</a>
-<details><summary>Показать ссылку для ручного ввода</summary><code aria-label="Личная ссылка подписки">__LINK__</code></details>
+<details><summary>Показать ссылку для ручного ввода</summary><code aria-label="Личная ссылка подписки">__LINK__</code></details><h3>03 · Подключитесь</h3><p>Выберите сервер и нажмите кнопку подключения. Подтвердите разрешение на VPN, если система его запросит.</p>
 </section>
 <section class="qr"><h2>Другое устройство</h2>
 <img alt="QR-код для импорта подписки" src="data:image/png;base64,__QR__">
@@ -76,9 +78,21 @@ footer{text-align:center;margin-top:22px}
 <footer><small>Ссылка и QR-код дают доступ к вашей подписке. Не пересылайте их другим людям.</small></footer>
 </main>
 <script nonce="__NONCE__">
+function detectOS(){
+ const a=navigator.userAgent
+ return /Android TV|SmartTV|BRAVIA|AFT|GoogleTV/i.test(a)?"Android TV":/Android/i.test(a)?"Android":/iPhone|iPad|iPod/i.test(a)||(/Macintosh/.test(a)&&navigator.maxTouchPoints>1)?"iOS":/Windows/.test(a)?"Windows":/Mac/.test(a)?"macOS":/Linux/.test(a)?"Linux":"Android"
+}
+const os=document.querySelector('#os'),download=document.querySelector('#download')
+os.value=detectOS()
+os.onchange=()=>document.querySelector('#install').textContent=({Android:"Установите Happ из Google Play.",iOS:"Установите Happ из App Store.",Windows:"Скачайте установщик для Windows и запустите его.",macOS:"Установите Happ для macOS и разрешите сетевое расширение.",Linux:"Выберите пакет Happ для вашего дистрибутива и установите его.","Android TV":"Установите Happ на телевизор и телефон. Добавьте подписку на телефоне. В одной сети отсканируйте в Happ код с экрана телевизора."})[os.value]
+os.onchange()
 const button=document.querySelector('#copy'),guide=document.querySelector('#guide'),happ=guide.textContent;
 const tabs=document.querySelectorAll('.apps button');
 tabs.forEach((tab,i)=>tab.onclick=()=>{
+ download.hidden=i===2
+ download.href=i===1?'https://github.com/INCY-DEV/incy-platforms':'https://www.happ.su/'
+ download.textContent='Скачать '+tab.textContent
+ document.querySelector('#install').hidden=i!==0
  tabs.forEach(b=>b.setAttribute('aria-pressed',String(b===tab)));
  document.querySelectorAll('section .primary').forEach((el,j)=>el.hidden=i!==j);
  guide.textContent=i?'Откройте '+tab.textContent+', подтвердите импорт подписки и включите VPN. Если приложение не открылось, добавьте ссылку вручную.':happ;

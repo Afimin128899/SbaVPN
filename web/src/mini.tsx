@@ -256,7 +256,8 @@ export function MiniHome({
   pick: PickPlan;
   connect: (sid: number) => void;
 }) {
-  const current = active[0];
+  const [selected, select] = useState(0);
+  const current = active.find((x) => x.id === selected) || active[0];
   const trial = plans.find((t) => t.trial);
   const expired = me.subscriptions.length > 0;
   return (
@@ -269,7 +270,27 @@ export function MiniHome({
               Подписка активна
               <ChevronRight />
             </a>
+            {active.length > 1 && (
+              <div className="row">
+                {active.map((x) => (
+                  <button
+                    key={x.id}
+                    aria-pressed={x.id === current.id}
+                    onClick={() => select(x.id)}
+                  >
+                    №{x.id}
+                  </button>
+                ))}
+              </div>
+            )}
             <h2>{current.name}</h2>
+            <div className="account-strip">
+              <Silver name="wallet" />
+              <a href="#profile">
+                Баланс · {(me.wallet.kopecks / 100).toLocaleString("ru")} ₽
+              </a>
+              <ChevronRight />
+            </div>
             <div className="mini-stats">
               <div>
                 <span>Срок действия</span>
@@ -284,7 +305,10 @@ export function MiniHome({
               {!!current.traffic && (
                 <div>
                   <span>Белые списки</span>
-                  <strong>{trafficText(current.traffic)}</strong>
+                  <strong>
+                    {trafficText(Math.max(0, current.traffic - current.used))}{" "}
+                    из {trafficText(current.traffic)}
+                  </strong>
                 </div>
               )}
             </div>

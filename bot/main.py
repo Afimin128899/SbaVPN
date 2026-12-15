@@ -203,6 +203,57 @@ async def page(d, u, key):
         if isinstance(result, str):
             return await page(d, u, "order:" + result)
         title, text, buttons, back, p = result
+    elif p == "finish":
+        from uuid import uuid4
+
+        from backend.automatic import read_offer
+
+        token = args[0]
+        if len(args) > 1:
+            raw = await cache.get("step:" + args[1])
+            require(raw, "Время оплаты истекло. Откройте тариф заново.")
+            expected, key = json.loads(raw)
+            require(expected == token)
+        data = await read_offer(u.id, token)
+        if len(args) == 1:
+            key = f"sum:{data['rub']}"
+        action, *values = key.split(":")
+        result = await rubles.screen(d, u, action, values, token)
+        if isinstance(result, str):
+            return await page(d, u, "order:" + result)
+        title, text, buttons, back, p = result
+        if p not in ("sbp", "crypto") or action not in ("sbpcreate", "requestcrypto"):
+            text += f"\n\nПосле зачисления автоматически спишем {rubles.rub(data['amount'])} за выбранную подписку. Остаток сохранится на балансе."
+            for line in buttons:
+                for b in line:
+                    if b.callback_data and b.callback_data.split(":")[0] in (
+                        *rubles.GATES,
+                        "manual",
+                        "requestcrypto",
+                        "sbprub",
+                        "sbpcreate",
+                        "starpack",
+                    ):
+                        step = uuid4().hex[:20]
+                        await cache.set(
+                            "step:" + step, json.dumps([token, b.callback_data]), ex=600
+                        )
+                        b.callback_data = f"finish:{token}:{step}"
+            back = f"plan:{data['tid']}:{data['renew'] or 0}"
+    elif p in ("renewset", "renewask"):
+        from backend.automatic import configure, price
+
+        s = await owned(d, u.id, int(args[0]))
+        if p == "renewset":
+            require(args[1] == "0" or await rubles.enabled(d))
+            await configure(d, u.id, s.id, int(args[1]), int(args[2]))
+            return await page(d, u, f"sub:{s.id}")
+        t = await one(d, tariffs, tariffs.c.id == s.tid)
+        title = "Автопродление"
+        text = f"«{t.name}» · {t.days} дн.\nВ последний час каждого срока спишем с вашего баланса до {rubles.rub(price(t))}. Если средств не хватит или цена вырастет, автопродление отключится. Отключить его можно в карточке подписки."
+        row(rubles.primary("Согласен, включить", f"renewset:{s.id}:{price(t)}:{t.id}"))
+        back = f"sub:{s.id}"
+        p = "renew"
     elif p == "rubpay":
         require(
             await rubles.enabled(d)
@@ -436,6 +487,20 @@ async def page(d, u, key):
                 row(B(text="Скопировать ссылку", copy_text=CopyTextButton(text=link)))
             if branded:
                 row(B(text="Страница подключения · QR", url=branded))
+        if s.renew_terms:
+            text += f"\nАвтопродление · до {rubles.rub(s.renew_terms['limit'])}"
+            row(button("Отключить автопродление", f"renewset:{s.id}:0:{s.tid}"))
+        elif (
+            t.enabled
+            and t.days
+            and not t.trial
+            and s.status == "active"
+            and not s.transition
+            and s.end > now()
+            and t.prices.get("wallet")
+            and await methods(d, "rub_chat")
+        ):
+            row(button("Включить автопродление", f"renewask:{s.id}"))
         if t.days and not t.trial and not s.transition and s.status != "frozen":
             row(button("Продлить", f"plan:{t.id}:{s.id}"))
         if (
@@ -571,6 +636,13 @@ async def page(d, u, key):
             short = total - (await summary(d, u.id))["kopecks"]
             if short > 0:
                 text += f"\nНе хватает {rubles.rub(short)}"
+                if v.get("intent"):
+                    row(
+                        rubles.primary(
+                            f"Пополнить на {v['rub']} ₽ и купить",
+                            "finish:" + v["intent"],
+                        )
+                    )
                 row(await rubles.shortfall(d, short))
             else:
                 row(
@@ -1087,7 +1159,7 @@ async def click(q: CallbackQuery):
         await route(q.message, q.from_user, q.data or "menu", True)
 
 
-VERSION = "0.9.15"
+VERSION = "0.9.16"
 
 
 def is_admin(m):

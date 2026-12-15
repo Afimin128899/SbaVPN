@@ -87,6 +87,8 @@ async def deliver(d, bot, j):
         kind, _, ref = obj.key.partition(":")
         actions = {
             "fund": ("Мой баланс", "balance"),
+            "skip": ("Мои подписки", "subscriptions"),
+            "renewed": ("Мои подписки", "subscriptions"),
             "welcome": ("Мой баланс", "balance"),
             "sbp-result": ("Мой баланс", "balance"),
             "manual-ready": ("Открыть заявку", "sbpinfo:" + ref),
@@ -214,7 +216,16 @@ async def deliver(d, bot, j):
                 "Пробный период" if t.trial else f"Подписка «{t.name}»",
                 can_renew=bool(can_renew),
             )
-            if s.transition:
+            from backend.automatic import price, trial_offer
+
+            offer = await trial_offer(d, u, s) if t.trial and s.end <= now() else None
+            if offer:
+                message = f"{u.name[:35]}, пробный период завершён.\n\nДля вас подобрали «{offer.name}» на {offer.days} дн. · до {offer.devices} устр. · {display(price(offer), None)}.\nСписание только после вашего подтверждения."
+                label, target = "Посмотреть тариф", f"plan:{offer.id}"
+            elif s.renew_terms and s.end > now():
+                message = f"До {date_for_renew(s.end)} действует «{t.name}». Включено автопродление с баланса до {display(s.renew_terms['limit'], None)}. Проверьте остаток средств."
+                label, target = "Управлять подпиской", f"sub:{s.id}"
+            elif s.transition:
                 label, target = "Завершить подключение", f"sub:{s.id}"
             elif can_renew:
                 label, target = "Продлить подписку", f"plan:{s.tid}:{s.id}"
@@ -296,6 +307,10 @@ async def deliver(d, bot, j):
 
 async def work(d, j, bot):
     k, i = j.kind, j.target
+    if k in ("finish_purchase", "auto_renew"):
+        from backend.automatic import execute
+
+        return await execute(d, j)
     if k in ("notify", "ad"):
         return await deliver(d, bot, j)
     if k == "traffic":
@@ -496,6 +511,12 @@ async def tick(bot):
         return True
 
 
+def date_for_renew(end):
+    return datetime.fromtimestamp(end, timezone(timedelta(hours=3))).strftime(
+        "%d.%m.%Y %H:%M МСК"
+    )
+
+
 def reminder_text(end, current, name="Подписка", *, can_renew=True):
     date = datetime.fromtimestamp(end, timezone(timedelta(hours=3))).strftime(
         "%d.%m.%Y в %H:%M"
@@ -609,7 +630,16 @@ async def schedule():
                 )
             )
         ).mappings():
-            await remind(d, s.id, s.uid, s.end, s.created, n)
+            if s.renew_terms and n - 3600 < s.end <= n + 3600:
+                await enqueue(
+                    d,
+                    "auto_renew",
+                    s.id,
+                    f"auto:{s.id}:{s.end}:{s.renew_terms['accepted']}",
+                )
+            await remind(
+                d, s.id, s.uid, s.end, s.created, n, confirmed_expired=s.end <= n
+            )
         for b in (
             await d.execute(
                 select(casts).where(

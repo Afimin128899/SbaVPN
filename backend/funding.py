@@ -89,7 +89,7 @@ async def funding_options(d):
     return [m for m in enabled if await coefficient(m)]
 
 
-async def funding(d, uid, method, value, *, bot=False, quote="", chat=False):
+async def funding(d, uid, method, value, *, bot=False, quote="", chat=False, intent=""):
     from .sales import methods
     from .wallet import minimum_rub
 
@@ -167,7 +167,9 @@ async def funding(d, uid, method, value, *, bot=False, quote="", chat=False):
             "Курс изменился или расчёт устарел. Проверьте сумму заново.",
             409,
         )
-        ref = str(UUID(hex=digest(f"fund-order:{uid}:{quote}")[:32], version=4))
+        ref = str(
+            UUID(hex=digest(f"fund-order:{uid}:{quote}" + intent)[:32], version=4)
+        )
         if await one(d, orders, orders.c.uid == uid, orders.c.ref == ref):
             return {"ref": ref}
     previous = await one(
@@ -177,6 +179,9 @@ async def funding(d, uid, method, value, *, bot=False, quote="", chat=False):
         orders.c.tid.is_(None),
         orders.c.method == method,
         orders.c.amount == total,
+        orders.c.snapshot["intent"].as_string() == intent
+        if intent
+        else orders.c.snapshot["intent"].as_string().is_(None),
         orders.c.snapshot["deposit"].as_integer() == value,
         orders.c.status == "pending",
         orders.c.expires > now(),
@@ -199,8 +204,18 @@ async def funding(d, uid, method, value, *, bot=False, quote="", chat=False):
         currency=currencies[method],
         status="pending",
         expires=now() + 1800,
-        snapshot={"deposit": value, "name": title, "chat": chat, **rate_info},
+        snapshot={
+            **({"intent": intent} if intent else {}),
+            "deposit": value,
+            "name": title,
+            "chat": chat,
+            **rate_info,
+        },
     )
+    if intent:
+        from .automatic import bind
+
+        await bind(d, uid, intent, "fund:" + ref)
     await add(d, events, oid=oid, event="created")
     await enqueue(d, "invoice", oid)
     return {"ref": ref}

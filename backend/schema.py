@@ -103,6 +103,7 @@ subs = table(
     fk("uid"),
     fk("tid", "tariffs"),
     c("remote", unique=True),
+    c("renew_terms", JSON, dict, server_default="{}"),
     c("status", index=True),
     c("end", BigInteger, index=True),
     field("link"),
@@ -323,4 +324,13 @@ refund_receipts = table(
     fk("oid", "orders"),
     c("reference", unique=True),
     UniqueConstraint("oid"),
+)
+
+purchases_after_topup = table(
+    "purchases_after_topup",
+    fk("uid"),
+    c("source", unique=True),
+    c("consent", unique=True),
+    obj("terms"),
+    field("status"),
 )

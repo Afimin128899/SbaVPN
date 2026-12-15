@@ -280,6 +280,12 @@ async def checkout(
                 currency=previous.currency,
                 extra=previous.snapshot["extra"],
             )
+    if s and not preview:
+        require(
+            not await one(d, orders, orders.c.renew == s.id, orders.c.status == "paid"),
+            "Продление уже выполняется",
+            409,
+        )
     if t.trial:
         require(tid not in await used_trials(d, uid), "Пробный период уже использован")
     if not t.days and not manual:
@@ -362,7 +368,12 @@ async def checkout(
         require(10 <= price <= 1000000, "Для Lave Pay допустимо от 0,10 до 10 000 USD")
     if preview:
         expiry = now() + 600
-        return dict(result, quote=f"{expiry}.{sign(expiry)}")
+        answer = dict(result, quote=f"{expiry}.{sign(expiry)}")
+        if method == "wallet" and price:
+            from .automatic import offer
+
+            answer.update(await offer(d, uid, tid, renew, code, channel, answer))
+        return answer
     if quote is not None:
         stamp, _, signature = quote.partition(".")
         require(

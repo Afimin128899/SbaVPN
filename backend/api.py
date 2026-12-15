@@ -167,6 +167,7 @@ async def profile(d, u):
             subs.c.devices,
             subs.c.used,
             subs.c.traffic_cap,
+            subs.c.renew_terms,
             subs.c.link,
             subs.c.transition,
             tariffs.c.name,
@@ -180,6 +181,7 @@ async def profile(d, u):
         .limit(100),
     )
     for s in plans:
+        s["auto_limit"] = s.pop("renew_terms").get("limit", 0)
         s["traffic"] = s.pop("traffic_cap") or s["traffic"]
         s["link"] = (
             connect_url(s["id"], s["link"]) or reveal(s["link"])
@@ -287,7 +289,24 @@ async def prefs(alerts: bool, marketing: bool, d=D, u=U):
     await edit(d, users, u.id, alerts=alerts, marketing=marketing)
 
 
+class RenewConsent(BaseModel):
+    limit: int = Field(strict=True, ge=0, le=100000000)
+    tid: int
+
+
+@app.post("/api/auto-renew/{sid}")
+async def auto_renew(sid: int, b: RenewConsent, d=D, u=U):
+    from .automatic import configure
+
+    require(
+        u.channel in ("site", "mini")
+        and (not b.limit or u.channel == "site" or await methods(d, "rub_chat"))
+    )
+    return await configure(d, u.id, sid, b.limit, b.tid)
+
+
 class Topup(BaseModel):
+    intent: str = Field("", max_length=32)
     amount: int = Field(strict=True, ge=100, le=10000000)
 
 
@@ -298,7 +317,7 @@ async def create_topup(b: Topup, d=D, u=U):
         "Пополнение отключено",
         403,
     )
-    return {"id": await request_topup(d, u.id, b.amount, "sbp_link")}
+    return {"id": await request_topup(d, u.id, b.amount, "sbp_link", b.intent)}
 
 
 @app.post("/api/topups/{i}/cancel")
@@ -324,6 +343,7 @@ async def buy_traffic(quote: str, d=D, u=U):
 
 
 class Funding(BaseModel):
+    intent: str = Field("", max_length=32)
     rub: int = Field(strict=True, ge=10, le=100000)
     method: str = Field(max_length=16)
     quote: str = Field("", max_length=64)
@@ -344,8 +364,8 @@ async def fund(b: Funding, d=D, u=U):
                 amount=n, currency="XTR", deposit=n * STAR_KOPECKS, quote=str(n)
             )
         require(b.quote == str(n))
-        return await funding(d, u.id, "stars", n, bot=True, chat=True)
-    return await funding(d, u.id, b.method, b.rub * 100, quote=b.quote)
+        return await funding(d, u.id, "stars", n, bot=True, chat=True, intent=b.intent)
+    return await funding(d, u.id, b.method, b.rub * 100, quote=b.quote, intent=b.intent)
 
 
 class Buy(BaseModel):

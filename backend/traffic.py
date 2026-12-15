@@ -239,7 +239,9 @@ async def issue(d, i):
         )
         await edit(d, sales, i, status="issued", cost=v["charged_minor"], settled=now())
         if o.upgrade_tid:
-            await edit(d, subs, s.id, tid=o.upgrade_tid, **subvalues(sub))
+            await edit(
+                d, subs, s.id, tid=o.upgrade_tid, renew_terms={}, **subvalues(sub)
+            )
         elif sub.get("traffic_limit_bytes"):
             await edit(d, subs, s.id, traffic_cap=sub["traffic_limit_bytes"])
         await enqueue(d, "sync", s.id, "pack-sync:" + o.ref)
