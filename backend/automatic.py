@@ -13,6 +13,9 @@ from .schema import orders, subs, tariffs, users
 from .schema import purchases_after_topup as pending
 from .wallet import balance, display, minimum_rub
 
+RENEW_LEAD = 3600
+RENEW_GRACE = 3600
+
 
 def terms(t):
     return dict(
@@ -25,13 +28,16 @@ def price(t):
 
 
 async def configure(d, uid, sid, limit, tid):
-    await one(d, users, users.c.id == uid, lock=True)
+    user = await one(d, users, users.c.id == uid, lock=True)
     s = await owned(d, uid, sid, True)
     data = {}
     if limit:
         t = await one(d, tariffs, tariffs.c.id == s.tid)
         require(
-            tid == t.id
+            user
+            and not user.blocked
+            and t
+            and tid == t.id
             and t.enabled
             and not t.trial
             and t.days
@@ -80,20 +86,25 @@ async def read_offer(uid, token):
     return data
 
 
-async def bind(d, uid, token, source):
+async def binding(d, uid, token):
+    if token:
+        return await one(d, pending, pending.c.uid == uid, pending.c.consent == token)
+
+
+async def bind(d, uid, token, source, deposit, *, star_kopecks=0):
+    # The caller locks users first, then binds one consent to one immutable invoice.
     if not token:
         return
-    data = await read_offer(uid, token)
-    previous = await one(d, pending, pending.c.source == source)
+    previous = await binding(d, uid, token)
     if previous:
-        require(
-            previous.uid == uid and previous.consent == token,
-            "У этого счёта уже есть заказ",
-        )
+        require(previous.source == source, "Для этого заказа уже выставлен счёт", 409)
         return
+    data = await read_offer(uid, token)
+    expected = data["rub"] * 100
+    if star_kopecks:
+        expected = (expected + star_kopecks - 1) // star_kopecks * star_kopecks
     require(
-        not await one(d, pending, pending.c.consent == token),
-        "Вы уже выбрали способ оплаты для этого заказа",
+        deposit == expected, "Сумма пополнения изменилась. Откройте расчёт заново.", 409
     )
     await add(
         d, pending, uid=uid, consent=token, source=source, terms=data, status="waiting"
@@ -123,10 +134,11 @@ async def execute(d, j):
             return
         uid = sub.uid
     else:
-        p = await one(d, pending, pending.c.id == j.target, lock=True)
+        p = await one(d, pending, pending.c.id == j.target)
         if not p or p.status != "queued":
             return
         uid = p.uid
+    # Match the funding/binding lock order. Re-read state after acquiring the lock.
     user = await one(d, users, users.c.id == uid, lock=True)
     if auto:
         s = await owned(d, uid, j.target, True)
@@ -135,31 +147,44 @@ async def execute(d, j):
             not a
             or j.key != f"auto:{s.id}:{s.end}:{a['accepted']}"
             or s.status not in ("active", "expired")
-            or s.end < now() - 3600
-            or s.end > now() + 3600
+            or s.end <= now() - RENEW_GRACE
+            or s.end > now() + RENEW_LEAD
         ):
             return
         tid, renew, code, channel = a["tid"], s.id, "", "site"
     else:
+        p = await one(d, pending, pending.c.id == j.target, lock=True)
+        if not p or p.status != "queued":
+            return
         a = p.terms
         tid, renew, code, channel = a["tid"], a["renew"], a["code"], a["channel"]
     try:
         # A failed checkout must leave the already committed deposit intact.
         async with d.begin_nested():
-            require(not user.blocked and (auto or now() - p.created <= 86400))
+            require(user and not user.blocked and (auto or now() - p.created <= 86400))
             t = await one(d, tariffs, tariffs.c.id == tid, lock=True)
             require(t and not t.trial and all(a[k] == v for k, v in terms(t).items()))
             if renew:
                 s = await owned(d, uid, renew, True)
                 require(auto or s.end == a["end"])
-                require(
-                    not await one(
-                        d,
-                        orders,
-                        orders.c.renew == renew,
-                        orders.c.status.in_(["pending", "paid"]),
-                    )
+                if auto and await one(
+                    d,
+                    orders,
+                    orders.c.renew == renew,
+                    orders.c.snapshot["automation_key"].as_string() == j.key,
+                ):
+                    # The prior checkout committed; never debit this term again on replay.
+                    return
+                current_order = await one(
+                    d,
+                    orders,
+                    orders.c.renew == renew,
+                    orders.c.status.in_(["pending", "paid"]),
                 )
+                if current_order and auto:
+                    # A manual renewal already in flight must settle first.
+                    raise ProviderError("renewal_in_progress", 120)
+                require(not current_order)
             else:
                 require(
                     not await one(
@@ -179,15 +204,48 @@ async def execute(d, j):
                 if auto
                 else v["amount"] == a["amount"] and v["extra"] == a["extra"]
             )
-            require(await balance(d, uid) >= v["amount"])
+            enough = await balance(d, uid) >= v["amount"]
+            if auto and not enough and s.end > now():
+                # Allow a last-minute deposit without turning consent off an hour early.
+                raise ProviderError(
+                    "wallet_funding_pending", min(300, s.end - now() + 1)
+                )
+            require(enough)
             await checkout(
-                d, uid, tid, "wallet", channel, code, renew, quote=v["quote"]
+                d,
+                uid,
+                tid,
+                "wallet",
+                channel,
+                code,
+                renew,
+                quote=v["quote"],
+                expected_end=s.end if renew else None,
+                automation_key=j.key,
             )
     except (HTTPException, ProviderError) as exc:
         if (
+            auto
+            and isinstance(exc, ProviderError)
+            and exc.code == "stale_subscription_term"
+        ):
+            await enqueue(d, "sync", s.id, "renew-sync:" + j.key)
+            return
+        retry = {
+            "unavailable",
+            "rate_limited",
+            "upstream_unavailable",
+            "insufficient_balance",
+            "renewal_in_progress",
+            "wallet_funding_pending",
+        }
+        if (
             isinstance(exc, ProviderError)
-            and j.attempts < 3
-            and exc.code in ("unavailable", "rate_limited", "upstream_unavailable")
+            and exc.code in retry
+            and (
+                (auto and now() + exc.delay < s.end + RENEW_GRACE)
+                or (not auto and now() + exc.delay < p.created + 86400)
+            )
         ):
             raise
         if auto:

@@ -56,7 +56,7 @@ from backend.schema import (
     visits,
 )
 from backend.wallet import display, refresh_rate
-from bot import icons
+from bot import icons, presentation
 from bot.storefront import activation
 
 
@@ -134,7 +134,8 @@ async def deliver(d, bot, j):
                     if not await enabled(d):
                         return
                     icons.ids = json.loads(await cache.get(f"icons:{bot.id}") or "{}")
-                    _, caption, buttons = await page(d, u, key)
+                    section, caption, buttons = await page(d, u, key)
+                    caption, buttons, _ = await presentation.customized(d, section, caption, buttons)
 
                     async def update(rows, custom):
                         import re
@@ -150,7 +151,7 @@ async def deliver(d, bot, j):
                         )
 
                     try:
-                        await icons.with_icons(buttons, update)
+                        await icons.with_icons(buttons, update, caption=caption)
                     except TelegramBadRequest as exc:
                         if "not modified" not in exc.message.lower():
                             raise
@@ -545,6 +546,7 @@ async def schedule():
         if not await d.scalar(text("select pg_try_advisory_xact_lock(182902)")):
             return
         n = now()
+        from backend.automatic import RENEW_GRACE, RENEW_LEAD
         from backend.schema import topups
 
         await daily(d, n)
@@ -630,7 +632,7 @@ async def schedule():
                 )
             )
         ).mappings():
-            if s.renew_terms and n - 3600 < s.end <= n + 3600:
+            if s.renew_terms and n - RENEW_GRACE < s.end <= n + RENEW_LEAD:
                 await enqueue(
                     d,
                     "auto_renew",

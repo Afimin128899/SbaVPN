@@ -183,11 +183,10 @@ async def profile(d, u):
     for s in plans:
         s["auto_limit"] = s.pop("renew_terms").get("limit", 0)
         s["traffic"] = s.pop("traffic_cap") or s["traffic"]
-        s["link"] = (
-            connect_url(s["id"], s["link"]) or reveal(s["link"])
-            if not s["transition"] and s["status"] == "active" and s["end"] > now()
-            else ""
-        )
+        encrypted = s.pop("link")
+        can_connect = encrypted and s["status"] == "active" and s["end"] > now()
+        s["connect_page"] = connect_url(s["id"], encrypted) if can_connect else ""
+        s["link"] = (s["connect_page"] or reveal(encrypted)) if can_connect else ""
     requests = await rows(
         d,
         select(

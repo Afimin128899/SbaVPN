@@ -27,6 +27,7 @@ from backend.assets import manifest, root
 from backend.auth import code_for
 from backend.connect import connect_url
 from backend.core import (
+    add,
     cache,
     count,
     db,
@@ -53,12 +54,13 @@ from backend.sales import (
     rub_catalog,
     stars,
     subvalues,
+    trial_consumed,
     used_trials,
 )
-from backend.schema import orders, refs, subs, tariffs, users
+from backend.schema import admins, audit, orders, refs, roles, subs, tariffs, users
 from backend.wallet import display as wallet_amount
 from backend.wallet import summary
-from bot import icons, invites, rubles
+from bot import icons, invites, presentation, rubles
 from bot.storefront import (
     activation,
     details,
@@ -177,8 +179,8 @@ async def page(d, u, key):
         if trial:
             return await page(d, u, f"plan:{trial.id}")
         title = "Пробный период"
-        if await used_trials(d, u.id):
-            text = "Вы уже активировали пробный доступ или ожидаете его выдачи. Откройте подписки для подключения или выберите платный тариф."
+        if await trial_consumed(d, u.id):
+            text = "Вы уже активировали пробный доступ, ожидаете выдачи или пользовались SbaVPN. Пробный доступ только до первого подключения."
             row(button("Мои подписки", "subscriptions"))
         else:
             text = "Сейчас бесплатный пробный период недоступен. Вы можете посмотреть действующие тарифы или обратиться в поддержку."
@@ -478,9 +480,10 @@ async def page(d, u, key):
             bars = round(10 * left / s.traffic_cap)
             text += f"\n{'▰' * bars}{'▱' * (10 - bars)} Осталось {left / 2**30:.2f} ГБ"
         if s.transition:
-            text += "\n\nЗавершите переход на новую сеть. В разделе устройств получите приглашение, импортируйте ссылку в VPN-клиент, обновите профиль и нажмите «Проверить переход»."
-        if s.link and not s.transition and s.status == "active" and s.end > now():
-            text += "\n\nОткройте настройки подключения, выберите Happ или INCY и добавьте подписку. После импорта там же можно посмотреть устройства."
+            text += "\n\nДля перехода на новую сеть обновите профиль по прежней ссылке в VPN-приложении. Затем в «Подключить VPN» нажмите «Проверить переход»."
+        if s.link and s.status == "active" and s.end > now():
+            if not s.transition:
+                text += "\n\nОткройте настройки подключения, выберите Happ, INCY или v2RayTun и добавьте подписку. После импорта там же можно посмотреть устройства."
             branded = connect_url(s.id, s.link)
             link = branded or reveal(s.link)
             if len(link) <= 256:
@@ -992,6 +995,7 @@ async def render(m, u, key, editing):
             u.first_name,
             u.username,
             key[10:] if key.startswith("start ref_") else "",
+            campaign=key[6:] if key.startswith("start ad_") and not editing else "",
         )
         target = re.fullmatch(r"start (renew|packs|sub)_([1-9][0-9]{0,8})", key)
         open_plans = key == "start plans"
@@ -1040,10 +1044,27 @@ async def render(m, u, key, editing):
             if target.split(":")[0] != "customrub":
                 key = target if target.startswith("plan:") else "buy"
         section, text, buttons = await page(d, user, key)
-        file = root / (await manifest(d))[section]
+        # Find the callback before changing its label or moving the row.
+        pending = next(
+            (
+                b.callback_data
+                for row in buttons
+                for b in row
+                if (b.callback_data or "").startswith(("order:", "sbpinfo:"))
+                and b.text == "Обновить статус"
+            ),
+            None,
+        )
+        text, buttons, style = await presentation.customized(d, section, text, buttons)
+        asset, photo_hash, upload = presentation.photo_choice(section, style)
+        file = root / (asset or (await manifest(d))[section])
     if key == "refqr":
         qr = await asyncio.to_thread(invites.qr_image, invites.invitation(user))
-    ck = f"photo:{m.bot.id}:{file.name}:{file.stat().st_mtime_ns}"
+    ck = (
+        f"photo:{m.bot.id}:editor:{photo_hash}"
+        if upload
+        else f"photo:{m.bot.id}:{file.name}:{file.stat().st_mtime_ns}"
+    )
     cached = await cache.get(ck)
     mode = "HTML"
 
@@ -1053,7 +1074,7 @@ async def render(m, u, key, editing):
         for photo in (
             [qr]
             if key == "refqr"
-            else ([cached] if cached else []) + [FSInputFile(file)]
+            else ([cached] if cached else []) + [upload or FSInputFile(file)]
         ):
             try:
                 if message_id:
@@ -1085,21 +1106,11 @@ async def render(m, u, key, editing):
                     continue
                 raise
 
-    r = await icons.with_icons(buttons, send)
+    r = await icons.with_icons(buttons, send, caption=text)
     if isinstance(r, Message):
         message_id = r.message_id
     if key.split(":")[0] == "customrub" and message_id:
         await cache.set(f"amount-msg:{user.id}", message_id, ex=180)
-    pending = next(
-        (
-            b.callback_data
-            for row in buttons
-            for b in row
-            if (b.callback_data or "").startswith(("order:", "sbpinfo:"))
-            and b.text == "Обновить статус"
-        ),
-        None,
-    )
     if pending and message_id:
         await cache.set(f"screen:{user.id}", f"{message_id}|{pending}", ex=86400)
     else:
@@ -1159,7 +1170,7 @@ async def click(q: CallbackQuery):
         await route(q.message, q.from_user, q.data or "menu", True)
 
 
-VERSION = "0.9.16"
+VERSION = "0.9.17"
 
 
 def is_admin(m):
@@ -1168,23 +1179,38 @@ def is_admin(m):
     ).replace(" ", "").split(",")
 
 
+async def bot_owner(d, m):
+    if not is_admin(m):
+        return None
+    return await d.scalar(
+        select(users.c.id)
+        .join(admins, admins.c.uid == users.c.id)
+        .join(roles, roles.c.id == admins.c.role_id)
+        .where(users.c.tg == m.from_user.id, ~users.c.blocked, admins.c.enabled, roles.c.role == "owner")
+    )
+
+
 @dp.message(Command("version"))
 async def version(m: Message):
-    if is_admin(m):
-        await m.answer(
-            f"SbaVPN {VERSION} · Загружено иконок: {len(icons.ids)}/{len(icons.files)}"
-        )
+    async with db.begin() as d:
+        actor = await bot_owner(d, m)
+        if not actor:
+            return
+        await add(d, audit, uid=actor, action="bot_version")
+    await m.answer(
+        f"SbaVPN {VERSION} · Загружено иконок: {len(icons.ids)}/{len(icons.files)}"
+    )
 
 
 @dp.message(Command("icons"))
 async def publish_icons(m: Message):
     if m.chat.type != "private":
         return
-    if not is_admin(m):
-        await m.answer(
-            f"Команда доступна администратору. Ваш Telegram ID {m.from_user.id}. Проверьте ADMIN_IDS в .env и пересоздайте контейнер бота."
-        )
-        return
+    async with db.begin() as d:
+        actor = await bot_owner(d, m)
+        if not actor:
+            return
+        await add(d, audit, uid=actor, action="bot_icons")
     try:
         link = await icons.load_icons(m.bot, m.from_user.id)
     except TelegramAPIError as exc:
@@ -1232,32 +1258,25 @@ async def publish_icons(m: Message):
 
 @dp.message(Command("payments"))
 async def payment_options(m: Message):
-    if is_admin(m):
-        async with db.begin() as d:
-            text = await rubles.diagnostics(d)
-        await m.answer(text, protect_content=True)
+    async with db.begin() as d:
+        actor = await bot_owner(d, m)
+        if not actor:
+            return
+        await add(d, audit, uid=actor, action="bot_payments")
+        text = await rubles.diagnostics(d)
+    await m.answer(text, protect_content=True)
 
 
 @dp.message(Command("bill"))
 async def issue_manual(m: Message):
-    if not is_admin(m):
-        return
-    from backend.wallet import issue_invoice
-
-    try:
-        parts = m.text.split()
-        require(
-            len(parts) == 3 and parts[1].isdigit(),
-            "Используйте /bill номер HTTPS-ссылка",
-        )
-        async with db.begin() as d:
-            actor = await one(d, users, users.c.tg == m.from_user.id)
-            require(actor, "Нет прав", 403)
-            await issue_invoice(d, actor.id, int(parts[1]), parts[2])
-    except HTTPException as e:
-        return await m.answer(e.detail)
+    async with db.begin() as d:
+        actor = await bot_owner(d, m)
+        if not actor:
+            return
+        await add(d, audit, uid=actor, action="bot_bill_redirect")
     await m.answer(
-        "Счёт выдан. После получения перевода подтвердите зачисление в админке."
+        "Откройте «Заявки СБП и крипта» в админке. Выдача счёта требует нового кода 2FA.",
+        protect_content=True,
     )
 
 

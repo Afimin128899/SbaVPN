@@ -36,6 +36,7 @@ from backend.schema import (
     tariffs,
     users,
     uses,
+    wallet_entries,
 )
 
 from .funding import credits
@@ -111,29 +112,30 @@ def claimed_plans(uid):
     )
 
 
-async def used_trials(d, uid):
-    # A previous trial also counts after a supplier catalogue change.
-    taken = await d.scalar(
+async def trial_consumed(d, uid):
+    """Offer the free trial before first VPN access, not after a new plan is published."""
+    if await d.scalar(select(subs.c.id).where(subs.c.uid == uid).limit(1)):
+        return True
+    return bool(await d.scalar(
         select(orders.c.id)
         .where(
             orders.c.uid == uid,
-            orders.c.snapshot["trial"].as_boolean().is_(True),
-            orders.c.status.in_(["paid", "issued"]),
+            orders.c.tid.is_not(None),
+            orders.c.status.in_(("paid", "issued", "refunded")),
         )
         .limit(1)
-    )
-    trial_ids = list(await d.scalars(select(tariffs.c.id).where(tariffs.c.trial)))
-    if not taken:
-        taken = await d.scalar(
-            select(subs.c.id)
-            .where(subs.c.uid == uid, subs.c.tid.in_(trial_ids))
-            .limit(1)
-        )
-    return trial_ids if taken else []
+    ))
+
+
+async def used_trials(d, uid):
+    # Existing clients expect IDs of trial cards to suppress, not an eligibility boolean.
+    if not await trial_consumed(d, uid):
+        return []
+    return list(await d.scalars(select(tariffs.c.id).where(tariffs.c.trial)))
 
 
 async def available_trial(d, uid):
-    if await used_trials(d, uid):
+    if await trial_consumed(d, uid):
         return None
     return (
         await d.execute(
@@ -142,7 +144,8 @@ async def available_trial(d, uid):
                 tariffs.c.enabled,
                 tariffs.c.trial,
                 tariffs.c.cost == 0,
-                tariffs.c.id.not_in(claimed_plans(uid)),
+                tariffs.c.days > 0,
+                tariffs.c.devices > 0,
             )
             .order_by(tariffs.c.position, tariffs.c.id)
             .limit(1)
@@ -240,9 +243,29 @@ async def checkout(
     preview=False,
     manual=False,
     quote=None,
+    expected_end=None,
+    automation_key=None,
 ):
     u = await one(d, users, users.c.id == uid, lock=True)
     require(u and not u.blocked)
+    if channel == "mini" and method == "wallet":
+        channel = "rub_chat"
+    if quote and not preview:
+        # A committed checkout can still be recovered if the tariff, price or term changed.
+        replay_ref = str(
+            UUID(hex=digest(f"order:{uid}:{channel}:{quote}")[:32], version=4)
+        )
+        previous = await one(d, orders, orders.c.uid == uid, orders.c.ref == replay_ref)
+        if previous:
+            require(
+                previous.tid == tid and previous.renew == renew, "Заказ уже создан", 409
+            )
+            return dict(
+                ref=previous.ref,
+                amount=previous.amount,
+                currency=previous.currency,
+                extra=previous.snapshot["extra"],
+            )
     t = await one(d, tariffs, tariffs.c.id == tid, tariffs.c.enabled)
     require(t, "Тариф недоступен")
     s = await owned(d, uid, renew, True) if renew else None
@@ -265,21 +288,6 @@ async def checkout(
             s.tid == tid and t.days > 0 and not t.trial and s.status != "frozen",
             "Продление недоступно",
         )
-    if channel == "mini" and method == "wallet":
-        channel = "rub_chat"
-    if quote and not preview:
-        # Only the original user can retrieve a previously committed order on retry.
-        replay_ref = str(
-            UUID(hex=digest(f"order:{uid}:{channel}:{quote}")[:32], version=4)
-        )
-        previous = await one(d, orders, orders.c.uid == uid, orders.c.ref == replay_ref)
-        if previous:
-            return dict(
-                ref=previous.ref,
-                amount=previous.amount,
-                currency=previous.currency,
-                extra=previous.snapshot["extra"],
-            )
     if s and not preview:
         require(
             not await one(d, orders, orders.c.renew == s.id, orders.c.status == "paid"),
@@ -287,7 +295,11 @@ async def checkout(
             409,
         )
     if t.trial:
-        require(tid not in await used_trials(d, uid), "Пробный период уже использован")
+        require(t.cost == 0 and t.days > 0 and t.devices > 0, "Пробный тариф недоступен")
+        require(
+            not await trial_consumed(d, uid),
+            "Пробный доступ только до первого подключения VPN.",
+        )
     if not t.days and not manual:
         require(
             t.id == await d.scalar(select(lifetime_id())),
@@ -362,6 +374,8 @@ async def checkout(
             result,
             expires,
         ]
+        if s:
+            terms.append(s.end)
         return digest("checkout:" + json.dumps(terms, sort_keys=True))[:24]
 
     if method == "lave" and price:
@@ -407,6 +421,28 @@ async def checkout(
         )
         if pending and not code and not await count(d, uses, uses.c.oid == pending.id):
             return dict(result, ref=pending.ref)
+    if s and not manual:
+        require(
+            not await one(
+                d, orders, orders.c.renew == s.id, orders.c.status == "pending"
+            ),
+            "Продление уже выполняется. Дождитесь окончания оплаты.",
+            409,
+        )
+    if not s and method == "wallet" and price:
+        require(
+            not await one(
+                d,
+                orders,
+                orders.c.uid == uid,
+                orders.c.tid == tid,
+                orders.c.renew.is_(None),
+                orders.c.method == "wallet",
+                orders.c.status == "paid",
+            ),
+            "Заказ этого тарифа уже оплачен. Дождитесь выдачи.",
+            409,
+        )
     if prepaid and price:
         require(
             await credits(d, uid) >= price,
@@ -445,12 +481,21 @@ async def checkout(
     )
     cost = t.cost
     if t.trial:
-        require(plan["available"])
+        require(plan["available"] is True and plan.get("price_minor", 0) == 0)
     else:
         if s:
             current = await hexapi.info(s.remote)
             if current.get("device_enrollment") == "transition_pending":
                 raise ProviderError("unsupported_for_product")
+            if expected_end is not None:
+                try:
+                    current_end = int(
+                        datetime.fromisoformat(current["end_date"]).timestamp()
+                    )
+                except (KeyError, ValueError, TypeError):
+                    raise ProviderError("unavailable", 60) from None
+                if expected_end != current_end:
+                    raise ProviderError("stale_subscription_term")
             require(
                 current["plan_uuid"] == t.plan
                 and current["status"] != "frozen"
@@ -472,6 +517,8 @@ async def checkout(
             503,
         )
     ref = replay_ref if quote else str(uuid4())
+    if automation_key:
+        snap["automation_key"] = automation_key
     snap["vpn_request"] = purchase(ref, uid, cost, snap, u.tg)
     oid = await add(
         d,
@@ -507,12 +554,25 @@ async def paid(d, o, charge, value, currency, fee=None):
     match(o, value, currency)
     existing = await one(d, payments, payments.c.oid == o.id)
     if existing:
-        if existing.charge != charge:
+        if existing.charge != charge and not await count(
+            d,
+            events,
+            events.c.oid == o.id,
+            events.c.event == "duplicate_charge_review",
+            events.c.detail == charge,
+        ):
             await add(
                 d, events, oid=o.id, event="duplicate_charge_review", detail=charge
             )
+            from .operations import owners
+
+            await owners(
+                d,
+                "duplicate-charge:" + digest(charge)[:24],
+                f"Заказ №{o.id}: подтверждены два разных платежа. Сверьте возврат лишнего платежа.",
+            )
         return
-    require(o.amount > 0)
+    require(o.amount > 0 and o.status in ("pending", "expired"))
     await add(
         d,
         payments,
@@ -634,6 +694,62 @@ def subvalues(v):
     )
 
 
+async def refund_wallet_order(d, o):
+    """Reverse only the exact persisted RUB debit, after verified provider failure."""
+    from .wallet import display
+
+    require(o.status == "paid" and o.method == "wallet" and o.currency == "RUB")
+    entry = await one(d, wallet_entries, wallet_entries.c.ref == "order:" + o.ref)
+    payment = await one(d, payments, payments.c.oid == o.id)
+    require(
+        o.amount > 0
+        and entry
+        and entry.uid == o.uid
+        and entry.amount == -o.amount
+        and payment
+        and payment.amount == o.amount
+        and payment.currency == "RUB"
+        and payment.charge == "wallet:" + o.ref,
+        "Исходное списание не подтверждено. Нужна ручная сверка.",
+        409,
+    )
+    await add(d, wallet_entries, uid=o.uid, amount=o.amount, ref="refund:" + o.ref)
+    await edit(d, orders, o.id, status="refunded")
+    await add(d, events, oid=o.id, event="refund")
+    await notify(
+        d,
+        o.uid,
+        f"refund:order:{o.id}",
+        f"Не удалось выдать подписку. Возвращено на баланс · {display(o.amount, None)}",
+    )
+
+
+async def refund_on_confirmed_failure(d, o, error):
+    if o.method != "wallet" or error.code not in {
+        "insufficient_balance",
+        "max_charge_exceeded",
+        "unsupported_for_product",
+        "subscription_frozen",
+        "trial_not_renewable",
+        "subscription_not_found",
+        "plan_not_found",
+        "special_plan_not_renewable",
+        "managed_devices_required",
+    }:
+        return False
+    try:
+        result = await hexapi.operation(o.ref)
+    except ProviderError as lookup_error:
+        if lookup_error.code == "operation_not_found":
+            return False
+        raise
+    op = result.get("operation") or {}
+    if op.get("custom_id") != o.ref or op.get("status") != "failed":
+        return False
+    await refund_wallet_order(d, o)
+    return True
+
+
 async def fulfill(d, o):
     if o.status != "paid":
         return
@@ -641,7 +757,12 @@ async def fulfill(d, o):
         await owned(d, o.uid, o.renew, True)
     if sandbox() and now() - o.created >= 7 * 86400:
         raise ProviderError("sandbox_history_expired", 3600)
-    v = await hexapi.issue(o)
+    try:
+        v = await hexapi.issue(o)
+    except ProviderError as error:
+        if await refund_on_confirmed_failure(d, o, error):
+            return
+        raise
     sid = v["subscription_id"]
     if o.renew:
         require(sid == o.snapshot["remote"])

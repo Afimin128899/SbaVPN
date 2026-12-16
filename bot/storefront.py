@@ -226,9 +226,9 @@ def activation(s, t, renew, *, allow_traffic=False):
     rows = []
     lead = "Откройте раздел устройств для настройки подключения."
     if s.transition:
-        lead = "Завершите переход на новую сеть в разделе устройств."
+        lead = "Для перехода обновите профиль по прежней ссылке в VPN-приложении. Затем нажмите «Подключить VPN», чтобы проверить переход."
     elif s.link and s.status == "active" and s.end > now():
-        lead = "Выберите Happ или INCY на экране подключения. Там же вы увидите привязанные устройства."
+        lead = "Выберите Happ, INCY или v2RayTun на экране подключения. Там же вы увидите привязанные устройства."
     if s.transition or (s.link and s.status == "active" and s.end > now()):
         rows.append(
             [
@@ -241,7 +241,7 @@ def activation(s, t, renew, *, allow_traffic=False):
                 )
             ]
         )
-    if s.link and not s.transition and s.status == "active" and s.end > now():
+    if s.link and s.status == "active" and s.end > now():
         branded = connect_url(s.id, s.link)
         link = branded or reveal(s.link)
         if len(link) <= 256:

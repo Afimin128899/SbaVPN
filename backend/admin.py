@@ -2,7 +2,7 @@ import json
 from decimal import ROUND_HALF_UP, Decimal
 from uuid import uuid4
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import String, cast, delete, func, or_, select
 
@@ -49,14 +49,18 @@ from backend.schema import (
     uses,
 )
 
+from .analytics_admin import router as analytics_router
 from .assets import files, valid
 from .auth import A, D
 from .backup import KIND, allowed, request_export
+from .bot_editor import editor
 from .schema import devices, fund_rewards, topups, traffic_sales, wallet_entries
+from .security import admin_step_up, security_notice, sensitive_action
 from .site_pricing import SitePricing, payment_status, publish_prices
 from .wallet import review
 
 panel = APIRouter()
+panel.include_router(analytics_router)
 tables = [
     fund_rewards,
     topups,
@@ -99,8 +103,15 @@ async def backup_request(b: ExportRequest, d=D, u=A):
 
 
 @panel.post("/site-prices")
-async def site_prices(policy: SitePricing, preview: bool = True, d=D, u=A):
-    return await publish_prices(d, u.id, policy, preview=preview)
+async def site_prices(
+    policy: SitePricing, req: Request, preview: bool = True, d=D, u=A
+):
+    if not preview:
+        await admin_step_up(u.id, req.headers.get("x-sba-otp", ""), "site-prices")
+    result = await publish_prices(d, u.id, policy, preview=preview)
+    if not preview:
+        await security_notice(d, u.id, "Публикация цен сайта")
+    return result
 
 
 @panel.get("/traffic-prices")
@@ -260,6 +271,9 @@ async def customer(uid: int, d=D, u=A):
     )
 
 
+panel.include_router(editor)
+
+
 @panel.get("/{name}")
 async def listing(
     name: str,
@@ -283,6 +297,9 @@ async def listing(
         cols.append((topups.c.invoice != "").label("invoice_ready"))
     require(sort in {col.name for col in cols})
     query = select(*cols)
+    if t is settings:
+        # Uploaded editor media is accessed per screen, not shipped in the generic export.
+        query = query.where(~t.c.key.startswith("bot_screen:", autoescape=True))
     if uid and "uid" in t.c:
         query = query.where(t.c.uid == uid)
     if status and "status" in t.c:
@@ -343,7 +360,14 @@ class Action(BaseModel):
 
 
 @panel.post("/action/{op}")
-async def act(op: str, b: Action, d=D, u=A):
+async def act(op: str, b: Action, req: Request, d=D, u=A):
+    if sensitive_action(op, b.data):
+        await admin_step_up(u.id, req.headers.get("x-sba-otp", ""), op)
+        await security_notice(d, u.id, "Операция " + op, str(b.id))
+    return await apply_action(op, b, d, u)
+
+
+async def apply_action(op: str, b: Action, d, u):
     i, v = b.id, b.data
     await add(d, audit, uid=u.id, action=op, target=str(i))
     if op == "resolve":
@@ -448,8 +472,14 @@ async def act(op: str, b: Action, d=D, u=A):
         require(j and not j.done)
         await edit(d, jobs, i, due=now())
     elif op == "admin":
-        require(await one(d, admins, admins.c.id == i, admins.c.uid != u.id))
-        await edit(d, admins, i, enabled=bool(v["enabled"]), role_id=int(v["role_id"]))
+        a = await one(d, admins, admins.c.id == i, admins.c.uid != u.id, lock=True)
+        role = await one(d, roles, roles.c.id == int(v["role_id"]))
+        require(a and role and role.role in ("owner", "support"))
+        require(type(v.get("enabled")) is bool)
+        await edit(d, admins, i, enabled=v["enabled"], role_id=role.id)
+        await d.execute(
+            delete(sessions).where(sessions.c.uid == a.uid, sessions.c.channel == "admin")
+        )
     elif op == "provider":
         require(v["name"] in currencies)
         p = await one(d, providers, providers.c.name == v["name"])

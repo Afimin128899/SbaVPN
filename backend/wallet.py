@@ -104,16 +104,45 @@ async def summary(d, uid):
 
 
 async def debit(d, uid, n, ref):
-    # checkout already holds the user's row FOR UPDATE.
+    # Checkout/traffic purchase already holds the user's row FOR UPDATE.
+    require(type(n) is int and n > 0)
+    key = "order:" + ref
+    previous = await one(d, wallet_entries, wallet_entries.c.ref == key)
+    if previous:
+        require(
+            previous.uid == uid and previous.amount == -n,
+            "Списание уже учтено с другими условиями",
+            409,
+        )
+        return
     require(
         await balance(d, uid) >= n,
         "Недостаточно средств. Пополните баланс в профиле.",
         409,
     )
-    await add(d, wallet_entries, uid=uid, amount=-n, ref="order:" + ref)
+    await add(d, wallet_entries, uid=uid, amount=-n, ref=key)
 
 
 async def request_topup(d, uid, n, method="sbp", intent=""):
+    from .automatic import bind, binding
+
+    user = await one(d, users, users.c.id == uid, lock=True)
+    require(user and not user.blocked)
+    prefix = "crypto:" if method == "crypto" else "sbp:"
+    old = await binding(d, uid, intent)
+    if old:
+        require(
+            old.source.startswith(prefix), "Для этого заказа уже выставлен счёт", 409
+        )
+        req = await one(
+            d, topups, topups.c.uid == uid, topups.c.ref == old.source[len(prefix) :]
+        )
+        require(
+            req and req.method == method and req.amount == n,
+            "Для этого заказа уже выставлен счёт с другими условиями",
+            409,
+        )
+        return req.id
     minimum = await minimum_rub(d)
     require(minimum * 100 <= n <= 10000000, f"Сумма от {minimum} до 100 000 ₽")
     owners = await operators(d, uid)
@@ -127,7 +156,6 @@ async def request_topup(d, uid, n, method="sbp", intent=""):
         )
     else:
         require(method == "sbp" and env("SBP_INSTRUCTIONS"), "СБП пока недоступна", 503)
-    await one(d, users, users.c.id == uid, lock=True)
     require(
         not await count(d, topups, topups.c.uid == uid, topups.c.status == "pending"),
         "Дождитесь проверки текущей заявки",
@@ -139,16 +167,11 @@ async def request_topup(d, uid, n, method="sbp", intent=""):
         "Достигнут суточный лимит заявок",
         429,
     )
+    ref = uuid4().hex
+    await bind(d, uid, intent, prefix + ref, n)
     i = await add(
-        d, topups, uid=uid, amount=n, ref=uuid4().hex, status="pending", method=method
+        d, topups, uid=uid, amount=n, ref=ref, status="pending", method=method
     )
-    if intent:
-        from .automatic import bind
-
-        req = await one(d, topups, topups.c.id == i)
-        await bind(
-            d, uid, intent, ("crypto:" if method == "crypto" else "sbp:") + req.ref
-        )
     label = "Крипта" if method == "crypto" else "СБП"
     for a in owners:
         prompt = (
@@ -229,7 +252,17 @@ async def credit_topup(d, uid, amount, ref):
     """Only for verified external deposits. Serialize the first deposit across providers."""
     from .schema import fund_rewards, refs
 
+    require(type(amount) is int and amount > 0)
     user = await one(d, users, users.c.id == uid, lock=True)
+    require(user)
+    existing = await one(d, wallet_entries, wallet_entries.c.ref == ref)
+    if existing:
+        require(
+            existing.uid == uid and existing.amount == amount,
+            "Пополнение уже учтено с другими условиями",
+            409,
+        )
+        return
     from .operations import emit
 
     await emit(d, uid, "deposit:" + ref, "Пополнение · " + display(amount, None))

@@ -15,6 +15,8 @@ from backend.integrations.hexpartners import HexPartnersClient, hexapi
 from backend.schema import devices, md, sessions, subs, tariffs, users
 
 pytestmark = pytest.mark.asyncio
+OWNER_TOKEN = "o" * 54
+OTHER_TOKEN = "x" * 54
 
 
 @pytest_asyncio.fixture
@@ -41,7 +43,7 @@ async def device_flow(monkeypatch):
     try:
         async with engine.begin() as d:
             await d.run_sync(md.create_all)
-            for i, token in enumerate(("owner", "other"), start=1):
+            for i, token in enumerate((OWNER_TOKEN, OTHER_TOKEN), start=1):
                 uid = await add(d, users, tg=i, invite=str(i))
                 await add(
                     d,
@@ -77,9 +79,9 @@ async def device_flow(monkeypatch):
 async def test_device_list_restricted_and_private(device_flow):
     client, expected, mirrored, path = device_flow
     assert (await client.post(f"{path}/devices")).status_code == 401
-    client.cookies.set("__Host-sbasite", "other")
+    client.cookies.set("__Host-sbasite", OTHER_TOKEN)
     assert (await client.post(f"{path}/devices")).status_code == 404
-    client.cookies.set("__Host-sbasite", "owner")
+    client.cookies.set("__Host-sbasite", OWNER_TOKEN)
     expected.append(
         (
             "",
@@ -126,7 +128,7 @@ async def test_device_list_restricted_and_private(device_flow):
 
 async def test_device_list_does_not_hide_provider_failure(device_flow):
     client, expected, mirrored, path = device_flow
-    client.cookies.set("__Host-sbasite", "owner")
+    client.cookies.set("__Host-sbasite", OWNER_TOKEN)
     for upstream, data, status in (
         (409, {"error_code": "unsupported_for_product", "error": "PRIVATE"}, 409),
         (503, {"error_code": "upstream_unavailable", "error": "PRIVATE"}, 503),
@@ -143,9 +145,9 @@ async def test_device_list_does_not_hide_provider_failure(device_flow):
 
 async def test_device_removal_is_owner_only_and_refreshes_list(device_flow):
     client, expected, mirrored, path = device_flow
-    client.cookies.set("__Host-sbasite", "other")
+    client.cookies.set("__Host-sbasite", OTHER_TOKEN)
     assert (await client.post(f"{path}/remove?device=8")).status_code == 404
-    client.cookies.set("__Host-sbasite", "owner")
+    client.cookies.set("__Host-sbasite", OWNER_TOKEN)
     assert (await client.post(f"{path}/remove")).status_code == 400
     expected.append(("/8", "DELETE", 409, {"error_code": "unsupported_for_product"}))
     assert (await client.post(f"{path}/remove?device=8")).status_code == 409

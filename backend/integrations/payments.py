@@ -28,11 +28,12 @@ def amount(o):
 
 
 def match(o, value, currency):
-    require(
-        currency == o.currency and Decimal(str(value)) * units[o.currency] == o.amount,
-        "Сумма не совпадает",
-        409,
-    )
+    try:
+        n = Decimal(str(value))
+        valid = n.is_finite() and n * units[o.currency] == o.amount
+    except (ArithmeticError, KeyError, ValueError):
+        valid = False
+    require(currency == o.currency and valid, "Сумма не совпадает", 409)
 
 
 class PaymentProvider(Protocol):
@@ -198,6 +199,7 @@ class Crypto:
         token = env("CRYPTO_TOKEN")
         require(
             token
+            and signature.isascii()
             and hmac.compare_digest(
                 hmac.new(
                     hashlib.sha256(token.encode()).digest(), raw, "sha256"
@@ -227,12 +229,22 @@ class Crypto:
             payload=o.ref,
             expires_in=1800,
         )
+        self.validate(o, v)
         return str(v["invoice_id"]), v["web_app_invoice_url"]
 
+    def validate(self, o, invoice):
+        require(invoice.get("payload") == o.ref)
+        match(o, invoice.get("amount"), invoice.get("asset"))
+
     async def check(self, o):
-        v = (await self.request("getInvoices", invoice_ids=o.provider_id))["items"][0]
-        require(str(v["invoice_id"]) == o.provider_id and v["payload"] == o.ref)
-        match(o, v["amount"], v["asset"])
+        result = await self.request("getInvoices", invoice_ids=o.provider_id)
+        # Crypto Pay wraps the invoices in "items"; accept the documented array too.
+        invoices = result.get("items") if isinstance(result, dict) else result
+        if not isinstance(invoices, list) or len(invoices) != 1:
+            raise ProviderError("crypto_invoice_unavailable", 300)
+        v = invoices[0]
+        require(str(v["invoice_id"]) == o.provider_id)
+        self.validate(o, v)
         return v["status"], int(Decimal(v["fee_amount"]) * units[o.currency]) if v.get(
             "fee_asset"
         ) == o.currency and v.get("fee_amount") else None

@@ -9,7 +9,8 @@ import pytest_asyncio
 from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from backend.admin import Action, act
+from backend.admin import Action
+from backend.admin import apply_action as act
 from backend.api import app
 from backend.auth import connection, current
 from backend.core import add, cache, count, edit, now, one
@@ -122,9 +123,11 @@ async def test_separate_rub_rewards_and_holds(referral_db):
 
 
 @pytest.mark.asyncio
-async def test_manual_payout_api(referral_db):
+async def test_manual_payout_api(referral_db, monkeypatch):
     d = referral_db
     await release(d, await earn(d, 500_000))
+    # The real TOTP transaction is covered in PostgreSQL by test_security.
+    monkeypatch.setattr("backend.admin.admin_step_up", AsyncMock())
 
     async def get_db():
         async with d.begin_nested():

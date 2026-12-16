@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Run from the checkout. Preserve the running app images and never rewind the DB.
 set -euo pipefail
+expected=
+if (( $# )); then
+ [[ $# == 2 && $1 == --expect && $2 =~ ^[0-9a-f]{40}$ ]] || { echo "Использование: bash scripts/safe-update.sh [--expect полный_SHA]" >&2; exit 2; }
+ expected=$2
+fi
 cd "$(git rev-parse --show-toplevel)"
 exec 9>.git/sba-update.lock
 flock -n 9 || { echo "Обновление уже выполняется"; exit 1; }
@@ -11,8 +16,13 @@ clean || { echo "Сначала сохраните локальные измен
 git fetch origin "$branch"
 old=$(git rev-parse HEAD)
 new=$(git rev-parse FETCH_HEAD)
+[[ -z $expected || $new == "$expected" ]] || { echo "Ветка изменилась: ожидали $expected, получен $new" >&2; exit 1; }
+if [[ $old == "$new" ]]; then
+ echo "Рабочая копия уже на $old; обновление не запускалось"
+ exit 0
+fi
 git merge-base --is-ancestor "$old" "$new" || { echo "Ветки разошлись, требуется проверка"; exit 1; }
-tag="rollback-$(date -u +%Y%m%d%H%M%S)"
+tag="rollback-$(date -u +%Y%m%d%H%M%S)-${old:0:12}"
 pin() {
  local id
  id=$(docker compose ps -q "$1")
@@ -29,6 +39,18 @@ if bash scripts/update-vpn.sh; then
 fi
 echo "Ошибка обновления. Проверяем возможность отката приложений." >&2
 [[ $(git rev-parse HEAD) == "$new" ]] && clean || { echo "Файлы изменились во время установки, автоматический откат остановлен"; exit 1; }
+if ! git diff --quiet "$old" "$new" -- docker-compose.yml; then
+ echo "Конфигурация Docker Compose изменилась. Автоматический откат остановлен; сохранены образы $tag." >&2
+ exit 1
+fi
+if ! git diff --quiet "$old" "$new" -- migrations; then
+ old_version=$(git show "$old:bot/main.py" | sed -n 's/^VERSION = "\([0-9.]*\)"$/\1/p')
+ new_version=$(git show "$new:bot/main.py" | sed -n 's/^VERSION = "\([0-9.]*\)"$/\1/p')
+ if [[ $old_version != 0.9.16 || $new_version != 0.9.17 ]]; then
+  echo "Совместимость миграции с прежним кодом не установлена. Автоматический откат остановлен; сохранены образы $tag." >&2
+  exit 1
+ fi
+fi
 git reset --keep "$old"
 for image in sbavpn-api sbavpn-ui; do docker image tag "$image:$tag" "$image:local"; done
 apps=(backend worker scheduler bot website miniapp admin)

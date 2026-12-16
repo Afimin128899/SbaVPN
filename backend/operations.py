@@ -213,13 +213,19 @@ async def resolve(d, kind, i, action, reference=""):
         409,
     )
     require(action != "hold" or (not pack and o.method != "wallet"))
-    if pack or o.method == "wallet":
+    if not pack and o.method == "wallet":
+        from .sales import refund_wallet_order
+
+        await refund_wallet_order(d, o)
+        await edit(d, jobs, job.id, done=True)
+        return {"status": "refunded"}
+    if pack:
         await add(
             d,
             wallet_entries,
             uid=o.uid,
             amount=o.amount,
-            ref=("pack-refund:" if pack else "refund:") + o.ref,
+            ref="pack-refund:" + o.ref,
         )
         msg = f"Возвращено на баланс · {display(o.amount, None)}"
     elif o.method == "prepaid":

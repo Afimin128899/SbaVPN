@@ -100,6 +100,21 @@ def client(channel="site"):
     )
 
 
+def next_otp(monkeypatch, secret):
+    import pyotp
+
+    from backend import security
+
+    step = [now() // 30 * 30]
+    monkeypatch.setattr(security, "now", lambda: step[0])
+
+    def headers():
+        step[0] += 30
+        return {"X-Sba-OTP": pyotp.TOTP(secret).at(step[0])}
+
+    return headers
+
+
 async def test_auth():
     raw = signed()
     assert initdata(raw)[0]["id"] == 123
@@ -429,7 +444,8 @@ async def test_expiry_and_consent(monkeypatch):
 
 
 async def test_admin_totp():
-    from backend.auth import PasswordHasher, pyotp
+    import pyotp
+    from argon2 import PasswordHasher
 
     key = pyotp.random_base32()
     async with db.begin() as d:
@@ -835,15 +851,18 @@ async def test_invoices(kind, monkeypatch):
 
 
 async def test_wallet_api(monkeypatch):
+    import pyotp
     from fastapi import Response
 
     from backend.auth import session
 
     monkeypatch.setenv("SBP_INSTRUCTIONS", "Банк")
+    secret = pyotp.random_base32()
+    otp = next_otp(monkeypatch, secret)
     async with db.begin() as d:
         u = await setup(d, monkeypatch)
         rid = await add(d, roles, role="owner")
-        await add(d, admins, uid=1, role_id=rid, password="x", otp="x")
+        await add(d, admins, uid=1, role_id=rid, password="x", otp=seal(secret))
         response = Response()
         await session(d, response, 1, "admin")
     async with client() as c, client("admin") as a, client("mini") as m:
@@ -858,12 +877,13 @@ async def test_wallet_api(monkeypatch):
         i = (await c.post("/api/topups", json={"amount": 12345})).json()["id"]
         data = {"id": i, "data": {"bank_ref": "test-1000"}}
         assert (
-            await a.post("/api/admin/action/approve_sbp", json=data)
+            await a.post("/api/admin/action/approve_sbp", json=data, headers=otp())
         ).status_code == 400
         assert (
             await a.post(
                 "/api/admin/action/issue_invoice",
                 json={"id": i, "data": {"url": "https://example.invalid/pay"}},
+                headers=otp(),
             )
         ).status_code == 200
         assert (await a.get("/api/admin/problems")).json() == []
@@ -874,10 +894,10 @@ async def test_wallet_api(monkeypatch):
             await c.post("/api/admin/action/approve_sbp", json=data)
         ).status_code == 403
         assert (
-            await a.post("/api/admin/action/approve_sbp", json=data)
+            await a.post("/api/admin/action/approve_sbp", json=data, headers=otp())
         ).status_code == 200
         assert (
-            await a.post("/api/admin/action/approve_sbp", json=data)
+            await a.post("/api/admin/action/approve_sbp", json=data, headers=otp())
         ).status_code == 409
         assert (await c.get("/api/me")).json()["wallet"]["kopecks"] == 12345
 
@@ -906,6 +926,13 @@ async def test_installer(tmp_path, monkeypatch):
     assert output.read_bytes() == old
 
 
+async def bot_owner_fixture(tg):
+    async with db.begin() as d:
+        uid = (await register(d, tg, "Owner")).id
+        role = await add(d, roles, role="owner")
+        await add(d, admins, uid=uid, role_id=role, password="unused", otp="unused")
+
+
 async def test_silver_pack(monkeypatch):
     from types import SimpleNamespace
 
@@ -916,6 +943,7 @@ async def test_silver_pack(monkeypatch):
 
     monkeypatch.setattr(icons, "ids", {})
     monkeypatch.setenv("ADMIN_IDS", "42")
+    await bot_owner_fixture(42)
     bot = AsyncMock()
     bot.me.return_value = SimpleNamespace(username="TestBot")
     m = SimpleNamespace(
@@ -1054,6 +1082,7 @@ async def test_icon_probe(monkeypatch, accepted):
     from bot.main import msg
 
     monkeypatch.setenv("ADMIN_IDS", "42")
+    await bot_owner_fixture(42)
     monkeypatch.setattr(icons, "ids", {})
     bot = AsyncMock()
     bot.id = 888
@@ -1292,7 +1321,15 @@ async def test_rate_limit_shared_cooldown_does_not_shorten(monkeypatch):
 
 
 async def test_restore_and_transition(monkeypatch):
+    from sqlalchemy import literal, select
+
+    from backend.api import profile
     from backend.sales import restore_subscriptions
+
+    monkeypatch.setenv("SUBSCRIPTION_CONNECT_PAGE", "1")
+    monkeypatch.setenv("SUBSCRIPTION_PROVIDER_IMPORT", "0")
+    monkeypatch.setenv("SUBSCRIPTION_PUBLIC_ORIGIN", "https://connect.example.invalid")
+    monkeypatch.setenv("SUBSCRIPTION_UPSTREAM_HOSTS", "example.invalid")
 
     v = dict(
         subscription_id="mine",
@@ -1323,8 +1360,25 @@ async def test_restore_and_transition(monkeypatch):
         s = await one(d, subs)
         assert s.transition and reveal(s.link) == v["subscription_url"]
         _, caption, rows = await page(d, u, "sub:1")
-        assert "переход" in caption and not any(
-            b.url or b.copy_text for r in rows for b in r
+        assert "по прежней ссылке" in caption
+        account = (
+            (
+                await d.execute(
+                    select(users, literal("mini").label("channel")).where(
+                        users.c.id == u.id
+                    )
+                )
+            )
+            .mappings()
+            .one()
+        )
+        item = (await profile(d, account))["subscriptions"][0]
+        assert item["transition"] and item["link"] == item["connect_page"]
+        assert item["link"].startswith("https://connect.example.invalid/api/connect/")
+        assert v["subscription_url"] not in item["link"]
+        assert any(b.url == item["link"] for r in rows for b in r)
+        assert any(
+            b.copy_text and b.copy_text.text == item["link"] for r in rows for b in r
         )
         with pytest.raises(ProviderError, match="unsupported_for_product"):
             await checkout(d, u.id, 1, "stars", "mini", renew=s.id)
@@ -1839,12 +1893,15 @@ async def test_site_payments_setup_and_separation(monkeypatch):
 
 
 async def test_site_pricing_owner_and_invoice_jobs(monkeypatch):
+    import pyotp
     from fastapi import Response
 
     from backend.auth import session
     from backend.integrations.payments import adapters
     from backend.workers.main import work
 
+    secret = pyotp.random_base32()
+    otp = next_otp(monkeypatch, secret)
     for key in (
         "XROCKET_TOKEN",
         "LAVE_API_KEY",
@@ -1858,7 +1915,7 @@ async def test_site_pricing_owner_and_invoice_jobs(monkeypatch):
         cookies = {}
         for uid, role in ((1, "owner"), (2, "support")):
             rid = await add(d, roles, role=role)
-            await add(d, admins, uid=uid, role_id=rid, password="x", otp="x")
+            await add(d, admins, uid=uid, role_id=rid, password="x", otp=seal(secret))
             response = Response()
             await session(d, response, uid, "admin")
             cookies[role] = response.headers["set-cookie"].split(";")[0]
@@ -1873,7 +1930,7 @@ async def test_site_pricing_owner_and_invoice_jobs(monkeypatch):
         assert all(not x["enabled"] for x in dashboard.json()["site_payments"])
         params["quote"] = (await admin.post(url, json=params)).json()["quote"]
         assert (
-            await admin.post(url + "?preview=false", json=params)
+            await admin.post(url + "?preview=false", json=params, headers=otp())
         ).status_code == 200
         assert (
             await site.post("/api/login", json={"data": await code_for(u.id)})
@@ -2279,7 +2336,8 @@ async def test_bot_provider_invoice(monkeypatch, key, method):
 
 
 async def test_manual_crypto_and_deposit_program(monkeypatch):
-    from backend.admin import Action, act
+    from backend.admin import Action
+    from backend.admin import apply_action as act
     from backend.referrals import referral_info, statistics
     from backend.schema import topups
     from backend.wallet import balance, issue_invoice, review
@@ -2361,7 +2419,8 @@ async def test_manual_crypto_and_deposit_program(monkeypatch):
 
 
 async def test_ruble_editor_and_access(monkeypatch):
-    from backend.admin import Action, act
+    from backend.admin import Action
+    from backend.admin import apply_action as act
 
     async with db.begin() as d:
         u = await chat_payments(d, monkeypatch)
@@ -2704,6 +2763,7 @@ async def test_private_version(monkeypatch):
     from bot.main import VERSION, commands, version
 
     monkeypatch.setenv("ADMIN_IDS", "42")
+    await bot_owner_fixture(42)
     m = SimpleNamespace(
         chat=SimpleNamespace(type="private"),
         from_user=SimpleNamespace(id=7),
@@ -2887,7 +2947,8 @@ async def test_pack_purchase(monkeypatch, lifetime, decline):
 
 
 async def test_pack_prices(monkeypatch):
-    from backend.admin import Action, act
+    from backend.admin import Action
+    from backend.admin import apply_action as act
     from backend.traffic import catalog
 
     async with db.begin() as d:
@@ -3117,7 +3178,7 @@ async def test_ton_coefficient_and_fallback(monkeypatch):
 async def test_finish_specific_deposit(monkeypatch):
     from backend.automatic import execute
     from backend.schema import topups
-    from backend.wallet import balance, credit_topup
+    from backend.wallet import balance, credit_topup, issue_invoice, review
 
     async with db.begin() as d:
         u = await chat_payments(d, monkeypatch)
@@ -3125,11 +3186,17 @@ async def test_finish_specific_deposit(monkeypatch):
         await add(d, admins, uid=1, role_id=role, password="x", otp="x")
         screen = await page(d, u, "plan:1")
         for _ in range(3):
-            screen = await page(d, u, callback(screen[2], "finish"))
+            confirm = callback(screen[2], "finish")
+            screen = await page(d, u, confirm)
+        await page(d, u, confirm)
+        assert await count(d, topups) == 1
         req = await one(d, topups, topups.c.uid == u.id)
         await credit_topup(d, u.id, 1000, "sbp:other")
         assert not await count(d, jobs, jobs.c.kind == "finish_purchase")
+        await issue_invoice(d, 1, req.id, "https://example.invalid/sbp-order")
+        await review(d, 1, req.id, True, "BANK-ORDER", "")
         await credit_topup(d, u.id, req.amount, "sbp:" + req.ref)
+        assert await count(d, jobs, jobs.c.kind == "finish_purchase") == 1
         j = await one(d, jobs, jobs.c.kind == "finish_purchase")
         await execute(d, j)
         await execute(d, j)
@@ -3139,14 +3206,17 @@ async def test_finish_specific_deposit(monkeypatch):
 
 @pytest.mark.parametrize("change", [True, False])
 async def test_renew_authorization(monkeypatch, change):
+    from datetime import UTC, datetime
+
     from backend.automatic import configure, execute
     from backend.schema import wallet_entries
     from backend.wallet import balance
 
     async with db.begin() as d:
         u = await chat_payments(d, monkeypatch)
+        end = now() + 1800
         sid = await add(
-            d, subs, uid=u.id, tid=1, remote="sub", status="active", end=now() + 1800
+            d, subs, uid=u.id, tid=1, remote="sub", status="active", end=end
         )
         await add(d, wallet_entries, uid=u.id, amount=50000, ref="sbp:fixture")
         await configure(d, u.id, sid, 13000, 1)
@@ -3158,9 +3228,206 @@ async def test_renew_authorization(monkeypatch, change):
             hexapi,
             "info",
             AsyncMock(
-                return_value=dict(plan_uuid="plan", status="active", is_trial=False)
+                return_value=dict(
+                    plan_uuid="plan",
+                    status="active",
+                    is_trial=False,
+                    end_date=datetime.fromtimestamp(end, UTC).isoformat(),
+                )
             ),
         )
         monkeypatch.setattr(hexapi, "quote", AsyncMock(return_value=100))
         await execute(d, await one(d, jobs, jobs.c.kind == "auto_renew"))
         assert await balance(d, u.id) == (50000 if change else 37000)
+
+
+async def test_mini_stars_finishes_specific_order_once(monkeypatch):
+    from backend.automatic import execute
+    from backend.schema import events, wallet_entries
+    from backend.wallet import balance
+
+    async with db.begin() as d:
+        await chat_payments(d, monkeypatch)
+        role = await add(d, roles, role="owner")
+        await add(d, admins, uid=1, role_id=role, password="x", otp="x")
+        u = await register(d, 123, "Mini fixture")
+        await add(d, wallet_entries, uid=u.id, amount=12000, ref="sbp:fixture")
+    async with client("mini") as c:
+        assert (await c.post("/api/login", json={"data": signed()})).status_code == 200
+        offer = (
+            await c.post("/api/order?preview=true", json={"tid": 1, "method": "wallet"})
+        ).json()
+        assert offer["rub"] == 10 and offer["amount"] == 13000
+        body = {"method": "stars", "intent": offer["intent"], "rub": 11}
+        wrong = (await c.post("/api/funding", json=body)).json()
+        assert (
+            await c.post("/api/funding", json={**body, "quote": wrong["quote"]})
+        ).status_code == 409
+        body["rub"] = 10
+        preview = (await c.post("/api/funding", json=body)).json()
+        assert preview == {
+            "amount": 8,
+            "currency": "XTR",
+            "deposit": 1040,
+            "quote": "8",
+        }
+        body["quote"] = preview["quote"]
+        invoice = (await c.post("/api/funding", json=body)).json()
+    async with db.begin() as d:
+        await stars(d, u.tg, invoice["ref"], 8, "XTR")
+        await stars(d, u.tg, invoice["ref"], 8, "XTR", "fixture-charge")
+        await stars(d, u.tg, invoice["ref"], 8, "XTR", "fixture-charge")
+        for _ in range(2):
+            await stars(d, u.tg, invoice["ref"], 8, "XTR", "fixture-second-charge")
+        assert await count(d, events, events.c.event == "duplicate_charge_review") == 1
+        assert await count(d, notes, notes.c.key.like("ops:1:duplicate-charge:%")) == 1
+        assert await balance(d, u.id) == 13040
+        j = await one(d, jobs, jobs.c.kind == "finish_purchase")
+        await execute(d, j)
+        await execute(d, j)
+        assert await balance(d, u.id) == 40
+        assert await count(d, payments) == 2  # one external credit, one RUB purchase
+    async with client("mini") as c:
+        assert (await c.post("/api/login", json={"data": signed()})).status_code == 200
+        assert (await c.post("/api/funding", json=body)).json() == invoice
+
+
+async def test_site_wallet_renewal_quote_and_concurrent_confirmation(monkeypatch):
+    import asyncio
+
+    from backend.schema import wallet_entries
+    from backend.wallet import balance
+
+    async with db.begin() as d:
+        u = await chat_payments(d, monkeypatch)
+        sid = await add(
+            d, subs, uid=u.id, tid=1, remote="sub", status="active", end=now() + 86400
+        )
+        await add(d, wallet_entries, uid=u.id, amount=50000, ref="sbp:fixture")
+    monkeypatch.setattr(
+        hexapi,
+        "info",
+        AsyncMock(
+            return_value={"plan_uuid": "plan", "status": "active", "is_trial": False}
+        ),
+    )
+    monkeypatch.setattr(hexapi, "quote", AsyncMock(return_value=100))
+    async with client() as c:
+        code = await code_for(u.id)
+        assert (await c.post("/api/login", json={"data": code})).status_code == 200
+        body = {"tid": 1, "renew": sid, "method": "wallet"}
+        before = (await c.post("/api/order?preview=true", json=body)).json()
+        async with db.begin() as d:
+            await edit(d, subs, sid, end=now() + 2 * 86400)
+        assert (
+            await c.post("/api/order", json={**body, "quote": before["quote"]})
+        ).status_code == 409
+        after = (await c.post("/api/order?preview=true", json=body)).json()
+        result = await asyncio.gather(
+            *[
+                c.post("/api/order", json={**body, "quote": after["quote"]})
+                for _ in range(2)
+            ]
+        )
+        assert [x.status_code for x in result] == [200, 200]
+        assert result[0].json() == result[1].json()
+    async with db.begin() as d:
+        assert await balance(d, u.id) == 37000
+        assert await count(d, payments) == 1
+        assert await count(d, jobs, jobs.c.kind == "issue") == 1
+
+
+@pytest.mark.parametrize("provider_state", ["failed", "in_progress", "not_found"])
+async def test_wallet_refund_requires_verified_terminal_failure(
+    monkeypatch, provider_state
+):
+    from backend.schema import wallet_entries
+    from backend.wallet import balance
+    from backend.workers.main import work
+
+    async with db.begin() as d:
+        u = await chat_payments(d, monkeypatch)
+        await add(d, wallet_entries, uid=u.id, amount=20000, ref="sbp:fixture")
+        v = await checkout(d, u.id, 1, "wallet", "site", preview=True)
+        o = await checkout(d, u.id, 1, "wallet", "site", quote=v["quote"])
+        monkeypatch.setattr(
+            hexapi, "issue", AsyncMock(side_effect=ProviderError("max_charge_exceeded"))
+        )
+        lookup = AsyncMock(
+            return_value={
+                "operation": {"status": provider_state, "custom_id": o["ref"]}
+            }
+        )
+        if provider_state == "not_found":
+            lookup.side_effect = ProviderError("operation_not_found")
+        monkeypatch.setattr(hexapi, "operation", lookup)
+        j = await one(d, jobs, jobs.c.kind == "issue")
+        if provider_state == "failed":
+            await work(d, j, None)
+            await work(d, j, None)
+            assert await balance(d, u.id) == 20000
+            assert (
+                await count(d, wallet_entries, wallet_entries.c.ref.like("refund:%"))
+                == 1
+            )
+            assert (await one(d, orders)).status == "refunded"
+            hexapi.issue.assert_awaited_once()
+        else:
+            with pytest.raises(ProviderError, match="max_charge_exceeded"):
+                await work(d, j, None)
+            assert await balance(d, u.id) == 7000
+            assert (await one(d, orders)).status == "paid"
+
+
+@pytest.mark.parametrize(
+    "scenario", ["catchup", "already_renewed", "revoked", "missed_window"]
+)
+async def test_auto_renew_handles_outage_and_stale_consent(monkeypatch, scenario):
+    from datetime import UTC, datetime
+
+    from backend.automatic import configure, execute
+    from backend.schema import wallet_entries
+    from backend.wallet import balance
+
+    end = now() + 10
+    async with db.begin() as d:
+        u = await chat_payments(d, monkeypatch)
+        sid = await add(
+            d, subs, uid=u.id, tid=1, remote="sub", status="active", end=end
+        )
+        await add(d, wallet_entries, uid=u.id, amount=50000, ref="sbp:fixture")
+        await configure(d, u.id, sid, 13000, 1)
+    actual_time = end + (7200 if scenario == "missed_window" else 1800)
+    monkeypatch.setattr("backend.automatic.now", lambda: actual_time)
+    monkeypatch.setattr("backend.workers.main.now", lambda: actual_time)
+    server_end = end + 30 * 86400 if scenario == "already_renewed" else end
+    monkeypatch.setattr(
+        hexapi,
+        "info",
+        AsyncMock(
+            return_value={
+                "plan_uuid": "plan",
+                "status": "active",
+                "is_trial": False,
+                "end_date": datetime.fromtimestamp(server_end, UTC).isoformat(),
+            }
+        ),
+    )
+    monkeypatch.setattr(hexapi, "quote", AsyncMock(return_value=100))
+    await schedule()
+    async with db.begin() as d:
+        if scenario == "revoked":
+            await configure(d, u.id, sid, 0, 1)
+        j = await one(d, jobs, jobs.c.kind == "auto_renew")
+        if scenario == "missed_window":
+            assert j is None
+            assert await balance(d, u.id) == 50000
+            assert not await count(d, payments)
+            return
+        assert j is not None
+        await execute(d, j)
+        await execute(d, j)
+        assert await balance(d, u.id) == (37000 if scenario == "catchup" else 50000)
+        assert await count(d, payments) == int(scenario == "catchup")
+        if scenario == "already_renewed":
+            assert await one(d, jobs, jobs.c.key == "renew-sync:" + j.key)

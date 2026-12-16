@@ -1,0 +1,12 @@
+[Unit]
+Description=Restore latest encrypted SbaVPN backup in an isolated database
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/sbavpn
+EnvironmentFile=/etc/sbavpn/verify.env
+UMask=0077
+TimeoutStartSec=45min
+ExecStart=/bin/bash /opt/sbavpn/scripts/verify-latest-backup.sh

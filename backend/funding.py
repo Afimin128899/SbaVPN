@@ -90,11 +90,26 @@ async def funding_options(d):
 
 
 async def funding(d, uid, method, value, *, bot=False, quote="", chat=False, intent=""):
+    from .automatic import bind, binding
     from .sales import methods
     from .wallet import minimum_rub
 
     user = await one(d, users, users.c.id == uid, lock=True)
     require(user and not user.blocked)
+    old = await binding(d, uid, intent) if bot or quote else None
+    if old:
+        require(
+            old.source.startswith("fund:"), "Для этого заказа уже выставлен счёт", 409
+        )
+        o = await one(d, orders, orders.c.uid == uid, orders.c.ref == old.source[5:])
+        require(
+            o
+            and o.method == method
+            and value == (o.amount if bot else o.snapshot["deposit"]),
+            "Для этого заказа уже выставлен счёт с другими условиями",
+            409,
+        )
+        return {"ref": o.ref}
     ref = str(uuid4())
     rate_info = {}
     if bot:
@@ -193,6 +208,14 @@ async def funding(d, uid, method, value, *, bot=False, quote="", chat=False, int
         "Слишком много заказов",
         429,
     )
+    await bind(
+        d,
+        uid,
+        intent,
+        "fund:" + ref,
+        value,
+        star_kopecks=rate_info.get("star_kopecks", 0),
+    )
     oid = await add(
         d,
         orders,
@@ -212,10 +235,6 @@ async def funding(d, uid, method, value, *, bot=False, quote="", chat=False, int
             **rate_info,
         },
     )
-    if intent:
-        from .automatic import bind
-
-        await bind(d, uid, intent, "fund:" + ref)
     await add(d, events, oid=oid, event="created")
     await enqueue(d, "invoice", oid)
     return {"ref": ref}

@@ -1,13 +1,32 @@
+import { adminApproval } from "./adminApproval";
+
 export const mini = location.pathname.startsWith("/mini"),
   admin = location.pathname.startsWith("/admin"),
   channel = admin ? "admin" : mini ? "mini" : "site";
 export const tg = () => (window as any).Telegram?.WebApp;
 export async function api(path: string, body?: unknown) {
-  const r = await fetch("/api/" + path, {
-    method: body === undefined ? "GET" : "POST",
-    headers: { "X-Sba": channel, "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
+  const payload = JSON.stringify(body);
+  const send = (otp = "") =>
+    fetch("/api/" + path, {
+      method: body === undefined ? "GET" : "POST",
+      headers: {
+        "X-Sba": channel,
+        "Content-Type": "application/json",
+        ...(otp ? { "X-Sba-OTP": otp } : {}),
+      },
+      body: payload,
+    });
+  let r = await send();
+  // Only retry a known rejection before execution, never an ambiguous response.
+  if (
+    admin &&
+    body !== undefined &&
+    path.startsWith("admin/") &&
+    r.status === 403 &&
+    r.headers.get("X-Sba-Step-Up") === "required"
+  ) {
+    r = await send(await adminApproval());
+  }
   const x = await r.json().catch(() => ({}));
   if (!r.ok)
     throw Error(

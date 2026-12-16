@@ -16,7 +16,7 @@ source /etc/os-release
 echo "1/5 · Устанавливаем зависимости"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install -y ca-certificates curl openssl cron certbot python3 git
+apt-get install -y ca-certificates curl openssl cron certbot python3 git age
 if ! command -v docker >/dev/null; then apt-get install -y docker.io docker-compose-v2
 elif ! docker compose version >/dev/null 2>&1; then
  if dpkg-query -W docker-ce >/dev/null 2>&1; then apt-get install -y docker-compose-plugin
@@ -50,9 +50,20 @@ fi
 echo "4/5 · Запускаем базу, миграции, API, Telegram и сайт"
 docker compose up -d postgres redis
 docker compose up -d
-printf '10 3 * * * root cd %s && bash scripts/backup.sh\n' "$PWD" > /etc/cron.d/sbavpn
-printf '30 4 * * * root cd %s && certbot renew --cert-name %s --webroot -w %s/certs --deploy-hook "docker compose exec -T nginx nginx -s reload"\n' "$PWD" "$domain" "$PWD" >> /etc/cron.d/sbavpn
+printf '30 4 * * * root cd %s && certbot renew --cert-name %s --webroot -w %s/certs --deploy-hook "docker compose exec -T nginx nginx -s reload"\n' "$PWD" "$domain" "$PWD" > /etc/cron.d/sbavpn
 chmod 644 /etc/cron.d/sbavpn
+if [[ $(getvar BACKUP_AGE_RECIPIENT) =~ ^age1[023456789acdefghjklmnpqrstuvwxyz]{58}$ ]]; then
+ sed "s|/opt/sbavpn|$PWD|g" ops/systemd/sbavpn-backup.service > /etc/systemd/system/sbavpn-backup.service
+ chmod 644 /etc/systemd/system/sbavpn-backup.service
+ install -m 644 ops/systemd/sbavpn-backup.timer /etc/systemd/system/sbavpn-backup.timer
+ if systemctl daemon-reload && systemctl enable --now sbavpn-backup.timer && systemctl start sbavpn-backup.service; then
+  echo 'Ежедневный зашифрованный бэкап включён. Настройте хранение и отдельную проверку вне VPS.'
+ else
+  echo 'ВНИМАНИЕ: зашифрованный бэкап не проверен. Выполните journalctl -u sbavpn-backup.service.' >&2
+ fi
+else
+ echo 'ВНИМАНИЕ: автоматический бэкап не включён. Укажите публичный BACKUP_AGE_RECIPIENT и настройте sbavpn-backup.timer. Бэкапы без шифрования по расписанию не создаются.' >&2
+fi
 bash scripts/healthcheck.sh
 echo "5/5 · Сайт https://$domain/ · Админка https://$domain/admin/"
 echo "В BotFather задайте Mini App https://$domain/mini/ и отправьте /start боту @$(getvar BOT_USERNAME)"

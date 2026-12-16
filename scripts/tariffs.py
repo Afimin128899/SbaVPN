@@ -5,7 +5,8 @@ import asyncio
 
 from fastapi import HTTPException
 
-from backend.admin import Action, act, import_catalog
+from backend.admin import Action, import_catalog
+from backend.admin import apply_action as act
 from backend.core import add, db, env, one, require
 from backend.integrations.hexpartners import ProviderError
 from backend.schema import audit, tariffs, users
