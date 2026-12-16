@@ -1,0 +1,18 @@
+# Use with the main manifest only inside the disposable CI runner.
+services:
+  postgres:
+    environment:
+      POSTGRES_DB: sba_test
+  migrate:
+    image: ${COMPOSE_PROJECT_NAME:?}-api:ci
+  backend:
+    image: ${COMPOSE_PROJECT_NAME:?}-api:ci
+  website:
+    image: ${COMPOSE_PROJECT_NAME:?}-ui:ci
+  miniapp:
+    image: ${COMPOSE_PROJECT_NAME:?}-ui:ci
+  admin:
+    image: ${COMPOSE_PROJECT_NAME:?}-ui:ci
+networks:
+  default:
+    internal: true

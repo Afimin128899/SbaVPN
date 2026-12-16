@@ -105,7 +105,7 @@ async def notify(d, uid, key, body):
         await enqueue(d, "notify", i)
 
 
-async def register(d, tg, name, username="", ref=""):
+async def register(d, tg, name, username="", ref="", *, campaign=""):
     from sqlalchemy.dialects.postgresql import insert as upsert
 
     i = await d.scalar(
@@ -136,4 +136,8 @@ async def register(d, tg, name, username="", ref=""):
         )
     u = await one(d, users, users.c.tg == tg)
     require(not u.blocked, "Доступ ограничен", 403)
+    if campaign:
+        from .campaigns import record_start
+
+        await record_start(d, u.id, campaign, new_user=i is not None)
     return u

@@ -1,0 +1,12 @@
+[Unit]
+Description=SbaVPN encrypted PostgreSQL backup
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/sbavpn
+EnvironmentFile=-/etc/sbavpn/ops.env
+UMask=0077
+TimeoutStartSec=45min
+ExecStart=/bin/bash /opt/sbavpn/scripts/backup-encrypted.sh

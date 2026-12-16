@@ -103,8 +103,16 @@ async def test_connect_flow(monkeypatch):
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url=ORIGIN
         ) as client:
-            response = await client.get(url, headers={"user-agent": "TelegramBot"})
+            preview = await client.get(url, headers={"user-agent": "TelegramBot"})
+            assert preview.status_code == 204 and not preview.content
+            response = await client.get(
+                url, headers={"user-agent": "Mozilla/5.0", "accept": "text/html"}
+            )
             assert response.status_code == 200 and UPSTREAM not in response.text
+            for scheme in ("happ://add/", "incy://import/", "v2raytun://import/"):
+                assert scheme + url in response.text
+            assert "Не пересылайте" in response.text
+            assert "прямую ссылку поставщика" not in response.text
             assert "Личная ссылка подписки" in response.text
             assert not upstream_calls and "location" not in response.headers
             assert response.headers["cache-control"] == "no-store"
@@ -148,6 +156,7 @@ async def test_connect_flow(monkeypatch):
             assert (
                 "data:image/png;base64,iVBOR" in page.text
                 and UPSTREAM + "</code>" in page.text
+                and "прямую ссылку поставщика" in page.text
             )
             assert UPSTREAM not in (await client.get(url)).text
             assert len(upstream_calls) == 1
@@ -195,7 +204,26 @@ async def test_connect_flow(monkeypatch):
             assert (await client.get(short, headers=device)).status_code == 404
             assert (await client.get(url)).status_code == 404
             await update_sub(end=expiry, transition=True)
-            assert (await client.get(url)).status_code == 404
+            for address in [url, short]:
+                transition_page = await client.get(
+                    address, headers={"user-agent": "Mozilla/5.0"}
+                )
+                assert transition_page.status_code == 200
+                assert "Постоянная ссылка при переходе не меняется" in transition_page.text
+            for agent in ("Happ/4.0", "INCY/2.0", "v2RayTun/5.0"):
+                async def provider_refresh(transport, request):
+                    assert request.headers["user-agent"] == agent
+                    assert request.headers["x-hwid"] == "transition-device"
+                    return httpx.Response(200, content=b"transition fixture")
+
+                monkeypatch.setattr(
+                    httpx.AsyncHTTPTransport, "handle_async_request", provider_refresh
+                )
+                refreshed = await client.get(
+                    url, headers={"user-agent": agent, "x-hwid": "transition-device"}
+                )
+                assert refreshed.content == b"transition fixture"
+                assert "location" not in refreshed.headers
             await update_sub(transition=False, status="frozen")
             assert (await client.get(url)).status_code == 404
             await update_sub(status="active")

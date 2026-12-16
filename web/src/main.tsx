@@ -73,7 +73,7 @@ const titles = {
 };
 function detectOS() {
   const a = navigator.userAgent;
-  return /Android TV|SmartTV|BRAVIA|AFT|GoogleTV/i.test(a)
+  return /Android TV|\bSmartTV\b|\bBRAVIA\b|\bAFT[A-Z0-9]*\b|GoogleTV|Google TV/i.test(a)
     ? "Android TV"
     : /Android/i.test(a)
       ? "Android"
@@ -614,8 +614,8 @@ function SubscriptionDevices({ sid, capacity, auto, transition, refreshKey }) {
       </div>
       {transition && (
         <p>
-          Если подписка переходит на новую сеть, сначала примите приглашение и
-          обновите профиль в приложении.
+          При переходе на новую сеть обновите профиль в VPN-приложении по
+          текущей ссылке.
         </p>
       )}
       {busy && <p role="status">Обновляем список устройств…</p>}
@@ -627,7 +627,7 @@ function SubscriptionDevices({ sid, capacity, auto, transition, refreshKey }) {
       )}
       {!busy && !error && linked?.length === 0 && (
         <p>
-          Пока нет привязанных устройств. Добавьте подписку в Happ или INCY,
+          Пока нет привязанных устройств. Добавьте подписку в VPN-приложение,
           загрузите список серверов и нажмите «Обновить список». Открытие
           страницы в браузере не добавляет устройство.
         </p>
@@ -684,47 +684,55 @@ function SubscriptionDevices({ sid, capacity, auto, transition, refreshKey }) {
   );
 }
 
-function ConnectApps({ link }) {
-  const [app, choose] = useState<"Happ" | "INCY">("Happ");
+const connectApps = {
+  Happ: {
+    scheme: "happ://add/",
+    site: "https://happ.info/ru/",
+    note: "Рекомендуем",
+  },
+  INCY: {
+    scheme: "incy://import/",
+    site: "https://incy.cc/#downloads",
+    note: "Альтернатива",
+  },
+  v2RayTun: {
+    scheme: "v2raytun://import/",
+    site: "https://v2raytun.com/",
+    note: "",
+  },
+};
+
+function ConnectApps({ link, guide }: { link: string; guide?: string }) {
+  const [app, choose] = useState<keyof typeof connectApps>("Happ");
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState(false);
+  const selected = connectApps[app];
   return (
     <section className="connect-apps" aria-label="Подключение в приложении">
       <div className="device-heading">
         <h3>
           <Link2 /> Подключение
         </h3>
-        <span className="device-counter">Happ / INCY</span>
       </div>
-      <p>
-        Выберите приложение. Для одной подписки достаточно одного клиента на
-        устройстве.
-      </p>
-      <div
-        className="connect-app-choice"
-        role="group"
-        aria-label="VPN-приложение"
-      >
-        <button
-          type="button"
-          aria-pressed={app === "Happ"}
-          onClick={() => choose("Happ")}
-        >
-          Happ <small>Рекомендуем</small>
-        </button>
-        <button
-          type="button"
-          aria-pressed={app === "INCY"}
-          onClick={() => choose("INCY")}
-        >
-          INCY <small>Альтернатива</small>
-        </button>
+      <p>Выберите одно VPN-приложение для этого устройства.</p>
+      <div className="connect-app-choice" role="group" aria-label="VPN-приложение">
+        {(Object.keys(connectApps) as (keyof typeof connectApps)[]).map((name) => (
+          <button
+            key={name}
+            type="button"
+            aria-pressed={app === name}
+            onClick={() => choose(name)}
+          >
+            {name}
+            {connectApps[name].note && <small>{connectApps[name].note}</small>}
+          </button>
+        ))}
       </div>
       <ol>
         <li>Установите {app}, если его ещё нет.</li>
         <li>
-          Скопируйте ссылку. В {app} нажмите «+» и добавьте подписку из буфера
-          обмена.
+          Откройте ссылку в {app}. Если приложение не открылось, скопируйте
+          ссылку и импортируйте подписку из буфера обмена.
         </li>
         <li>Дождитесь списка серверов, выберите сервер и включите VPN.</li>
       </ol>
@@ -745,28 +753,22 @@ function ConnectApps({ link }) {
         >
           <Copy /> Скопировать ссылку
         </button>
-        {app === "Happ" && (
-          <a className="connect-install" href={"happ://add/" + link}>
-            Добавить в Happ <ArrowUpRight />
-          </a>
-        )}
-        {app === "INCY" && (
-          <a className="connect-install" href={`incy://import/${link}`}>
-            Открыть в INCY <ArrowUpRight />
-          </a>
-        )}
+        <a className="connect-install" href={selected.scheme + link}>
+          Открыть в {app} <ArrowUpRight />
+        </a>
         <a
           className="connect-install"
-          href={
-            app === "Happ"
-              ? "https://www.happ.su/"
-              : "https://github.com/INCY-DEV/incy-platforms"
-          }
+          href={selected.site}
           rel="noreferrer"
           target="_blank"
         >
-          Скачать {app} <ArrowUpRight />
+          {app === "v2RayTun" ? "Сайт v2RayTun" : "Скачать " + app} <ArrowUpRight />
         </a>
+        {guide && (
+          <a className="connect-install" href={guide} rel="noreferrer" target="_blank">
+            Инструкция для моего устройства <ArrowUpRight />
+          </a>
+        )}
       </div>
       {copied && <p role="status">Ссылка скопирована.</p>}
       {copyError && (
@@ -1348,13 +1350,13 @@ function App() {
         ))}
       </div>
       <p>{content[device] || steps[device]}</p>
-      <a href="https://www.happ.su/" rel="noreferrer" target="_blank">
+      <a href="https://happ.info/ru/" rel="noreferrer" target="_blank">
         Скачать Happ <ArrowUpRight />
       </a>
       <p>
-        Happ рекомендуем по умолчанию. INCY тоже поддерживает импорт подписки:
-        выберите «Добавить подписку» и вставьте ссылку. Затем откройте
-        «Устройства» и обновите список.
+        Если предпочитаете INCY или v2RayTun, откройте «Подписки» →
+        «Подключить VPN» и выберите приложение. После импорта обновите список
+        в разделе «Устройства».
       </p>
       <a href="#support">Помощь с настройкой →</a>
     </article>
@@ -1440,14 +1442,14 @@ function App() {
         const run = async (action: string) => {
           try {
             const v = await api("sub/" + s.id + "/" + action, {});
+            if (action === "invite") {
+              prompt("Одноразовое приглашение", v.url);
+              return;
+            }
             if (action === "confirm" && v.activated === false) {
               E(
                 "Подключение пока не подтверждено. Обновите профиль в VPN-клиенте и повторите проверку позже.",
               );
-              return;
-            }
-            if (action === "invite") {
-              prompt("Одноразовое приглашение", v.url);
               return;
             }
             await reload();
@@ -1515,7 +1517,9 @@ function App() {
               s.end > Date.now() / 1000 && (
                 <Traffic sid={s.id} reload={reload} />
               )}
-            {s.link && connecting && <ConnectApps key={s.id} link={s.link} />}
+            {s.link && connecting && (
+              <ConnectApps key={s.id} link={s.link} guide={s.connect_page} />
+            )}
             {s.link && !mini && !connecting && (
               <button className="primary" onClick={() => connect(s.id)}>
                 <Silver name="connect" /> Подключить VPN <ArrowRight />
@@ -1585,14 +1589,18 @@ function App() {
             </div>
             {s.transition && (
               <p>
-                Переход на новую сеть. Получите приглашение, импортируйте ссылку
-                в VPN-клиент и обновите профиль. Затем проверьте переход.
-                Постоянная ссылка останется прежней.
+                Переход на новую сеть. Обновите профиль в VPN-приложении по
+                постоянной ссылке, затем нажмите «Проверить переход».{' '}
+                {s.link
+                  ? "Если подписка ещё не добавлена, импортируйте её на этом экране."
+                  : "Если постоянной ссылки нет, воспользуйтесь приглашением."}
               </p>
             )}
             {s.transition && s.status === "active" && (
               <div className="row">
-                <button onClick={() => run("invite")}>Приглашение</button>
+                {!s.link && (
+                  <button onClick={() => run("invite")}>Приглашение</button>
+                )}
                 <button onClick={() => run("confirm")}>
                   Проверить переход
                 </button>

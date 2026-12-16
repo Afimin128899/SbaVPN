@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily encrypted SbaVPN backup
+
+[Timer]
+OnCalendar=*-*-* 03:10:00 UTC
+Persistent=true
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target

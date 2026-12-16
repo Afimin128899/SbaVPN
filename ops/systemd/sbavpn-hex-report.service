@@ -1,0 +1,13 @@
+[Unit]
+Description=Read-only HexPartners reconciliation page scan
+Wants=network-online.target
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/sbavpn
+StateDirectory=sbavpn-hex
+StateDirectoryMode=0700
+UMask=0077
+TimeoutStartSec=14min
+ExecStart=/usr/bin/python3 /opt/sbavpn/scripts/reconcile_hex_nightly.py --state-dir /var/lib/sbavpn-hex

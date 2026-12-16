@@ -479,6 +479,11 @@ try {
       .getAttribute("href"),
     "incy://import/https://example.invalid/test-only/8",
   );
+  await button("v2RayTun").click();
+  assert.equal(
+    await page.getByRole("link", { name: /Открыть в v2RayTun/ }).getAttribute("href"),
+    "v2raytun://import/https://example.invalid/test-only/8",
+  );
   devicesUnavailable = true;
   await button("Обновить список").click();
   await page

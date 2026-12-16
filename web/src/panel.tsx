@@ -1,6 +1,9 @@
 import { TrafficPricing } from "./Traffic";
+import { BotEditor } from "./BotEditor";
 import { Operations } from "./Operations";
 import { Activity } from "./Activity";
+import { Analytics } from "./Analytics";
+import { Campaigns } from "./Campaigns";
 import React, { useEffect, useState } from "react";
 import { api, labels } from "./shared";
 import { SitePaymentSetup } from "./sitePayments";
@@ -166,10 +169,13 @@ export function Panel({ Ticket }) {
       {stats?.resources?.includes("tariffs") && (
         <>
           <Operations />
+          <Analytics />
+          <Campaigns />
           <Activity />
         </>
       )}
       {stats?.resources?.includes("tariffs") && <TrafficPricing />}
+      {stats?.resources?.includes("tariffs") && <BotEditor />}
       {stats?.backup && (
         <button
           onClick={() => {
@@ -232,13 +238,6 @@ export function Panel({ Ticket }) {
             </article>
           ))}
       </div>
-      {stats?.sales?.map((x) => (
-        <article key={x.currency}>
-          {x.currency} · Продаж {x.sales} · Выручка {x.gross} · Комиссии{" "}
-          {x.fees ?? "—"} · Затраты ¢{x.cost_usd_cent} · Прибыль{" "}
-          {x.profit_minor ?? "—"}
-        </article>
-      ))}
       <div className="row">
         <select
           value={name}
@@ -567,13 +566,17 @@ export function Panel({ Ticket }) {
               <button
                 onClick={async () => {
                   if (confirm(String(actions[op][0]) + " · ID " + id + "?")) {
-                    await api("admin/action/" + op, {
-                      id,
-                      data: JSON.parse(data),
-                    });
-                    await load();
-                    await dashboard();
-                    alert("Выполнено");
+                    try {
+                      await api("admin/action/" + op, {
+                        id,
+                        data: JSON.parse(data),
+                      });
+                      await load();
+                      await dashboard();
+                      alert("Выполнено");
+                    } catch (error) {
+                      alert(error.message);
+                    }
                   }
                 }}
               >

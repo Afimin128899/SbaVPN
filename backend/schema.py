@@ -334,3 +334,37 @@ purchases_after_topup = table(
     obj("terms"),
     field("status"),
 )
+
+
+campaigns = table(
+    "ad_campaigns",
+    c("code", unique=True),
+    c("name"),
+    c("source"),
+    flag("enabled", True),
+    Column("budget_kopecks", BigInteger),
+    CheckConstraint("budget_kopecks >= 0"),
+)
+campaign_starts = table(
+    "ad_campaign_starts",
+    fk("cid", "ad_campaigns"),
+    fk("uid"),
+    flag("attributed"),
+    UniqueConstraint("cid", "uid"),
+    Index("ix_ad_campaign_starts_created", "created"),
+)
+Index(
+    "one_attributed_campaign",
+    campaign_starts.c.uid,
+    unique=True,
+    postgresql_where=campaign_starts.c.attributed,
+    sqlite_where=campaign_starts.c.attributed,
+)
+campaign_spend = table(
+    "ad_campaign_spend",
+    fk("cid", "ad_campaigns"),
+    num("day"),
+    num("kopecks"),
+    CheckConstraint("kopecks >= 0"),
+    UniqueConstraint("cid", "day"),
+)

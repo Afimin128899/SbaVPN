@@ -136,7 +136,8 @@ _LANDING = (
 )
 
 
-def landing(link, item):
+def landing(link, item, *, provider_import=False):
+    transition = getattr(item, "transition", False)
     until = (
         datetime.fromtimestamp(item.end, timezone(timedelta(hours=3))).strftime(
             "%d.%m.%Y · %H:%M МСК"
@@ -160,12 +161,12 @@ def landing(link, item):
                 f'<a href="https://t.me/{bot}?start={name}_{item.id}">{label}</a>'
             )
 
-        if not item.trial:
+        if not transition and not item.trial:
             if item.days and item.enabled:
                 action("renew", "Продлить подписку")
             if capacity:
                 action("packs", "Докупить ГБ")
-        else:
+        elif item.trial and not transition:
             actions.append(
                 f'<a href="https://t.me/{bot}?start=plans">Выбрать тариф</a>'
             )
@@ -182,6 +183,18 @@ def landing(link, item):
         _LANDING.replace("__NONCE__", nonce)
         .replace("__QR__", qr)
         .replace("__UNTIL__", until)
+        .replace("__STATUS__", "Переход" if transition else "Активна")
+        .replace(
+            "__TRANSITION__",
+            "<p>Если подписка уже добавлена, обновите её в VPN-приложении. "
+            "Постоянная ссылка при переходе не меняется.</p>" if transition else "",
+        )
+        .replace(
+            "__IMPORT_NOTE__",
+            "<p>Этот способ добавляет прямую ссылку поставщика. "
+            "В приложении будет сохранён его домен, а не адрес SbaVPN.</p>"
+            if provider_import else "",
+        )
         .replace("__ACTIONS__", "".join(actions))
         .replace("__TRAFFIC__", traffic)
         .replace("__DEVICES__", str(item.devices or item.plan_devices or "—"))
@@ -288,6 +301,7 @@ async def connection(sid: int, token: str, req: Request, d=D):
                     subs.c.id,
                     subs.c.end,
                     subs.c.status,
+                    subs.c.transition,
                     subs.c.used,
                     subs.c.devices,
                     subs.c.traffic_cap,
@@ -303,7 +317,6 @@ async def connection(sid: int, token: str, req: Request, d=D):
                 .where(
                     subs.c.id == sid,
                     subs.c.status.in_(["active", "expired"]),
-                    ~subs.c.transition,
                     ~users.c.blocked,
                 )
             )
@@ -316,8 +329,10 @@ async def connection(sid: int, token: str, req: Request, d=D):
     url = reveal(item.link)
     if not allowed_upstream(url) or not hmac.compare_digest(token_for(sid, url), token):
         raise HTTPException(404)
+    agent = req.headers.get("user-agent", "")
+    if "telegrambot" in agent.lower():
+        return Response(status_code=204, headers=PRIVATE)
     if item.status == "expired" or item.end <= now():
-        agent = req.headers.get("user-agent", "")
         if (
             req.method == "HEAD"
             or req.headers.get("x-hwid")
@@ -347,17 +362,13 @@ async def connection(sid: int, token: str, req: Request, d=D):
         )
     if req.method == "HEAD":
         return Response(headers=PRIVATE)
-    agent = req.headers.get("user-agent", "")
     device = req.headers.get("x-hwid", "").strip() or CLIENT.search(agent)
     if not device:
-        if short and "telegrambot" in agent.lower():
-            return Response(status_code=204, headers=PRIVATE)
-        target = (
-            url
-            if short and env("SUBSCRIPTION_PROVIDER_IMPORT") == "1"
-            else f"{public}{req.url.path}"
+        provider_import = bool(short and env("SUBSCRIPTION_PROVIDER_IMPORT") == "1")
+        target = url if provider_import else f"{public}{req.url.path}"
+        return await asyncio.to_thread(
+            landing, target, item, provider_import=provider_import
         )
-        return await asyncio.to_thread(landing, target, item)
     # The provider decides whether this device can enroll; never synthesize identity.
     headers = {
         name: req.headers[name] for name in REQUEST_HEADERS if name in req.headers

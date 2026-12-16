@@ -868,10 +868,10 @@
 }
 .connect-app-choice {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
 }
-.connect-app-choice button { display: grid; justify-items: center; gap: 2px; }
+.connect-app-choice button { display: grid; justify-items: center; gap: 2px; padding-inline: 5px; }
 .connect-app-choice button[aria-pressed="true"] { border-color: #9dcaff; background: #294766; }
 .connect-app-choice small { font-size: .72rem; color: #cfdef2; }
 .connect-apps ol { padding-left: 1.25rem; }

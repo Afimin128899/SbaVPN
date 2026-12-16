@@ -33,7 +33,6 @@ async def preflight():
             ~users.c.blocked,
             subs.c.status == "active",
             subs.c.end > now(),
-            ~subs.c.transition,
             subs.c.link != "",
         )
     )

@@ -9,12 +9,12 @@ import tempfile
 from pathlib import Path
 from uuid import uuid4
 
-import pyotp
 from aiogram.types import BufferedInputFile
 from sqlalchemy import select
 
-from backend.core import add, cache, db, digest, edit, env, now, one, require, reveal
+from backend.core import add, cache, db, digest, edit, env, now, one, require
 from backend.schema import admins, audit, jobs, roles, users
+from backend.security import totp_step
 
 KIND = "database_export"
 CHUNK = 40 * 1024 * 1024
@@ -55,9 +55,10 @@ async def request_export(d, uid, otp):
     if hits == 1:
         await cache.expire(key, 300)
     require(hits <= 5, "Повторите через 5 минут", 429)
-    step = now() // 30
-    require(step > a.last_step, "Дождитесь следующего кода TOTP", 409)
-    require(pyotp.TOTP(reveal(a.otp)).verify(otp), "Неверный код", 403)
+    stamp = now()
+    require(stamp // 30 > a.last_step, "Дождитесь следующего кода TOTP", 409)
+    step = totp_step(a, otp, stamp)
+    require(step is not None, "Неверный код", 403)
     require(
         not await one(d, jobs, jobs.c.kind == KIND, jobs.c.created > now() - 300),
         "Запрос уже принят. Интервал между выгрузками — 5 минут.",

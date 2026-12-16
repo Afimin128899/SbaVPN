@@ -156,9 +156,10 @@ def decorate(rows, custom=True):
         if b.text.startswith("Назад"):
             key = "arrows"
         key = key or "bolt"
-        if custom and ids.get(key):
-            return b.model_copy(update={"icon_custom_emoji_id": ids[key]})
-        return b.model_copy(update={"text": symbols[key] + " " + b.text})
+        custom_id = b.icon_custom_emoji_id or ids.get(key)
+        if custom and custom_id:
+            return b.model_copy(update={"icon_custom_emoji_id": custom_id})
+        return b.model_copy(update={"icon_custom_emoji_id": None, "text": symbols[key] + " " + b.text})
 
     return [[icon(b) for b in row] for row in rows]
 
@@ -170,11 +171,13 @@ def glyph(key):
     return symbol
 
 
-async def with_icons(rows, send):
+async def with_icons(rows, send, *, caption=''):
     """Retry only rejected requests, never ambiguous network failures."""
     try:
         return await send(decorate(rows), True)
     except TelegramBadRequest:
-        if not ids:
+        if not ids and "<tg-emoji" not in caption and not any(
+            b.icon_custom_emoji_id for row in rows for b in row
+        ):
             raise
         return await send(decorate(rows, False), False)

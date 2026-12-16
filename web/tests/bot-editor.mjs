@@ -1,0 +1,101 @@
+/** The real mobile admin UI on a local stub, with no Telegram or payment traffic. */
+import assert from "node:assert/strict";
+import { resolve } from "node:path";
+import { chromium } from "playwright";
+
+const browser = await chromium.launch({
+  executablePath: process.env.CHROMIUM || undefined,
+});
+try {
+  const page = await browser.newPage({
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+    locale: "ru-RU",
+  });
+  page.setDefaultTimeout(5000);
+  const errors = [];
+  const mutations = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  let saved = {};
+  await page.route("**/*", async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    const path = url.pathname;
+    const respond = (json) => route.fulfill({ json });
+    if (url.hostname === "telegram.org")
+      return route.fulfill({ body: "", contentType: "application/javascript" });
+    if (url.origin !== "https://app.test") return route.abort();
+    if (path === "/admin/")
+      return route.fulfill({ path: resolve("dist/index.html") });
+    if (path.startsWith("/static/"))
+      return route.fulfill({ path: resolve("dist" + path) });
+    if (path.startsWith("/assets/"))
+      return route.fulfill({ path: resolve(".." + path) });
+    if (path === "/api/public")
+      return respond({
+        images: { logo: "28_logo.png" },
+        content: {},
+        tariffs: [],
+      });
+    if (path === "/api/me") return respond({ user: { tg: 1 }, tickets: [] });
+    if (path === "/api/admin/dashboard")
+      return respond({ resources: ["support_tickets", "tariffs"], files: [] });
+    if (path === "/api/admin/support_tickets") return respond([]);
+    if (path === "/api/admin/bot-editor")
+      return respond([
+        {
+          section: "home",
+          default_asset: "02_menu.png",
+          assets: ["02_menu.png"],
+          title_editable: true,
+          body_editable: false,
+          button_keys: ["cb:buy", "cb:promo"],
+        },
+      ]);
+    if (path === "/api/admin/bot-editor/home") {
+      if (req.method() === "GET")
+        return respond({ version: "fixture", screen: saved });
+      const { screen } = req.postDataJSON();
+      if (url.searchParams.get("preview") === "true")
+        return respond({ version: "fixture", screen });
+      if (!req.headers()["x-sba-otp"])
+        return route.fulfill({
+          status: 403,
+          headers: { "X-Sba-Step-Up": "required" },
+          json: { detail: "Код 2FA" },
+        });
+      mutations.push(req.headers()["x-sba-otp"]);
+      saved = screen;
+      return respond({ version: "fixture2", screen: saved });
+    }
+    return route.fulfill({ status: 404, json: {} });
+  });
+
+  await page.goto("https://app.test/admin/");
+  await page.getByText("Оформление Telegram-бота", { exact: true }).click();
+  await page.getByLabel("Заголовок").fill("Семейный VPN");
+  await page.getByLabel("Вводный текст").fill("Начните с главного меню");
+  await page.getByRole("button", { name: "Предпросмотр", exact: true }).click();
+  const preview = page.getByRole("region", { name: "Предпросмотр оформления" });
+  await preview.getByText("Семейный VPN").waitFor();
+  assert.equal(mutations.length, 0);
+  await page.getByRole("button", { name: "Сохранить с 2FA" }).click();
+  const dialog = page.getByRole("dialog", { name: "Подтвердите действие" });
+  const otp = dialog.getByLabel("Новый шестизначный код из приложения 2FA");
+  await otp.waitFor();
+  assert.equal(await otp.getAttribute("type"), "password");
+  await otp.fill("123456");
+  await dialog
+    .getByRole("button", { name: "Подтвердить", exact: true })
+    .click();
+  await page.getByText("Сохранено. Откройте раздел в боте заново.").waitFor();
+  assert.deepEqual(mutations, ["123456"]);
+  assert.equal(saved.heading, "Семейный VPN");
+  assert.deepEqual(errors, []);
+  console.log(
+    "Mobile admin editor: safe preview, password-masked 2FA, one publish",
+  );
+} finally {
+  await browser.close();
+}
