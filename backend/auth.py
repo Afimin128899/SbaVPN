@@ -111,7 +111,8 @@ async def login(req: Request, response: Response, b: Login):
     channel = req.headers.get("x-sba")
     require(channel in CHANNELS)
     ip = req.headers.get("x-real-ip") or (req.client.host if req.client else "unknown")
-    key = f"login:{digest(ip[:128])}:{now() // 60}"
+    received = now()
+    key = f"login:{digest(ip[:128])}:{received // 60}"
     require(await rate_hits(key, 70) <= 15, "Слишком много попыток", 429)
     async with db.begin() as d:
         if channel == "mini":
@@ -146,12 +147,14 @@ async def login(req: Request, response: Response, b: Login):
                 require(a, "Отказано", 403)
                 role = await d.scalar(select(roles.c.role).where(roles.c.id == a.role_id))
                 require(role in ("owner", "support"), "Отказано", 403)
-                key = f"admin-login:{u.id}:{now() // 300}"
+                key = f"admin-login:{u.id}:{received // 300}"
                 require(int(await cache.get(key) or 0) < 5, "Слишком много попыток", 429)
                 step = None
                 try:
                     if await asyncio.to_thread(PasswordHasher().verify, a.password, b.password):
-                        step = totp_step(a, b.otp, now())
+                        # Validate the code for the server-received step, not a
+                        # later step after password verification.
+                        step = totp_step(a, b.otp, received)
                 except (InvalidHashError, VerificationError):
                     pass
                 if step is None:

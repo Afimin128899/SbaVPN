@@ -444,10 +444,15 @@ async def test_expiry_and_consent(monkeypatch):
         assert (await one(d, deliveries)).uid == u.id
 
 
-async def test_admin_totp():
+async def test_admin_totp(monkeypatch):
     import pyotp
     from argon2 import PasswordHasher
 
+    from backend import auth
+
+    received = now() // 30 * 30 + 29
+    clock = [received]
+    monkeypatch.setattr(auth, "now", lambda: clock[0])
     key = pyotp.random_base32()
     async with db.begin() as d:
         u = await register(d, 1, "Admin")
@@ -473,7 +478,15 @@ async def test_admin_totp():
             )
 
         assert (await login("bad")).status_code == 403
-        assert (await login(pyotp.TOTP(key).now())).status_code == 200
+        verify = PasswordHasher.verify
+
+        def verify_across_boundary(self, hashed, password):
+            valid = verify(self, hashed, password)
+            clock[0] = received + 1
+            return valid
+
+        monkeypatch.setattr(PasswordHasher, "verify", verify_across_boundary)
+        assert (await login(pyotp.TOTP(key).at(received))).status_code == 200
         assert (await c.get("/api/admin/dashboard")).status_code == 403
         assert (await c.get("/api/admin/activity")).status_code == 403
         assert (await c.get("/api/admin/support_tickets")).status_code == 200
@@ -643,8 +656,11 @@ async def backup_owner(monkeypatch, recipient):
     import pyotp
     from fastapi import Response
 
+    from backend import backup
     from backend.auth import session
 
+    stamp = now() // 30 * 30
+    monkeypatch.setattr(backup, "now", lambda: stamp)
     key = pyotp.random_base32()
     monkeypatch.setenv("ADMIN_IDS", "100")
     monkeypatch.setenv("BACKUP_OWNER_ID", "100")
@@ -655,7 +671,7 @@ async def backup_owner(monkeypatch, recipient):
         await add(d, admins, uid=u.id, role_id=rid, password="unused", otp=seal(key))
         response = Response()
         await session(d, response, u.id, "admin")
-    return response.headers["set-cookie"].split(";")[0], pyotp.TOTP(key).now()
+    return response.headers["set-cookie"].split(";")[0], pyotp.TOTP(key).at(stamp)
 
 
 async def test_backup_restrictions(monkeypatch):
