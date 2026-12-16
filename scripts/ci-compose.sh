@@ -27,7 +27,9 @@ sed -i "s/^DOMAIN=$/DOMAIN=ci.invalid/;s/^APP_ENV=production$/APP_ENV=test/;s/^A
 docker compose config --quiet
 docker compose build migrate website
 docker compose up -d --wait --wait-timeout 120 postgres redis
-docker compose run --rm --no-deps migrate bash scripts/test.sh --ci-container
+# Mount only the public example, never the CI .env or any production environment.
+docker compose run --rm --no-deps -v "$PWD/.env.example:/app/.env.example:ro" \
+ migrate bash scripts/test.sh --ci-container
 docker compose up -d --wait --wait-timeout 120 backend website miniapp admin
 docker compose exec -T backend python scripts/ci-smoke.py
 

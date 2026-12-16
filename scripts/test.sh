@@ -53,4 +53,9 @@ END $$;
 DELETE FROM settings WHERE key='funding';
 SQL
 python -m alembic check
-python -m pytest -q
+if [[ ${1:-} == --ci-container ]]; then
+ # Git-based updater scenarios run on the Actions host, not in the service image.
+ python -m pytest -q -p no:cacheprovider --ignore=backend/tests/test_safe_update.py
+else
+ python -m pytest -q
+fi

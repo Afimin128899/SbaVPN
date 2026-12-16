@@ -21,6 +21,7 @@ jobs:
       - run: python -m pip install -r requirements.txt
       - run: ruff check --select F,I backend bot scripts
       - run: bash install.sh --check
+      - run: python -m pytest -q backend/tests/test_safe_update.py
       - name: Install age on the runner
         run: |
           sudo apt-get update

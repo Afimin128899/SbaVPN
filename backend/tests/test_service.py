@@ -89,11 +89,12 @@ def signed(age=0):
 
 
 def client(channel="site"):
+    origin = "https://" + env("DOMAIN")
     return httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
-        base_url="https://test.local",
+        base_url=origin,
         headers={
-            "Origin": "https://test.local",
+            "Origin": origin,
             "X-Sba": channel,
             "X-Real-IP": uuid4().hex,
         },
@@ -945,7 +946,7 @@ async def test_silver_pack(monkeypatch):
     monkeypatch.setenv("ADMIN_IDS", "42")
     await bot_owner_fixture(42)
     bot = AsyncMock()
-    bot.me.return_value = SimpleNamespace(username="TestBot")
+    bot.me.return_value = SimpleNamespace(username=env("BOT_USERNAME"))
     m = SimpleNamespace(
         chat=SimpleNamespace(type="private"),
         from_user=SimpleNamespace(id=1),
@@ -1086,7 +1087,7 @@ async def test_icon_probe(monkeypatch, accepted):
     monkeypatch.setattr(icons, "ids", {})
     bot = AsyncMock()
     bot.id = 888
-    bot.me.return_value = SimpleNamespace(username="TestBot")
+    bot.me.return_value = SimpleNamespace(username=env("BOT_USERNAME"))
     bot.get_sticker_set.return_value = SimpleNamespace(
         stickers=[SimpleNamespace(emoji="🏠", custom_emoji_id="999")]
     )
