@@ -110,6 +110,14 @@ def date(n):
     return datetime.fromtimestamp(n, UTC).strftime("%d.%m.%Y")
 
 
+def subscription_state(status, end, days, stamp):
+    # A recorded deadline can expire an active term before the webhook arrives.
+    # Do not relabel paused, unknown, or lifetime subscriptions based on a date.
+    if status == "active" and (days or 0) > 0 and 0 < end <= stamp:
+        return "expired"
+    return status
+
+
 async def page(d, u, key):
     parts = key.split(":")
     p = parts[0]
@@ -334,6 +342,7 @@ async def page(d, u, key):
             if p == "subscriptions"
             else "1. Откройте инструкцию для своего устройства.\n2. Установите указанный VPN-клиент.\n3. Выберите активную подписку и импортируйте ссылку в клиент.\n\nХраните ссылку в секрете."
         )
+        stamp = now()
         for s in await rows(
             d,
             select(subs, tariffs.c.name, tariffs.c.days)
@@ -342,16 +351,23 @@ async def page(d, u, key):
             .order_by(subs.c.id.desc())
             .limit(30),
         ):
-            if p == "connect" and (s["status"] != "active" or s["end"] <= now()):
+            if p == "connect" and (s["status"] != "active" or s["end"] <= stamp):
                 continue
             status = {
                 "active": "Активна",
                 "expired": "Истекла",
                 "frozen": "Приостановлена",
-            }.get(s["status"], "Проверить")
+            }.get(
+                subscription_state(s["status"], s["end"], s["days"], stamp), "Проверить"
+            )
+            until = (
+                ("Срок уточняется" if s["end"] <= 0 else date(s["end"]))
+                if s["days"]
+                else "Навсегда"
+            )
             row(
                 button(
-                    f"{s['name']} · {date(s['end']) if s['days'] else 'Навсегда'} · {status}",
+                    f"{s['name']} · {until} · {status}",
                     "sub:" + str(s["id"]),
                 )
             )
@@ -464,16 +480,18 @@ async def page(d, u, key):
     elif p == "sub":
         s = await owned(d, u.id, int(args[0]))
         t = await one(d, tariffs, tariffs.c.id == s.tid)
+        stamp = now()
+        state = subscription_state(s.status, s.end, t.days, stamp)
         status = {
             "active": "Активна",
             "expired": "Истекла",
             "frozen": "Приостановлена",
-        }.get(s.status, "Уточните статус в поддержке")
-        until = (
-            "Без срока окончания"
-            if not t.days
-            else f"До {date(s.end)} · {max(0, (s.end - now() + 86399) // 86400)} дн."
-        )
+        }.get(state, "Уточните статус в поддержке")
+        until = "Без срока окончания"
+        if t.days:
+            until = f"До {date(s.end)}" if s.end > 0 else "Дата окончания пока неизвестна"
+            if state == "active" and s.end > stamp:
+                until += f" · {(s.end - stamp + 86399) // 86400} дн."
         text = f"{t.name} · {status}\n{until}\nУстройств · {s.devices}\nБелые списки · {traffic(s.traffic_cap or t.traffic)}"
         if s.traffic_cap:
             left = max(0, s.traffic_cap - s.used)
@@ -481,7 +499,7 @@ async def page(d, u, key):
             text += f"\n{'▰' * bars}{'▱' * (10 - bars)} Осталось {left / 2**30:.2f} ГБ"
         if s.transition:
             text += "\n\nДля перехода на новую сеть обновите профиль по прежней ссылке в VPN-приложении. Затем в «Подключить VPN» нажмите «Проверить переход»."
-        if s.link and s.status == "active" and s.end > now():
+        if s.link and s.status == "active" and s.end > stamp:
             if not s.transition:
                 text += "\n\nОткройте настройки подключения, выберите Happ, INCY или v2RayTun и добавьте подписку. После импорта там же можно посмотреть устройства."
             branded = connect_url(s.id, s.link)
@@ -499,7 +517,7 @@ async def page(d, u, key):
             and not t.trial
             and s.status == "active"
             and not s.transition
-            and s.end > now()
+            and s.end > stamp
             and t.prices.get("wallet")
             and await methods(d, "rub_chat")
         ):
@@ -510,7 +528,7 @@ async def page(d, u, key):
             not t.trial
             and not s.transition
             and s.status == "active"
-            and s.end > now()
+            and s.end > stamp
             and (s.traffic_cap or t.traffic)
             and await methods(d, "rub_chat")
         ):
@@ -522,7 +540,7 @@ async def page(d, u, key):
         if t.trial:
             row(button("Выбрать тариф", "buy"))
         row(mini("Подключить VPN", f"connect&sid={s.id}"))
-        if s.status == "active" and not s.transition and s.end > now():
+        if s.status == "active" and not s.transition and s.end > stamp:
             row(button("Устройства", f"devices:{s.id}"))
         row(button("Обновить данные", "sync:" + args[0]))
         p = "subscriptions"
@@ -530,8 +548,18 @@ async def page(d, u, key):
         from backend.devices import list_devices, remove_device
 
         s = await owned(d, u.id, int(args[0]), True)
+        stamp = now()
+        days = (
+            await d.scalar(select(tariffs.c.days).where(tariffs.c.id == s.tid))
+            if s.status == "active" and 0 < s.end <= stamp
+            else 0
+        )
         require(
-            s.status == "active" and s.end > now() and not s.transition,
+            subscription_state(s.status, s.end, days, stamp) != "expired",
+            "Срок подписки истёк. Откройте «Мои подписки», чтобы продлить доступ или выбрать тариф.",
+        )
+        require(
+            s.status == "active" and s.end > stamp and not s.transition,
             "Подписка недоступна",
         )
         title = "Устройства"
@@ -549,11 +577,19 @@ async def page(d, u, key):
                 back = f"devices:{s.id}"
                 row(button("Подтвердить отключение", f"unlinkyes:{s.id}:{item['id']}"))
             else:
-                text = f"Занято мест · {len(devices)} из {s.devices}\n\n" + (
+                device_notes = []
+                if s.devices > 0:
+                    device_notes.append(f"Занято мест · {len(devices)} из {s.devices}")
+                    if len(devices) == s.devices:
+                        device_notes.append(
+                            "Все места по текущему лимиту заняты. Для нового устройства освободите место."
+                        )
+                device_notes.append(
                     "Выберите устройство для отключения."
                     if devices
                     else "После первого подключения устройство появится здесь."
                 )
+                text = "\n\n".join(device_notes)
                 for device in devices:
                     row(button(device["name"][:48], f"unlink:{s.id}:{device['id']}"))
                 row(button("Обновить список", key))

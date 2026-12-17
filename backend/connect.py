@@ -29,6 +29,9 @@ CLIENT = re.compile(
     r"\b(happ|incy|v2raytun|v2rayng|hiddify|sing-box|clash|mihomo|streisand|nekobox)\b",
     re.I,
 )
+HAPP_CLIENT = re.compile(r"\bhapp\b", re.I)
+USERINFO_FIELD = re.compile(r"(upload|download|total|expire)\s*=\s*([0-9]{1,19})", re.I)
+DEVICE_LIMIT_HEADERS = ("x-hwid-max-devices-reached", "x-hwid-limit")
 REQUEST_HEADERS = (
     "accept",
     "user-agent",
@@ -43,9 +46,11 @@ RESPONSE_HEADERS = (
     "profile-update-interval",
     "profile-web-page-url",
     "subscription-userinfo",
+    "sub-expire",
+    "expiry-banner-text",
     "subscription-always-hwid-enable",
     "support-url",
-    "x-hwid-max-devices-reached",
+    *DEVICE_LIMIT_HEADERS,
     "x-hwid-not-supported",
     "x-hwid-required",
     "x-hwid-error",
@@ -282,6 +287,33 @@ async def download(url, host, headers):
         raise HTTPException(502) from None
 
 
+def supply_expiry(headers, end, agent):
+    raw = headers.get("subscription-userinfo", "")
+    if raw.strip() == "0":
+        # INCY documents this value as an explicit opt-out of subscription info.
+        return
+    if any(
+        headers.get(name, "").strip().lower() in ("true", "1")
+        for name in DEVICE_LIMIT_HEADERS
+    ):
+        # A provider may communicate a limit even on a nominally successful response.
+        return
+    fields = {}
+    for value in raw.split(";"):
+        if (match := USERINFO_FIELD.fullmatch(value.strip())) and (
+            int(match[2]) <= 2**63 - 1
+        ):
+            fields.setdefault(match[1].lower(), match[2])
+    if not int(fields.get("expire", "0")):
+        fields["expire"] = str(end)
+        headers["subscription-userinfo"] = "; ".join(
+            f"{name}={value}" for name, value in fields.items()
+        )
+    # Happ's native notice uses the saved expiry. Respect an explicit upstream setting.
+    if HAPP_CLIENT.search(agent):
+        headers.setdefault("sub-expire", "true")
+
+
 @router.api_route("/sub/{sid}-{token}", methods=["GET", "HEAD"])
 @router.api_route("/api/connect/{sid}/{token}", methods=["GET", "HEAD"])
 async def connection(sid: int, token: str, req: Request, d=D):
@@ -375,4 +407,7 @@ async def connection(sid: int, token: str, req: Request, d=D):
     }
     if any(len(value) > 1024 for value in headers.values()):
         raise HTTPException(400)
-    return await forward(url, headers)
+    response = await forward(url, headers)
+    if 200 <= response.status_code < 300 and item.days > 0 and not item.trial:
+        supply_expiry(response.headers, item.end, agent)
+    return response

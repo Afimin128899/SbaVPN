@@ -20,6 +20,7 @@ REPLACEMENT = "https://provider.example.invalid/private/replacement"
 @pytest.mark.asyncio
 async def test_connect_flow(monkeypatch):
     monkeypatch.setenv("SUBSCRIPTION_CONNECT_PAGE", "1")
+    monkeypatch.setenv("SUBSCRIPTION_PROVIDER_IMPORT", "0")
     monkeypatch.setenv("DOMAIN", urlsplit(ORIGIN).netloc)
     monkeypatch.setenv("SUBSCRIPTION_UPSTREAM_HOSTS", "provider.example.invalid")
     monkeypatch.setattr(cache, "incr", AsyncMock(return_value=1))
@@ -38,7 +39,9 @@ async def test_connect_flow(monkeypatch):
         await d.run_sync(subs.create)
         await d.execute(insert(users).values(id=1, created=now(), tg=17, invite="test"))
         await d.execute(
-            insert(tariffs).values(id=1, created=now(), name="Test", plan="test")
+            insert(tariffs).values(
+                id=1, created=now(), name="Test", plan="test", days=30
+            )
         )
         await d.execute(
             insert(subs).values(
@@ -125,6 +128,8 @@ async def test_connect_flow(monkeypatch):
                 and opened.content == b"fixture-provider-response"
             )
             assert opened.headers["profile-title"] == "Fixture"
+            assert opened.headers["subscription-userinfo"] == f"expire={expiry}"
+            assert opened.headers["sub-expire"] == "true"
             assert opened.headers["content-type"].startswith("text/plain")
             assert (
                 "location" not in opened.headers and "set-cookie" not in opened.headers
@@ -162,10 +167,84 @@ async def test_connect_flow(monkeypatch):
             assert len(upstream_calls) == 1
             assert (await client.get(short, headers=device)).content == opened.content
             upstream_status = 403
-            assert (await client.get(url, headers=device)).status_code == 403
+            denied = await client.get(url, headers=device)
+            assert denied.status_code == 403 and denied.content == opened.content
+            assert "subscription-userinfo" not in denied.headers
+            assert "x-hwid-max-devices-reached" not in denied.headers
+            assert "x-hwid-limit" not in denied.headers
             upstream_status = 302
             assert (await client.get(url, headers=device)).status_code == 502
             assert len(upstream_calls) == 4
+
+            async def refresh(agent, metadata, *, status=200, body=b"fixture"):
+                upstream = AsyncMock(
+                    return_value=httpx.Response(status, content=body, headers=metadata)
+                )
+                monkeypatch.setattr(
+                    httpx.AsyncHTTPTransport, "handle_async_request", upstream
+                )
+                result = await client.get(url, headers={**device, "user-agent": agent})
+                upstream.assert_awaited_once()
+                assert result.status_code == status and result.content == body
+                return result
+
+            provider_date = f"upload=42;download=314;total=1000;expire={expiry - 1}"
+            native = await refresh(
+                "Happ/4.0", {"subscription-userinfo": provider_date, "sub-expire": "0"}
+            )
+            assert native.headers["subscription-userinfo"] == provider_date
+            assert native.headers["sub-expire"] == "0"
+
+            usage = "upload=42; download=314; total=1000"
+            native = await refresh(
+                "INCY/3.0/Android",
+                {
+                    "subscription-userinfo": usage + "; expire=unknown",
+                    "expiry-banner-text": "Check your plan",
+                    "new-url": "https://different.example.invalid",
+                },
+            )
+            assert (
+                native.headers["subscription-userinfo"] == f"{usage}; expire={expiry}"
+            )
+            assert native.headers["expiry-banner-text"] == "Check your plan"
+            assert "sub-expire" not in native.headers
+            assert "new-url" not in native.headers
+
+            hidden = await refresh("INCY/3.0", {"subscription-userinfo": "0"})
+            assert hidden.headers["subscription-userinfo"] == "0"
+            assert "sub-expire" not in hidden.headers
+
+            limit = {
+                "X-HWID-Max-Devices-Reached": "true",
+                "X-HWID-Limit": "true",
+                "X-Unrelated-Header": "ignore",
+            }
+            denied = await refresh("v2RayTun/5.0", limit, status=403, body=b"")
+            assert denied.headers["x-hwid-max-devices-reached"] == "true"
+            assert denied.headers["x-hwid-limit"] == "true"
+            assert "x-unrelated-header" not in denied.headers
+            assert "subscription-userinfo" not in denied.headers
+            marked = await refresh("Happ/4.0", limit)
+            assert "subscription-userinfo" not in marked.headers
+            assert "sub-expire" not in marked.headers
+
+            for days, trial in ((0, False), (3, True)):
+                async with db.begin() as d:
+                    await d.execute(
+                        update(tariffs)
+                        .where(tariffs.c.id == 1)
+                        .values(days=days, trial=trial)
+                    )
+                other = await refresh("Happ/4.0", {})
+                assert "subscription-userinfo" not in other.headers
+                assert "sub-expire" not in other.headers
+            async with db.begin() as d:
+                await d.execute(
+                    update(tariffs)
+                    .where(tariffs.c.id == 1)
+                    .values(days=30, trial=False)
+                )
 
             async def no_hwid(transport, request):
                 assert request.headers["user-agent"] == "Happ/3.1"
@@ -191,6 +270,12 @@ async def test_connect_flow(monkeypatch):
                 ),
             )
             assert (await client.get(short, headers=device)).status_code == 502
+            monkeypatch.setattr(
+                httpx.AsyncHTTPTransport,
+                "handle_async_request",
+                AsyncMock(return_value=httpx.Response(200, content=b"")),
+            )
+            assert (await client.get(short, headers=device)).status_code == 502
             assert (
                 await client.get(url[:-1] + ("f" if url[-1] != "f" else "0"))
             ).status_code == 404
@@ -201,7 +286,10 @@ async def test_connect_flow(monkeypatch):
             expired = await client.get(short, headers={"accept": "text/html"})
             assert expired.status_code == 404 and "Срок подписки истёк" in expired.text
             assert UPSTREAM not in expired.text and "data:image" not in expired.text
-            assert (await client.get(short, headers=device)).status_code == 404
+            refused = await client.get(short, headers=device)
+            assert refused.status_code == 404 and not refused.content
+            assert "subscription-userinfo" not in refused.headers
+            assert "sub-expire" not in refused.headers
             assert (await client.get(url)).status_code == 404
             await update_sub(end=expiry, transition=True)
             for address in [url, short]:
@@ -209,8 +297,11 @@ async def test_connect_flow(monkeypatch):
                     address, headers={"user-agent": "Mozilla/5.0"}
                 )
                 assert transition_page.status_code == 200
-                assert "Постоянная ссылка при переходе не меняется" in transition_page.text
+                assert (
+                    "Постоянная ссылка при переходе не меняется" in transition_page.text
+                )
             for agent in ("Happ/4.0", "INCY/2.0", "v2RayTun/5.0"):
+
                 async def provider_refresh(transport, request):
                     assert request.headers["user-agent"] == agent
                     assert request.headers["x-hwid"] == "transition-device"

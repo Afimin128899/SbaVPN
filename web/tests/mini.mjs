@@ -459,10 +459,10 @@ try {
     ...account,
     used_trials: [1],
     subscriptions: [
-      subscription(
-        8,
-        tariffs.find((t) => t.id === 31),
-      ),
+      {
+        ...subscription(8, tariffs.find((t) => t.id === 31)),
+        devices: 1,
+      },
       subscription(7, tariffs.at(-1)),
     ],
   };
@@ -472,6 +472,11 @@ try {
   await button("Скопировать ссылку").waitFor();
   await page.getByText("Pixel 8", { exact: true }).waitFor();
   await page.getByText(/Профиль обновлялся/).waitFor();
+  const fullLimit = page.getByText(/Все места заняты по текущему лимиту/);
+  const emptyDevices = page.getByText(/Пока нет привязанных устройств/);
+  const deviceCounter = page.locator(".device-counter");
+  await fullLimit.waitFor();
+  assert.equal(await deviceCounter.innerText(), "1 из 1");
   await button(/INCY Альтернатива/).click();
   assert.equal(
     await page
@@ -491,12 +496,31 @@ try {
     .getByText(/Поставщик временно недоступен/)
     .waitFor();
   assert.equal(await button("Отключить Pixel 8").isDisabled(), true);
+  assert.equal(await fullLimit.count(), 0);
+  assert.equal(await emptyDevices.count(), 0);
+  assert.equal(await deviceCounter.innerText(), "Лимит: 1");
+  await page.clock.install();
   devicesUnavailable = false;
   await button("Обновить список").click();
-  await button("Отключить Pixel 8").waitFor();
+  await fullLimit.waitFor();
+  await page.clock.fastForward(5 * 60 * 1000 + 1);
+  await page.getByText("Обновите список, чтобы проверить занятость.").waitFor();
+  assert.equal(await fullLimit.count(), 0);
+  assert.equal(await deviceCounter.innerText(), "Лимит: 1");
+  await button("Обновить список").click();
+  await fullLimit.waitFor();
   page.once("dialog", async (dialog) => dialog.accept());
   await button("Отключить Pixel 8").click();
-  await page.getByText(/Пока нет привязанных устройств/).waitFor();
+  await emptyDevices.waitFor();
+  assert.equal(await deviceCounter.innerText(), "0 из 1");
+  devicesUnavailable = true;
+  await button("Обновить список").click();
+  await page.getByRole("alert").getByText(/Поставщик временно недоступен/).waitFor();
+  assert.equal(await emptyDevices.count(), 0);
+  assert.equal(await deviceCounter.innerText(), "Лимит: 1");
+  devicesUnavailable = false;
+  await button("Обновить список").click();
+  await emptyDevices.waitFor();
   await check("connect");
   await button("Android TV").click();
   await page.getByText(/Установите Happ на телевизор/).waitFor();
@@ -518,9 +542,56 @@ try {
   await page.locator("summary").first().click();
   await page.locator(".mini-qr svg").waitFor();
   await check("qr");
+  const previous = me;
+  me = {
+    ...me,
+    subscriptions: me.subscriptions.map((s) =>
+      s.id !== 8
+        ? s
+        : { ...s, end: Math.floor(Date.now() / 1000) - 1, link: "" },
+    ),
+  };
+  await visit("?page=connect&sid=8");
+  await page.getByRole("heading", { name: "Подписка истекла" }).waitFor();
+  assert.equal(await button("Скопировать ссылку").count(), 0);
+  assert.equal(await page.locator(".device-panel").count(), 0);
+  await page.getByRole("link", { name: "Мои подписки", exact: true }).click();
+  await button("Продлить").waitFor();
+  await check("expired");
+  for (const [status, message] of [
+    ["active", "Подписка недоступна"],
+    ["expired", "Подписка истекла"],
+  ]) {
+    me = {
+      ...previous,
+      subscriptions: previous.subscriptions.map((s) =>
+        s.id === 7 ? { ...s, status, end: 1, link: "" } : s,
+      ),
+    };
+    await visit("?page=connect&sid=7");
+    await page.getByRole("heading", { name: message }).waitFor();
+  }
+  registeredDevices = [{ id: 21, name: "Pixel 8" }];
+  for (const [devices, transition, counter] of [
+    [0, false, "Лимит неизвестен"],
+    [1, true, "Лимит: 1"],
+  ]) {
+    me = {
+      ...previous,
+      subscriptions: previous.subscriptions.map((s) =>
+        s.id === 8 ? { ...s, devices, transition } : s,
+      ),
+    };
+    await visit("?page=connect&sid=8");
+    await page.getByText("Pixel 8", { exact: true }).waitFor();
+    assert.equal(await fullLimit.count(), 0);
+    assert.equal(await deviceCounter.innerText(), counter);
+  }
+  me = previous;
   await visit("?page=connect&sid=12345678");
   await page.getByText("Подписка недоступна").waitFor();
   assert.equal(await button("Скопировать ссылку").count(), 0);
+  console.log("Expired subscription and fresh device occupancy notices OK");
 
   await button("Профиль").click();
   await page.locator(".wallet").waitFor();
@@ -621,7 +692,12 @@ try {
   assert.equal(await page.locator(".mini").count(), 0);
 
   signedSite = true;
-  me = { ...me, funding: ["xrocket", "usdt", "lave", "ton"] };
+  const siteAccount = me;
+  me = previous;
+  await page.goto("https://app.test/#connect");
+  await fullLimit.waitFor();
+  assert.equal(await deviceCounter.innerText(), "1 из 1");
+  me = { ...siteAccount, funding: ["xrocket", "usdt", "lave", "ton"] };
   plans = [
     {
       ...tariffs.find((t) => t.id === 30),
@@ -629,7 +705,7 @@ try {
     },
   ];
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("https://app.test/#plans");
+  await page.goto("https://app.test/?pricing=fixture#plans");
   await button("Выбрать").click();
   await button(/xRocket/).waitFor();
   await check("payments");

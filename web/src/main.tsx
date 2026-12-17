@@ -547,8 +547,26 @@ type LinkedDevice = {
   last_seen?: string | null;
 };
 
-function SubscriptionDevices({ sid, capacity, auto, transition, refreshKey }) {
-  const [linked, setLinked] = useState<LinkedDevice[] | null>(null);
+function subscriptionExpired(s: { status: string; end: number; days: number }) {
+  return (
+    s.status === "expired" ||
+    (s.status === "active" && s.days > 0 && s.end > 0 && s.end <= Date.now() / 1000)
+  );
+}
+
+const deviceListMaxAge = 5 * 60 * 1000;
+
+function SubscriptionDevices({
+  sid, capacity, end, auto, transition, refreshKey,
+}) {
+  const [reading, setReading] = useState<{
+    items: LinkedDevice[];
+    capacity: number;
+    transition: boolean;
+    refreshKey: number;
+    freshUntil: number;
+  } | null>(null);
+  const linked = reading?.items ?? null;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const request = useRef(0);
@@ -562,16 +580,39 @@ function SubscriptionDevices({ sid, capacity, auto, transition, refreshKey }) {
       if (request.current !== next) return;
       if (!Array.isArray(result))
         throw new Error("Поставщик не вернул список устройств.");
-      setLinked(result);
+      setReading({
+        items: result,
+        capacity,
+        transition,
+        refreshKey,
+        freshUntil: Math.min(Date.now() + deviceListMaxAge, end * 1000),
+      });
     } catch (e) {
       if (request.current === next) setError(e.message);
     } finally {
       if (request.current === next) setBusy(false);
     }
-  }, [sid]);
+  }, [sid, capacity, end, transition, refreshKey]);
+
+  useEffect(() => {
+    if (!reading?.freshUntil) return;
+    const timer = window.setTimeout(
+      () =>
+        setReading((current) =>
+          current === reading ? { ...reading, freshUntil: 0 } : current,
+        ),
+      Math.max(0, reading.freshUntil - Date.now()),
+    );
+    return () => window.clearTimeout(timer);
+  }, [reading]);
 
   useEffect(() => {
     if (auto || refreshKey) void refresh();
+    else {
+      setBusy(false);
+      setError("");
+      setReading((old) => old?.freshUntil ? { ...old, freshUntil: 0 } : old);
+    }
     return () => {
       request.current++;
     };
@@ -591,7 +632,7 @@ function SubscriptionDevices({ sid, capacity, auto, transition, refreshKey }) {
     try {
       await api(`sub/${sid}/remove?device=${d.id}`, {});
       if (request.current !== next) return;
-      setLinked((items) => items?.filter((item) => item.id !== d.id) || []);
+      // Only a new provider list can confirm the resulting occupancy.
       await refresh();
     } catch (e) {
       if (request.current !== next) return;
@@ -600,6 +641,18 @@ function SubscriptionDevices({ sid, capacity, auto, transition, refreshKey }) {
     }
   }
 
+  const current =
+    !!reading &&
+    !busy &&
+    !error &&
+    reading.transition === transition &&
+    reading.capacity === capacity &&
+    reading.refreshKey === refreshKey &&
+    reading.freshUntil > Date.now() &&
+    end > Date.now() / 1000;
+  const fresh = current && !transition;
+  const knownCapacity = Number.isSafeInteger(capacity) && capacity > 0;
+
   return (
     <section className="device-panel" aria-label="Подключённые устройства">
       <div className="device-heading">
@@ -607,9 +660,11 @@ function SubscriptionDevices({ sid, capacity, auto, transition, refreshKey }) {
           <Smartphone /> Устройства
         </h3>
         <span className="device-counter">
-          {linked === null
-            ? `Лимит: ${capacity}`
-            : `${linked.length} из ${capacity}`}
+          {knownCapacity
+            ? fresh
+              ? `${linked.length} из ${capacity}`
+              : `Лимит: ${capacity}`
+            : "Лимит неизвестен"}
         </span>
       </div>
       {transition && (
@@ -622,10 +677,19 @@ function SubscriptionDevices({ sid, capacity, auto, transition, refreshKey }) {
       {error && (
         <p role="alert" className="device-error">
           {error}
-          {linked !== null && " Ниже последний загруженный список."}
+          {!!linked?.length && " Ниже последний загруженный список."}
         </p>
       )}
-      {!busy && !error && linked?.length === 0 && (
+      {!fresh && !busy && !error && !transition && linked !== null && (
+        <p>Обновите список, чтобы проверить занятость.</p>
+      )}
+      {fresh && knownCapacity && linked.length === capacity && (
+        <p role="status">
+          Все места заняты по текущему лимиту. Чтобы добавить новое устройство,
+          освободите место.
+        </p>
+      )}
+      {fresh && linked.length === 0 && (
         <p>
           Пока нет привязанных устройств. Добавьте подписку в VPN-приложение,
           загрузите список серверов и нажмите «Обновить список». Открытие
@@ -665,7 +729,7 @@ function SubscriptionDevices({ sid, capacity, auto, transition, refreshKey }) {
                 </div>
                 <button
                   type="button"
-                  disabled={busy || !!error}
+                  disabled={!current}
                   onClick={() => remove(d)}
                   aria-label={`Отключить ${d.name}`}
                 >
@@ -1362,6 +1426,9 @@ function App() {
     </article>
   );
   const connecting = page === "connect";
+  const selected =
+    connecting && selectedSub ? subs.find((s) => s.id === selectedSub) : null;
+  const expiredTarget = !!selected && subscriptionExpired(selected);
   const target = selectedSub
     ? active.find((s) => s.id === selectedSub)
     : active[0];
@@ -1393,7 +1460,18 @@ function App() {
       )}
       {(connecting ? !target : !subs.length) && (
         <article className="mini-empty">
-          {mini ? (
+          {expiredTarget ? (
+            <>
+              {mini && <Silver name="subscriptions" />}
+              <h2>Подписка истекла</h2>
+              <p>
+                Откройте «Мои подписки», чтобы продлить доступ или выбрать другой тариф.
+              </p>
+              <a className="primary" href="#subscriptions">
+                Мои подписки <ArrowRight />
+              </a>
+            </>
+          ) : mini ? (
             <>
               <Silver name="subscriptions" />
               <h2>
@@ -1464,7 +1542,7 @@ function App() {
         return (
           <article className="mini-sub" key={s.id}>
             <small>
-              {s.status === "active" && s.end <= Date.now() / 1000
+              {subscriptionExpired(s)
                 ? labels.expired
                 : labels[s.status] || s.status}{" "}
               · №{s.id}
@@ -1606,13 +1684,16 @@ function App() {
                 </button>
               </div>
             )}
-            <SubscriptionDevices
-              sid={s.id}
-              capacity={s.devices}
-              transition={s.transition}
-              auto={connecting}
-              refreshKey={deviceRefresh[s.id] || 0}
-            />
+            {s.status === "active" && s.end > Date.now() / 1000 && (
+              <SubscriptionDevices
+                sid={s.id}
+                capacity={s.devices}
+                end={s.end}
+                transition={s.transition}
+                auto={connecting}
+                refreshKey={deviceRefresh[s.id] || 0}
+              />
+            )}
           </article>
         );
       })}
