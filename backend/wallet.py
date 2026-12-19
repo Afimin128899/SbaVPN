@@ -323,7 +323,7 @@ async def credit_topup(d, uid, amount, ref):
             d,
             uid,
             f"welcome:{uid}",
-            f"Бонус за первое пополнение · {display(welcome, None)}",
+            f"Зачислено за первое пополнение · {display(welcome, None)}",
         )
     if bonus + share:
         days = cfg.get("hold", 0)

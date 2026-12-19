@@ -156,6 +156,15 @@ try {
         me = { ...me, user: { ...me.user, [flag]: lastPref[flag] === "true" } };
         return json(lastPref);
       }
+      if (path === "/api/tickets" && route.request().method() === "POST") {
+        assert.deepEqual(route.request().postDataJSON(), {
+          ticket: 0,
+          body: "Проверка",
+          category: "Оплата",
+          image: "",
+        });
+        return json({ id: 42 });
+      }
       if (path === "/api/topups") {
         const data = route.request().postDataJSON();
         manualRequests.push(data);
@@ -445,6 +454,25 @@ try {
     await page.locator(".mini-bar").waitFor();
   };
   async function check(name) {
+    const expected = {
+      home: "home",
+      profile: "profile",
+      "support-320": "support",
+      "promo-320": "promo",
+      "settings-320": "settings",
+      "mini-fund": "payment",
+      "mini-amount": "sbp",
+      "mini-sbp": "waiting",
+      "site-plans-390": "plans",
+    }[name];
+    if (expected)
+      await page
+        .locator(
+          'img:is(.mini-banner,.banner)[src="/assets/' +
+            images[expected] +
+            '"]',
+        )
+        .waitFor();
     await page.evaluate(async () => {
       await document.fonts.ready;
       await Promise.all([...document.images].map((img) => img.decode()));
@@ -563,6 +591,7 @@ try {
       .getAttribute("href"),
     "incy://import/https://example.invalid/test-only/8",
   );
+  await button("Android").click();
   await button("v2RayTun").click();
   assert.equal(
     await page
@@ -590,8 +619,8 @@ try {
   assert.equal(await deviceCounter.innerText(), "Лимит: 1");
   await button("Обновить список").click();
   await fullLimit.waitFor();
-  page.once("dialog", async (dialog) => dialog.accept());
   await button("Отключить Pixel 8").click();
+  await button("Подтвердить").click();
   await emptyDevices.waitFor();
   assert.equal(await deviceCounter.innerText(), "0 из 1");
   devicesUnavailable = true;
@@ -606,8 +635,10 @@ try {
   await button("Обновить список").click();
   await emptyDevices.waitFor();
   await check("connect");
+  await button(/Happ Рекомендуем/).click();
   await button("Android TV").click();
   await page.getByText(/Установите Happ на телевизор/).waitFor();
+  await page.locator(".journey").evaluate((el) => el.scrollIntoView());
   await check("guide");
 
   await button("Подписки").click();
@@ -943,6 +974,19 @@ try {
   ]) {
     await visit("?page=" + route);
     await check(route + "-320");
+    assert.equal(await page.locator("select:visible").count(), 0);
+    assert.doesNotMatch(await page.locator("body").innerText(), /бонус/i);
+    if (route === "support") {
+      await button(/Оплата.*Счёт/).click();
+      await page.locator("textarea").fill("Проверка");
+      await page
+        .locator("input[type=file]")
+        .setInputFiles("../bot/emoji/35_profile.png");
+      await button(/Убрать · 35_profile/).click();
+      await check("support-topic");
+      await button("Отправить обращение").click();
+      await page.getByText(/Обращение отправлено/).waitFor();
+    }
   }
   failLogin = true;
   await page.goto("https://app.test/mini/");
@@ -967,7 +1011,10 @@ try {
     await page.locator(".price-grid .offer").nth(1).innerText(),
     /439 ₽/,
   );
-  await page.getByLabel("Количество устройств").selectOption("5");
+  await page
+    .getByRole("group", { name: "Количество устройств" })
+    .getByRole("button", { name: /^5 / })
+    .click();
   assert.equal(await page.locator(".price-grid .offer").count(), 1);
   await button("Навсегда").click();
   assert.match(await page.locator(".price-grid").innerText(), /1\s?999 ₽/);
@@ -1047,9 +1094,12 @@ try {
   await page.goto("https://app.test/#referral");
   await page.getByText(/Вы получаете 10%/).waitFor();
   await page.getByText(/Минимум для заявки: 500 ₽/).waitFor();
-  await page.getByLabel("Способ вывода").selectOption("crypto");
-  page.once("dialog", async (dialog) => dialog.accept());
+  await page
+    .getByRole("group", { name: "Способ вывода" })
+    .getByRole("button", { name: "Криптовалюта" })
+    .click();
   await button("Отправить заявку").click();
+  await button("Подтвердить").click();
   await page.waitForURL(/#support$/);
   await page.getByText(/Вывод · Криптовалюта/).waitFor();
   console.log(

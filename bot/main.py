@@ -319,7 +319,7 @@ async def page(d, u, key):
             row(button("История платежей", "history"), button("Помощь", "support"))
         p = "payment"
     elif p == "profile":
-        text = f"{u.name} · ID {u.tg}\nС нами с {date(u.created)} · Аккаунт активен\nБонусы: {u.bonus}\nПриглашено: {await count(d, refs, refs.c.parent == u.id)}"
+        text = f"{u.name} · ID {u.tg}\nС нами с {date(u.created)} · Аккаунт активен\nПриглашено: {await count(d, refs, refs.c.parent == u.id)}"
         w = await summary(d, u.id)
         text += "\nБаланс: " + wallet_amount(w["kopecks"], None)
         if available := await credits(d, u.id):

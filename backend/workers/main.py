@@ -84,6 +84,7 @@ async def deliver(d, bot, j):
         category = obj.key.partition(":")[0]
         if (
             obj.sent
+            or category == "credit"
             or u.blocked
             or not {
                 "expire": u.alerts,

@@ -151,18 +151,23 @@ export function SitePlans({
           </div>
         )}
         {counts.length > 1 && (
-          <select
+          <div
+            className="choice-row seat-picker"
+            role="group"
             aria-label="Количество устройств"
-            value={count}
-            onChange={(e) => setSeats(+e.target.value)}
           >
-            <option value="0">Все устройства</option>
-            {counts.map((n) => (
-              <option key={n} value={n}>
-                {devicesText(n)}
-              </option>
+            {[0, ...counts].map((n) => (
+              <button
+                type="button"
+                aria-label={n ? devicesText(n) : "Все устройства"}
+                key={n}
+                aria-pressed={count === n}
+                onClick={() => setSeats(n)}
+              >
+                {n || "Все устройства"}
+              </button>
             ))}
-          </select>
+          </div>
         )}
       </div>
       <div className="cards price-grid" key={selected} aria-live="polite">
@@ -248,7 +253,7 @@ export function SiteFeatures() {
           "support",
         ],
         [
-          "connect",
+          "server",
           "Состояние сети",
           "Проверьте доступность серверов перед подключением.",
           "server",

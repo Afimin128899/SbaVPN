@@ -18,7 +18,7 @@ ids = {}
 
 async def load_icons(bot, owner=None):
     username = (await bot.me()).username
-    name = "SbaSilver_by_" + username
+    name = "SbaGraphite_by_" + username
     try:
         pack = await bot.get_sticker_set(name)
     except TelegramBadRequest as exc:
@@ -35,7 +35,7 @@ async def load_icons(bot, owner=None):
         await bot.create_new_sticker_set(
             user_id=owner,
             name=name,
-            title="SbaVPN · Silver",
+            title="SbaVPN · Graphite",
             sticker_type="custom_emoji",
             stickers=[
                 InputSticker(

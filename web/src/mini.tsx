@@ -38,6 +38,17 @@ type Account = {
 
 const silver: Record<string, string> = {
   home: "33_home",
+  server: "37_server",
+  fund: "39_wallet",
+  login: "35_profile",
+  contacts: "42_support",
+  privacy: "46_key",
+  terms: "30_layers",
+  refund: "34_arrows",
+  about: "28_logo",
+  faq: "42_support",
+  success: "43_check",
+  error: "44_cross",
   subscriptions: "46_key",
   connect: "31_signal",
   profile: "35_profile",
@@ -55,11 +66,32 @@ const silver: Record<string, string> = {
   clock: "45_clock",
   devices: "47_devices",
 };
+export const Artwork = React.createContext<Record<string, string>>({});
+export function Cover({ page, title }: { page: string; title: string }) {
+  const images = React.useContext(Artwork);
+  return (
+    <div
+      className="screen-cover"
+      style={{
+        backgroundImage:
+          'linear-gradient(95deg,#111e,#0004),url("/assets/' +
+          (images.wave || "50_wave.png") +
+          '")',
+      }}
+    >
+      <strong>{title}</strong>
+      <Silver name={page} />
+    </div>
+  );
+}
 export function Silver({ name }: { name: string }) {
+  const images = React.useContext(Artwork);
+  const asset = silver[name] || silver.about;
+  const file = images["icon_" + asset.slice(3)] || asset + ".png";
   return (
     <img
       className="silverIcon"
-      src={"/assets/" + silver[name] + ".png"}
+      src={"/assets/" + file + "?v=graphite"}
       alt=""
       width={32}
       height={32}
@@ -205,13 +237,15 @@ export function MiniFrame({
           )}
         </div>
         <div key={page} className="enter mini-page">
-          {banner && (
+          {banner ? (
             <img
               className="mini-banner"
               alt=""
               src={banner}
               fetchPriority="high"
             />
+          ) : (
+            <Cover page={page} title={title} />
           )}
           {children}
         </div>
@@ -709,7 +743,7 @@ export function MiniCheckout({
         )}
         {quote?.extra > 0 && (
           <div>
-            <dt>Бонус</dt>
+            <dt>Дополнительные дни</dt>
             <dd>+{daysText(quote.extra)}</dd>
           </div>
         )}
@@ -819,7 +853,6 @@ export function MiniProfile({
           ["support", "Поддержка"],
         ]}
       />
-      <p className="mini-note">Бонусы · {me.user.bonus}</p>
     </>
   );
 }

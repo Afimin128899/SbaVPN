@@ -69,7 +69,7 @@ try {
       });
       await page.goto(link);
       assert.equal(
-        await page.getByLabel("Устройство", { exact: true }).inputValue(),
+        await page.locator('#os [aria-pressed="true"]').innerText(),
         platform,
       );
       assert.match(await page.locator("#install").textContent(), /Happ/);
@@ -121,15 +121,13 @@ try {
       }
       await tabs.getByRole("button", { name: "INCY" }).click();
       await page
-        .getByLabel("Устройство", { exact: true })
-        .selectOption("Android TV");
+        .getByRole("button", { name: "Android TV", exact: true })
+        .click();
       assert.match(
         await page.locator("#guide").textContent(),
         /код сопряжения/,
       );
-      await page
-        .getByLabel("Устройство", { exact: true })
-        .selectOption("Windows");
+      await page.getByRole("button", { name: "Windows", exact: true }).click();
       assert.match(
         await page.locator("#install").textContent(),
         /Setup для Windows/,

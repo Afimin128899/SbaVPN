@@ -1,3 +1,14 @@
+import { confirmAction } from "./confirmAction";
+import { choices, tvGuides } from "./guide.json";
+import {
+  Paperclip,
+  Send,
+  Monitor,
+  Tv,
+  Laptop,
+  Tablet,
+  Terminal,
+} from "lucide-react";
 import { SiteHero, SitePlans, SiteFeatures } from "./Site";
 import { Funding, Wallet, PurchaseProgress, payInvoice, rub } from "./Wallet";
 import { Traffic } from "./Traffic";
@@ -33,6 +44,8 @@ import {
 import { Panel } from "./panel";
 import { SiteMethods, siteMethods } from "./sitePayments";
 import {
+  Artwork,
+  Cover,
   MiniFrame,
   MiniHome,
   MiniPlans,
@@ -49,6 +62,7 @@ import "./style.css";
 import "./mini.css";
 import "./account.css";
 import "./site.css";
+import "./journey.css";
 const titles = {
   home: "Главная",
   about: "Возможности",
@@ -171,6 +185,11 @@ function Ticket({
   canClose = true,
   reload = async () => {},
 }) {
+  const [category, chooseCategory] = useState("Подключение");
+  const [attachment, attach] = useState<File>();
+  const [busy, send] = useState(false);
+  const [feedback, report] = useState("");
+  const input = useRef<HTMLInputElement>(null);
   const [list, set] = useState<any[]>([]),
     url = staff ? "admin/messages/" : "tickets/";
   async function load() {
@@ -180,7 +199,7 @@ function Ticket({
     load();
   }, [i]);
   return (
-    <article>
+    <article className="help-card">
       {list.map((x) => (
         <section key={x.id}>
           <small>
@@ -197,36 +216,142 @@ function Ticket({
       ))}
       {!closed && (
         <form
+          className="help-compose"
           onSubmit={async (e) => {
             e.preventDefault();
-            const f = e.currentTarget,
-              d = new FormData(f);
-            await api(staff ? "admin/reply" : "tickets", {
-              ticket: i,
-              category: d.get("category") || "Общее",
-              body: d.get("body"),
-              image: await file(d.get("image") as File),
-            });
-            f.reset();
-            await load();
-            await reload();
+            if (busy) return;
+            const form = e.currentTarget;
+            const body = String(new FormData(form).get("body") || "").trim();
+            if (!body) return report("Напишите сообщение.");
+            send(true);
+            report("");
+            try {
+              await api(staff ? "admin/reply" : "tickets", {
+                ticket: i,
+                category: i ? "Общее" : category,
+                body,
+                image: attachment ? await file(attachment) : "",
+              });
+              form.reset();
+              attach(undefined);
+              report(
+                i
+                  ? "Ответ отправлен"
+                  : "Обращение отправлено. История появится ниже.",
+              );
+              try {
+                await load();
+                await reload();
+              } catch {
+                report(
+                  "Сообщение отправлено. Обновите страницу для просмотра ответа.",
+                );
+              }
+            } catch (error) {
+              report(error.message);
+            } finally {
+              send(false);
+            }
           }}
         >
           {!i && (
-            <select name="category">
-              <option>Подключение</option>
-              <option>Оплата</option>
-              <option>Другое</option>
-            </select>
+            <>
+              <h2>Чем помочь?</h2>
+              <div
+                className="topic-list"
+                role="group"
+                aria-label="Тема обращения"
+              >
+                {[
+                  [
+                    "Подключение",
+                    "Не подключается VPN или заняты все места",
+                    "devices",
+                  ],
+                  ["Оплата", "Счёт, пополнение или продление", "wallet"],
+                  ["Другое", "Профиль, промокод или другой вопрос", "support"],
+                ].map(([title, hint, icon]) => (
+                  <button
+                    type="button"
+                    key={title}
+                    aria-pressed={category === title}
+                    disabled={busy}
+                    onClick={() => chooseCategory(title)}
+                  >
+                    <Silver name={icon} />
+                    <span>
+                      <b>{title}</b>
+                      <small>{hint}</small>
+                    </span>
+                    <i>{category === title && <Check />}</i>
+                  </button>
+                ))}
+              </div>
+            </>
           )}
-          <textarea
-            required
-            name="body"
-            placeholder="Опишите проблему без паролей и ключей"
-            maxLength={3000}
+          <label>
+            {i ? "Ответ" : "Сообщение"}
+            <textarea
+              required
+              name="body"
+              disabled={busy}
+              rows={4}
+              maxLength={3000}
+              placeholder={
+                i
+                  ? "Напишите ответ"
+                  : category === "Подключение"
+                    ? "Какое устройство и приложение? На каком шаге возникла ошибка?"
+                    : category === "Оплата"
+                      ? "Укажите номер заказа и что произошло"
+                      : "Расскажите, что произошло"
+              }
+            />
+          </label>
+          <input
+            ref={input}
+            hidden
+            style={{ display: "none" }}
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (!f) return;
+              e.target.value = "";
+              if (
+                f.size > 2000000 ||
+                !["image/png", "image/jpeg", "image/webp"].includes(f.type)
+              )
+                return report("Выберите PNG, JPEG или WebP до 2 МБ.");
+              attach(f);
+              report("");
+            }}
           />
-          <input type="file" name="image" accept="image/*" />
-          <button>Отправить</button>
+          <button
+            type="button"
+            className="attach-shot"
+            disabled={busy}
+            onClick={() =>
+              attachment ? attach(undefined) : input.current.click()
+            }
+          >
+            {attachment ? <X /> : <Paperclip />}
+            <span>
+              {attachment
+                ? "Убрать · " + attachment.name
+                : "Прикрепить скриншот"}
+            </span>
+          </button>
+          <small>До 2 МБ. Скройте пароли, QR-коды и ссылки на подписку.</small>
+          <button className="primary" disabled={busy}>
+            <Send />
+            {busy
+              ? "Отправляем…"
+              : i
+                ? "Отправить ответ"
+                : "Отправить обращение"}
+          </button>
+          {feedback && <p role="status">{feedback}</p>}
         </form>
       )}
       {!staff && !!i && !closed && canClose && (
@@ -250,11 +375,11 @@ function SessionList() {
   }, []);
   async function revoke(id = 0) {
     if (
-      !confirm(
+      !(await confirmAction(
         id
           ? "Завершить выбранный сеанс?"
           : "Завершить все сеансы, кроме текущего?",
-      )
+      ))
     )
       return;
     await api("sessions/revoke?sid=" + id, {});
@@ -434,9 +559,9 @@ function SubscriptionDevices({
   async function remove(d: LinkedDevice) {
     if (
       !fresh ||
-      !confirm(
+      !(await confirmAction(
         `Отключить «${d.name}» и освободить место для другого устройства?`,
-      )
+      ))
     )
       return;
     if (reading.freshUntil <= Date.now() || endsAt <= Date.now()) {
@@ -589,19 +714,55 @@ const connectApps = {
   },
 };
 
-function ConnectApps({ link, guide }: { link: string; guide?: string }) {
+function ConnectApps({
+  link = "",
+  guide = "",
+  device,
+  setDevice,
+  custom,
+}: {
+  link?: string;
+  guide?: string;
+  device: string;
+  setDevice: (v: string) => void;
+  custom?: string;
+}) {
   const [app, choose] = useState<keyof typeof connectApps>("Happ");
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState(false);
   const selected = connectApps[app];
+  const [url, install] = choices[app][device];
+  const tv = device === "Android TV";
+  const unsupported = device === "Linux" && app === "v2RayTun";
+  const marks = [Smartphone, Tablet, Monitor, Laptop, Terminal, Tv];
   return (
-    <section className="connect-apps" aria-label="Подключение в приложении">
-      <div className="device-heading">
-        <h3>
-          <Link2 /> Подключение
-        </h3>
+    <section
+      className="connect-apps journey"
+      aria-label="Подключение в приложении"
+    >
+      <h2>Как подключиться</h2>
+      <h3>Выберите устройство</h3>
+      <div className="platform-list" role="group" aria-label="Устройство">
+        {devices.map((k, index) => {
+          const Mark = marks[index];
+          return (
+            <button
+              key={k}
+              type="button"
+              aria-pressed={k === device}
+              onClick={() => {
+                setDevice(k);
+                setCopied(false);
+                setCopyError(false);
+              }}
+            >
+              <Mark />
+              {k === "iOS" ? "iPhone · iOS" : k}
+            </button>
+          );
+        })}
       </div>
-      <p>Выберите одно VPN-приложение для этого устройства.</p>
+      <h3>Приложение для VPN</h3>
       <div
         className="connect-app-choice"
         role="group"
@@ -623,66 +784,98 @@ function ConnectApps({ link, guide }: { link: string; guide?: string }) {
           ),
         )}
       </div>
-      <ol>
-        <li>Установите {app}, если его ещё нет.</li>
-        <li>
-          Откройте ссылку в {app}. Если приложение не открылось, скопируйте
-          ссылку и импортируйте подписку из буфера обмена.
-        </li>
-        <li>Дождитесь списка серверов, выберите сервер и включите VPN.</li>
-      </ol>
-      <div className="row">
-        <button
-          type="button"
-          className="primary"
-          onClick={async () => {
-            try {
-              await navigator.clipboard.writeText(link);
-              setCopied(true);
-              setCopyError(false);
-            } catch {
-              setCopyError(true);
-              setCopied(false);
-            }
-          }}
-        >
-          <Copy /> Скопировать ссылку
-        </button>
-        <a className="connect-install" href={selected.scheme + link}>
-          Открыть в {app} <ArrowUpRight />
-        </a>
+      <div className="walk">
+        <section>
+          <h3>Установите {app}</h3>
+          <p>{install}</p>
+          {url && (
+            <a
+              className="setup-action"
+              href={url}
+              target="_blank"
+              rel="noreferrer"
+            >
+              Скачать {app} <ArrowUpRight />
+            </a>
+          )}
+        </section>
+        {!unsupported && (
+          <>
+            <section>
+              <h3>{tv ? "Передайте подписку на ТВ" : "Добавьте подписку"}</h3>
+              <p>
+                {tv
+                  ? tvGuides[app]
+                  : link
+                    ? "Откройте подписку в приложении и подтвердите импорт. Если оно не открылось, скопируйте ссылку и добавьте её из буфера обмена."
+                    : "Когда подписка станет активной, откройте «Мои подписки» и нажмите «Подключить VPN»."}
+              </p>
+              {link && (
+                <>
+                  {!tv && (
+                    <a
+                      className="setup-action primary"
+                      href={selected.scheme + link}
+                    >
+                      Открыть в {app} <ArrowUpRight />
+                    </a>
+                  )}
+                  <button
+                    type="button"
+                    className="setup-action"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(link);
+                        setCopied(true);
+                        setCopyError(false);
+                      } catch {
+                        setCopyError(true);
+                        setCopied(false);
+                      }
+                    }}
+                  >
+                    <Copy /> Скопировать ссылку
+                  </button>
+                  {copied && <p role="status">Ссылка скопирована.</p>}
+                  {copyError && (
+                    <p role="alert">
+                      Не удалось скопировать. Откройте QR-код и скопируйте адрес
+                      вручную.
+                    </p>
+                  )}
+                  <details className="mini-qr" open={copyError || undefined}>
+                    <summary>QR-код и ссылка</summary>
+                    <QRCodeSVG value={link} size={210} marginSize={4} />
+                    <p>{link}</p>
+                  </details>
+                  <small>Не пересылайте личную ссылку и QR-код.</small>
+                </>
+              )}
+            </section>
+            <section>
+              <h3>Включите VPN</h3>
+              <p>
+                Выберите сервер в {app} и нажмите кнопку подключения. Если{" "}
+                {device} запросит разрешение на VPN, подтвердите его.
+              </p>
+              {custom && app === "Happ" && <p>{custom}</p>}
+            </section>
+          </>
+        )}
+      </div>
+      {guide && (
         <a
-          className="connect-install"
-          href={selected.site}
+          className="setup-action"
+          href={guide}
           rel="noreferrer"
           target="_blank"
         >
-          {app === "v2RayTun" ? "Сайт v2RayTun" : "Скачать " + app}{" "}
-          <ArrowUpRight />
+          Страница подписки <ArrowUpRight />
         </a>
-        {guide && (
-          <a
-            className="connect-install"
-            href={guide}
-            rel="noreferrer"
-            target="_blank"
-          >
-            Инструкция для моего устройства <ArrowUpRight />
-          </a>
-        )}
-      </div>
-      {copied && <p role="status">Ссылка скопирована.</p>}
-      {copyError && (
-        <p role="alert">
-          Не удалось скопировать. Откройте QR-код и скопируйте адрес вручную.
-        </p>
       )}
-      <details className="mini-qr" open={copyError || undefined}>
-        <summary>QR-код и ссылка</summary>
-        <QRCodeSVG value={link} size={210} marginSize={4} />
-        <p>{link}</p>
-      </details>
-      <small>Не пересылайте личную ссылку и QR-код.</small>
+      <a className="setup-action" href="#support">
+        <Silver name="support" /> Помощь с настройкой <ChevronRight />
+      </a>
     </section>
   );
 }
@@ -743,7 +936,7 @@ function Referral({ me, reload, go, copy }) {
             Доступно к выводу: {rubles(r.available)} · Ожидается:{" "}
             {rubles(r.pending)}
           </p>
-          {!!me.user.bonus && <p>Бонусные баллы (отдельно): {me.user.bonus}</p>}
+
           <p>
             Минимум для заявки: {rubles(r.minimum)}. Вывод через СБП или
             криптой, по заявке в поддержку.
@@ -759,9 +952,9 @@ function Referral({ me, reload, go, copy }) {
                 e.preventDefault();
                 if (sending || r.available < r.minimum) return;
                 if (
-                  !confirm(
+                  !(await confirmAction(
                     `Зарезервировать ${rubles(r.available)} и отправить заявку в поддержку?`,
-                  )
+                  ))
                 )
                   return;
                 setError("");
@@ -777,19 +970,28 @@ function Referral({ me, reload, go, copy }) {
                 }
               }}
             >
-              <label>
-                Способ вывода
-                <select
-                  value={method}
+              <div
+                role="group"
+                aria-label="Способ вывода"
+                className="choice-row"
+              >
+                <button
+                  type="button"
                   disabled={sending}
-                  onChange={(e) =>
-                    selectMethod(e.target.value === "crypto" ? "crypto" : "sbp")
-                  }
+                  aria-pressed={method === "sbp"}
+                  onClick={() => selectMethod("sbp")}
                 >
-                  <option value="sbp">СБП</option>
-                  <option value="crypto">Криптовалюта</option>
-                </select>
-              </label>
+                  СБП
+                </button>
+                <button
+                  type="button"
+                  disabled={sending}
+                  aria-pressed={method === "crypto"}
+                  onClick={() => selectMethod("crypto")}
+                >
+                  Криптовалюта
+                </button>
+              </div>
               <button
                 className="primary"
                 disabled={sending || r.available < r.minimum}
@@ -838,29 +1040,32 @@ function App() {
     S(v);
     go("order");
   };
+  const [paymentArt, setPaymentArt] = useState("payment");
   const banner =
-    page === "fund"
-      ? "payment"
-      : page === "order"
-        ? {
-            pending: "waiting",
-            issued: "active",
-            paid: "success",
-            credited: "success",
-            cancelled: "error",
-            expired: "error",
-          }[order?.status] || "waiting"
-        : page === "buy" && choice?.renew
-          ? "renew"
-          : page === "buy" && choice
-            ? {
-                wallet: "payment",
-                xrocket: "crypto",
-                lave: "payment",
-                ton: "crypto",
-                usdt: "crypto",
-              }[method] || "payment"
-            : page;
+    page === "buy" && !choice
+      ? "plans"
+      : page === "fund"
+        ? paymentArt
+        : page === "order"
+          ? {
+              pending: "waiting",
+              issued: "active",
+              paid: "success",
+              credited: "success",
+              cancelled: "error",
+              expired: "error",
+            }[order?.status] || "waiting"
+          : page === "buy" && choice?.renew
+            ? "renew"
+            : page === "buy" && choice
+              ? {
+                  wallet: "payment",
+                  xrocket: "crypto",
+                  lave: "payment",
+                  ton: "crypto",
+                  usdt: "crypto",
+                }[method] || "payment"
+              : page;
   const lastLoad = React.useRef(0);
   const reload = useCallback(async () => {
     const id = ++lastLoad.current;
@@ -1037,6 +1242,13 @@ function App() {
     subs = me?.subscriptions || [],
     active = subs.filter((s) => hasAccess(s, stamp)),
     img = (k: string) => "/assets/" + pub.images[k];
+  const screenArt =
+    page === "connect" &&
+    selectedSub &&
+    subs.some((s) => s.id === selectedSub && subscriptionExpired(s, stamp))
+      ? "expired"
+      : banner;
+  const screenImage = (key: string) => (pub.images[key] ? img(key) : undefined);
   const logout = async () => {
     await api("logout", {});
     lastLoad.current++;
@@ -1054,7 +1266,7 @@ function App() {
   );
   const brand = (
     <a className="brand" href="#home">
-      <img src={img("logo")} />
+      <img src={img("logo")} alt="" />
       SbaVPN
     </a>
   );
@@ -1125,45 +1337,6 @@ function App() {
     />
   );
   const features = <SiteFeatures />;
-  const steps = {
-    Android:
-      "Установите Happ из Google Play. Скопируйте ссылку в разделе «Подписки», откройте Happ и добавьте подписку из буфера обмена. При первом подключении разрешите VPN.",
-    iOS: "Установите Happ из App Store, скопируйте ссылку и импортируйте её из буфера обмена. Подтвердите добавление конфигурации VPN в iOS.",
-    Windows:
-      "Установите Happ для Windows с официального сайта. Добавьте подписку из буфера обмена и выберите нужный сервер в окне приложения.",
-    macOS:
-      "Установите сборку Happ для macOS, импортируйте ссылку из буфера обмена. Подтвердите запрошенные системой сетевые разрешения.",
-    Linux:
-      "На странице Happ выберите пакет для вашей системы. Откройте клиент в графическом сеансе, добавьте скопированную ссылку подписки, обновите список и выберите сервер.",
-    "Android TV":
-      "Установите Happ на телевизор и телефон. Подключите их к одной локальной сети. Импортируйте подписку на телефоне. Отсканируйте в мобильном Happ QR-код с экрана телевизора и передайте подписку.",
-  };
-  const instruction = (
-    <article className="mini-guide">
-      <h2>Как подключиться</h2>
-      <div className="row">
-        {devices.map((k) => (
-          <button
-            key={k}
-            className={device === k ? "primary" : ""}
-            onClick={() => V(k)}
-          >
-            {k}
-          </button>
-        ))}
-      </div>
-      <p>{content[device] || steps[device]}</p>
-      <a href="https://happ.info/ru/" rel="noreferrer" target="_blank">
-        Скачать Happ <ArrowUpRight />
-      </a>
-      <p>
-        Если предпочитаете INCY или v2RayTun, откройте «Подписки» → «Подключить
-        VPN» и выберите приложение. После импорта обновите список в разделе
-        «Устройства».
-      </p>
-      <a href="#support">Помощь с настройкой →</a>
-    </article>
-  );
   const connecting = page === "connect";
   const selected = connecting
     ? selectedSub
@@ -1207,9 +1380,15 @@ function App() {
               {mini && <Silver name="subscriptions" />}
               <h2>Подписка истекла</h2>
               <p>
-                Откройте «Мои подписки», чтобы продлить доступ или выбрать
-                другой тариф.
+                {selected.trial
+                  ? "Пробный доступ завершён. Выберите тариф для подключения."
+                  : "Продлите доступ в разделе «Мои подписки» или выберите новый тариф."}
               </p>
+              {selected.trial && (
+                <a className="primary" href="#plans">
+                  Выбрать тариф <ArrowRight />
+                </a>
+              )}
               <a className="primary" href="#subscriptions">
                 Мои подписки <ArrowRight />
               </a>
@@ -1335,9 +1514,9 @@ function App() {
               {s.traffic > 0 && " · Белые списки · " + trafficText(s.traffic)}
             </p>
             {s.traffic > 0 && (
-              <div>
+              <div className="time-left">
                 <progress
-                  style={{ accentColor: "#d0d0d0", width: "100%" }}
+                  aria-label="Остаток трафика белых списков"
                   max={s.traffic}
                   value={Math.max(0, s.traffic - s.used)}
                 />
@@ -1358,7 +1537,14 @@ function App() {
               <Traffic sid={s.id} reload={reload} />
             )}
             {usable && s.link && connecting && (
-              <ConnectApps key={s.id} link={s.link} guide={s.connect_page} />
+              <ConnectApps
+                key={s.id}
+                link={s.link}
+                guide={s.connect_page}
+                device={device}
+                setDevice={V}
+                custom={content[device]}
+              />
             )}
             {usable && (s.link || s.transition) && !mini && !connecting && (
               <button className="primary" onClick={() => connect(s.id)}>
@@ -1385,13 +1571,13 @@ function App() {
                     onClick={async () => {
                       if (
                         !s.auto_limit &&
-                        !confirm(
+                        !(await confirmAction(
                           "В последний час каждого срока с баланса будет списано до " +
                             money(limit, "RUB") +
                             " за " +
                             s.days +
                             " дн. Отключить можно здесь. Включить автопродление?",
-                        )
+                        ))
                       )
                         return;
                       try {
@@ -1737,6 +1923,7 @@ function App() {
       case "fund":
         return (
           <Funding
+            onArt={setPaymentArt}
             me={me}
             finish={finish}
             suggested={suggested}
@@ -1759,9 +1946,7 @@ function App() {
             </small>
             <h2>{me.user.name}</h2>
             <Wallet me={me} reload={reload} openFund={() => go("fund")} />
-            <p>
-              Активных подписок: {active.length} · Бонусы: {me.user.bonus}
-            </p>
+            <p>Активных подписок: {active.length}</p>
             <div className="gridLinks">
               <Links
                 items={[
@@ -1809,7 +1994,15 @@ function App() {
         return (
           <>
             {me && subscriptions}
-            {instruction}
+            {(!me || !target?.link) && (
+              <article className="mini-guide">
+                <ConnectApps
+                  device={device}
+                  setDevice={V}
+                  custom={content[device]}
+                />
+              </article>
+            )}
           </>
         );
       case "support":
@@ -1990,65 +2183,72 @@ function App() {
             : "Оформление"
           : titles.plans
         : titles[page];
-    const art =
-      page === "buy" && !choice?.renew ? (choice ? "buy" : "plans") : banner;
+    const art = page === "buy" && !choice?.renew && choice ? "buy" : banner;
     return (
-      <div className="mini">
-        {toast}
-        <MiniFrame
-          page={page}
-          title={title}
-          banner={pub.images[art] ? img(art) : undefined}
-          me={me}
-          go={go}
-        >
-          {body()}
-        </MiniFrame>
-      </div>
+      <Artwork.Provider value={pub.images}>
+        <div className="mini">
+          {toast}
+          <MiniFrame
+            page={page}
+            title={title}
+            banner={screenImage(page === "connect" ? screenArt : art)}
+            me={me}
+            go={go}
+          >
+            {body()}
+          </MiniFrame>
+        </div>
+      </Artwork.Provider>
     );
   }
   return (
-    <div className="site" data-page={page}>
-      {toast}
-      <main>
-        <header>
-          {brand}
-          <nav
-            className={open ? "show" : ""}
-            aria-label="Разделы сайта"
-            onClick={() => O(false)}
-          >
-            <Links items={["about", "plans", "connect", "faq", "support"]} />
-          </nav>
-          <a className="pill" href="#profile">
-            <User /> Кабинет
-          </a>
-          <button
-            className="hamb"
-            aria-label="Меню"
-            aria-expanded={open}
-            onClick={() => O(!open)}
-          >
-            {open ? <X /> : <Menu />}
-          </button>
-        </header>
-        <div key={page} className="enter">
-          {page !== "home" && (
-            <>
-              {pub.images[banner] && (
-                <img className="banner" src={img(banner)} />
-              )}
-              {page !== "plans" && <h2>{titles[page]}</h2>}
-            </>
-          )}
-          {body()}
-        </div>
-        <footer>
-          {brand}
-          <Links items={["contacts", "privacy", "terms", "refund", "news"]} />
-        </footer>
-      </main>
-    </div>
+    <Artwork.Provider value={pub.images}>
+      <div className="site" data-page={page}>
+        {toast}
+        <main>
+          <header>
+            {brand}
+            <nav
+              className={open ? "show" : ""}
+              aria-label="Разделы сайта"
+              onClick={() => O(false)}
+            >
+              <Links items={["about", "plans", "connect", "faq", "support"]} />
+            </nav>
+            <a className="pill" href="#profile">
+              <User /> Кабинет
+            </a>
+            <button
+              className="hamb"
+              aria-label="Меню"
+              aria-expanded={open}
+              onClick={() => O(!open)}
+            >
+              {open ? <X /> : <Menu />}
+            </button>
+          </header>
+          <div key={page} className="enter">
+            {page !== "home" && (
+              <>
+                {screenImage(screenArt) ? (
+                  <img className="banner" alt="" src={img(screenArt)} />
+                ) : (
+                  <Cover page={page} title={titles[page]} />
+                )}
+                {page !== "plans" && (
+                  <h2 className="sr-only">{titles[page]}</h2>
+                )}
+              </>
+            )}
+            {body()}
+          </div>
+          <footer>
+            {brand}
+            <Links items={["contacts", "privacy", "terms", "refund", "news"]} />
+          </footer>
+        </main>
+      </div>
+    </Artwork.Provider>
   );
 }
 function mount() {

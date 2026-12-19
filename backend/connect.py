@@ -5,6 +5,7 @@ import base64
 import hmac
 import io
 import ipaddress
+import json
 import re
 import socket
 from html import escape
@@ -161,6 +162,12 @@ _LANDING = (
     Path(__file__)
     .with_name("connect.html")
     .read_text()
+    .replace(
+        "__GUIDE__",
+        json.dumps(
+            json.loads(Path("web/src/guide.json").read_text()), ensure_ascii=False
+        ).replace("<", r"\u003c"),
+    )
     .replace(
         "__WAVE__", base64.b64encode(Path("assets/50_wave.png").read_bytes()).decode()
     )

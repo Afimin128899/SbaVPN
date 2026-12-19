@@ -142,12 +142,14 @@ export function PurchaseProgress({
 }
 
 function ManualRequest({
+  onArt,
   item,
   me,
   reload,
   openOrder,
   close,
 }: Actions & {
+  onArt: (name: string) => void;
   item: Request;
   openOrder: (o: { ref: string }) => void;
   close: () => void;
@@ -158,6 +160,11 @@ function ManualRequest({
   const [confirm, ask] = useState(false);
   const [revision, retry] = useState(0);
   const pending = current.status === "pending";
+  useEffect(() => {
+    onArt(
+      pending ? "waiting" : current.status === "approved" ? "success" : "error",
+    );
+  }, [current.status, pending, onArt]);
   useEffect(() => {
     let alive = true;
     let timer: number;
@@ -279,6 +286,7 @@ function ManualRequest({
 }
 
 export function Funding({
+  onArt,
   me,
   reload,
   finish,
@@ -286,6 +294,7 @@ export function Funding({
   suggested,
   openOrder,
 }: Actions & {
+  onArt: (name: string) => void;
   finish?: Offer;
   cancelFinish: () => void;
   suggested?: number;
@@ -317,6 +326,19 @@ export function Funding({
         ]
       : [];
   const selected = methods.includes(provider);
+  useEffect(() => {
+    if (!request)
+      onArt(
+        !selected
+          ? "payment"
+          : provider === "sbp_link" || provider === "sbp"
+            ? "sbp"
+            : ["crypto", "ton", "usdt", "xrocket"].includes(provider)
+              ? "crypto"
+              : "payment",
+      );
+  }, [request, selected, provider, onArt]);
+  useEffect(() => () => onArt("payment"), [onArt]);
   const manualSelected = selected && manual(provider);
   const [whole, fraction = ""] = amount.split(/[.,]/);
   const kopecks = Number(whole) * 100 + Number(fraction.padEnd(2, "0"));
@@ -386,6 +408,7 @@ export function Funding({
   if (request)
     return (
       <ManualRequest
+        onArt={onArt}
         item={request}
         me={me}
         reload={reload}

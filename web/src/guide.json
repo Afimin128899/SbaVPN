@@ -1,0 +1,99 @@
+{
+  "choices": {
+    "Happ": {
+      "": [
+        "https://happ.info/ru/",
+        "Выберите свою версию Happ на сайте разработчика."
+      ],
+      "Android": [
+        "https://play.google.com/store/apps/details?id=com.happproxy",
+        "Установите Happ из Google Play на телефон или планшет."
+      ],
+      "iOS": [
+        "https://happ.info/ru/",
+        "На сайте Happ откройте «Скачать», выберите iOS и App Store для вашего региона."
+      ],
+      "Windows": [
+        "https://github.com/Happ-proxy/happ-desktop#readme",
+        "Скачайте установщик Happ для Windows под вашу архитектуру: x64 или ARM64."
+      ],
+      "macOS": [
+        "https://github.com/Happ-proxy/happ-desktop#readme",
+        "Выберите версию Happ для macOS: App Store или официальный DMG."
+      ],
+      "Linux": [
+        "https://github.com/Happ-proxy/happ-desktop#readme",
+        "Выберите сборку Happ под вашу архитектуру: DEB для Debian и Ubuntu, RPM для Fedora, PKG для Arch."
+      ],
+      "Android TV": [
+        "https://play.google.com/store/apps/details?id=com.happproxy",
+        "Установите Happ на телевизор и телефон из Google Play."
+      ]
+    },
+    "INCY": {
+      "": [
+        "https://incy.cc/#downloads",
+        "Выберите свою версию INCY на сайте разработчика."
+      ],
+      "Android": [
+        "https://play.google.com/store/apps/details?id=llc.itdev.incy",
+        "Установите INCY из Google Play на телефон или планшет."
+      ],
+      "iOS": [
+        "https://apps.apple.com/app/incy/id6756943388",
+        "Установите INCY из App Store на iPhone или iPad."
+      ],
+      "Windows": [
+        "https://github.com/INCY-DEV/incy-platforms#downloads",
+        "В разделе Desktop выберите Setup для Windows x64 или ARM64."
+      ],
+      "macOS": [
+        "https://github.com/INCY-DEV/incy-platforms#downloads",
+        "В разделе Desktop выберите DMG для своего Mac: Apple Silicon или Intel."
+      ],
+      "Linux": [
+        "https://github.com/INCY-DEV/incy-platforms#downloads",
+        "Выберите сборку INCY под вашу архитектуру и дистрибутив: DEB, RPM или Arch."
+      ],
+      "Android TV": [
+        "https://play.google.com/store/apps/details?id=llc.itdev.incy",
+        "Установите INCY из Google Play на телевизор и телефон."
+      ]
+    },
+    "v2RayTun": {
+      "": [
+        "https://v2raytun.com/",
+        "Проверьте доступность v2RayTun для вашего устройства на сайте разработчика."
+      ],
+      "Android": [
+        "https://play.google.com/store/apps/details?id=com.v2raytun.android",
+        "Установите v2RayTun из Google Play на телефон или планшет."
+      ],
+      "iOS": [
+        null,
+        "Рабочую ссылку на установку v2RayTun для iPhone не подтвердили. Если приложение уже стоит, можете попробовать импорт. Для новой установки выберите Happ или INCY."
+      ],
+      "Windows": [
+        "https://v2raytun.com/",
+        "На сайте v2RayTun откройте раздел загрузок и выберите установщик для Windows."
+      ],
+      "macOS": [
+        null,
+        "Рабочую ссылку на установку v2RayTun для Mac не подтвердили. Если приложение уже стоит, можете попробовать импорт. Для новой установки выберите Happ или INCY."
+      ],
+      "Linux": [
+        null,
+        "Публичную сборку v2RayTun для Linux не подтвердили. Выберите Happ или INCY."
+      ],
+      "Android TV": [
+        "https://play.google.com/store/apps/details?id=com.v2raytun.android",
+        "На телевизоре откройте Google Play и проверьте доступность v2RayTun."
+      ]
+    }
+  },
+  "tvGuides": {
+    "Happ": "На телефоне добавьте подписку в Happ. Подключите телефон и телевизор к одной сети. Начните импорт в Happ на телевизоре и отсканируйте показанный телевизором код в Happ на телефоне.",
+    "INCY": "На телефоне добавьте подписку в INCY. В INCY на телевизоре включите получение подписки. В INCY на телефоне выберите отправку на ТВ и отсканируйте код с телевизора или введите код сопряжения.",
+    "v2RayTun": "Если в версии v2RayTun на телевизоре есть импорт ссылки, вставьте туда личную ссылку. Если пункта нет, выберите Happ или INCY: у них есть проверенная по документации передача с телефона."
+  }
+}

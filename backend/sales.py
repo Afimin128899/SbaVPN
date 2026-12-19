@@ -896,5 +896,4 @@ async def credit(d, uid, n, reason):
     await d.execute(
         update(users).where(users.c.id == uid).values(bonus=users.c.bonus + n)
     )
-    i = await add(d, ledger, uid=uid, amount=n, reason=reason)
-    await notify(d, uid, f"credit:{i}", f"Изменение бонусного баланса: {n:+d}")
+    await add(d, ledger, uid=uid, amount=n, reason=reason)
