@@ -26,6 +26,34 @@ async def test_manual_offer_reuses_active_offer_and_rounds_rubles():
 
 
 @pytest.mark.asyncio
+async def test_processed_users_do_not_starve_next_inactive_user(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from backend import offers
+    from backend.schema import notes, visits
+
+    engine = create_async_engine("sqlite+aiosqlite://")
+    try:
+        async with engine.begin() as d:
+            await d.run_sync(md.create_all)
+            ids = [await add(d, users, tg=i, invite=f"batch-{i}", marketing=True) for i in range(1, 102)]
+            await d.execute(users.update().values(created=1))
+            for uid in ids:
+                await d.execute(visits.insert().values(created=200 if uid == ids[-1] else 100,
+                                                      uid=uid, channel="bot", day=0, hits=1))
+            for uid in ids[:-1]:
+                await add(d, notes, uid=uid, key=f"offer-inactive:{uid}:100", body="", sent=True)
+            monkeypatch.setattr(offers, "now", lambda: 10 * 86400)
+            notify = AsyncMock()
+            monkeypatch.setattr(offers, "notify", notify)
+            await offers.schedule(d)
+            notify.assert_awaited_once()
+            assert notify.await_args.args[1] == ids[-1]
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_personal_offer_delivery_has_expiry_and_action(monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock

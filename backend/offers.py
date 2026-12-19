@@ -54,12 +54,12 @@ async def schedule(d):
     last = func.coalesce(
         select(func.max(visits.c.created)).where(
             visits.c.uid == users.c.id, visits.c.channel == "bot"
-        ).scalar_subquery(), users.c.created,
+        ).correlate(users).scalar_subquery(), users.c.created,
     )
     trial_end = select(func.max(subs.c.end)).join(tariffs).where(
         subs.c.uid == users.c.id, tariffs.c.trial,
         subs.c.status.in_(("active", "expired")), subs.c.end > 0,
-    ).scalar_subquery()
+    ).correlate(users).scalar_subquery()
     paid = select(orders.c.id).join(tariffs, orders.c.tid == tariffs.c.id).where(
         orders.c.uid == users.c.id, ~tariffs.c.trial,
         orders.c.status.in_(("paid", "issued")),
