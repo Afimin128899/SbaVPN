@@ -48,6 +48,7 @@ const account = {
   tickets: [],
   topups: [],
   invited: 0,
+  star_rate: 130,
   ref: "https://t.me/SbaTestBot?start=ref_fixture",
   referral: {
     percent: 10,
@@ -76,6 +77,7 @@ const subscription = (id, tariff) => ({
   status: "active",
   link: "https://example.invalid/test-only/" + id,
 });
+let rubEnabled = false;
 const browser = await chromium.launch({
   executablePath: process.env.CHROMIUM || undefined,
 });
@@ -105,6 +107,12 @@ try {
   let devicesUnavailable = false;
   let failLogin = false;
   let signedSite = false;
+  let requestState;
+  let miniInvoice;
+  let stagedPurchase = false;
+  let lastPref;
+  let fundingRequests = [];
+  let manualRequests = [];
   await page.route("**/*", async (route) => {
     const url = new URL(route.request().url()),
       path = url.pathname;
@@ -114,7 +122,8 @@ try {
         contentType: "application/javascript",
         body: `window.Telegram={WebApp:{ready(){},expand(){},initData:"signed-test-fixture",BackButton:{
       show(){},hide(){},onClick(fn){window.back=fn},offClick(){delete window.back}},
-      HapticFeedback:{selectionChanged(){}},openInvoice(url){window.invoice=url}}}`,
+      HapticFeedback:{selectionChanged(){}},openInvoice(url){window.invoice=url},
+      openTelegramLink(url){window.telegramPayment=url},openLink(url){window.browserPayment=url}}}`,
       });
     if (url.origin === "https://app.test") {
       if (path === "/mini/" || path === "/" || path === "/admin/")
@@ -139,6 +148,33 @@ try {
           ? json(me)
           : route.fulfill({ status: 401, json: {} });
 
+      if (path === "/api/preferences") {
+        assert.equal(route.request().method(), "POST");
+        lastPref = Object.fromEntries(url.searchParams);
+        assert.equal(Object.keys(lastPref).length, 1);
+        const flag = Object.keys(lastPref)[0];
+        me = { ...me, user: { ...me.user, [flag]: lastPref[flag] === "true" } };
+        return json(lastPref);
+      }
+      if (path === "/api/topups") {
+        const data = route.request().postDataJSON();
+        manualRequests.push(data);
+        requestState = {
+          id: 42,
+          method: data.method,
+          amount: data.amount,
+          status: "pending",
+          created: 1700000000,
+        };
+        me = { ...me, topups: [requestState] };
+        return json({ id: 42 });
+      }
+      if (path === "/api/topups/42") return json(requestState);
+      if (path === "/api/topups/42/cancel") {
+        requestState = { ...requestState, status: "cancelled", url: "" };
+        me = { ...me, topups: [requestState] };
+        return json({ ok: true });
+      }
       if (path === "/api/sub/8/devices") {
         assert.equal(route.request().method(), "POST");
         return devicesUnavailable
@@ -231,10 +267,25 @@ try {
             fixed: 79,
           },
         ]);
+      if (path === "/api/admin/action/telegram_rub") {
+        const { data } = route.request().postDataJSON();
+        assert.deepEqual(data, { previous: rubEnabled, enabled: !rubEnabled });
+        rubEnabled = data.enabled;
+        return json({ enabled: rubEnabled });
+      }
       if (path === "/api/admin/dashboard")
         return json({
           resources: ["support_tickets", "tariffs"],
           files: [],
+          telegram_payments: {
+            enabled: rubEnabled,
+            rub_catalog: true,
+            plans: 1,
+            wallet: true,
+            methods: ["stars", "sbp_link", "xrocket"],
+            star_rate: 130,
+            minimum: 10,
+          },
           site_payments: [
             { method: "xrocket", enabled: false, missing: [], plans: 0 },
             { method: "usdt", enabled: false, missing: [], plans: 0 },
@@ -323,6 +374,7 @@ try {
           );
           return json({
             quote: "review-" + body.tid,
+            ...(stagedPurchase && { intent: "buy-token", rub: 30 }),
             amount: body.code === "SALE" ? amount - 10 : amount,
             currency: t.trial ? "FREE" : t.prices.wallet ? "RUB" : "XTR",
             extra: 0,
@@ -333,12 +385,36 @@ try {
       }
       if (path === "/api/funding") {
         const data = route.request().postDataJSON();
+        if (route.request().headers()["x-sba"] === "mini") {
+          fundingRequests.push(data);
+          if (!data.quote)
+            return json(
+              data.method === "stars"
+                ? { amount: 8, currency: "XTR", deposit: 1040, quote: "8" }
+                : { amount: 300000, currency: "USDT", quote: "mini-quote" },
+            );
+          miniInvoice = {
+            number: 99,
+            status: "pending",
+            method: data.method,
+            amount: data.method === "stars" ? 8 : 300000,
+            currency: data.method === "stars" ? "XTR" : "USDT",
+            deposit: data.method === "stars" ? 1040 : 3000,
+            expires: Math.floor(Date.now() / 1000) + 3600,
+            url:
+              data.method === "stars"
+                ? "https://t.me/$fixture"
+                : "https://t.me/fixture",
+          };
+          return json({ ref: "mini-invoice" });
+        }
         assert.equal(data.method, "xrocket");
         assert.equal(data.rub, 500);
         return data.quote === "test-review"
           ? json({ ref: "deposit" })
           : json({ amount: 5000000, currency: "USDT", quote: "test-review" });
       }
+      if (path === "/api/order/mini-invoice") return json(miniInvoice);
       if (path === "/api/order/deposit")
         return json({
           number: 12,
@@ -398,11 +474,11 @@ try {
   await check("home");
   await page.getByText("Все тарифы").click();
   await button("1 мес.").waitFor();
-  await check("plans");
+  await check("legacy-plans");
   assert.equal(await page.locator(".mini-options button").count(), 3);
-  assert.match(await button(/Премиум/).innerText(), /182 ★/);
+  assert.match(await button(/Премиум/).innerText(), /236,6 ₽/);
   await button("3 мес.").click();
-  await button(/Про.*320/).click();
+  await button(/Про.*416/).click();
   await button("Оформить заказ").waitFor();
   assert.equal(orders.length, 1);
   assert.deepEqual(orders[0], {
@@ -420,7 +496,7 @@ try {
   await button(/Навсегда.*75/).waitFor();
   await check("forever");
   await button("На срок").click();
-  await button(/Про.*320/).click();
+  await button(/Про.*416/).click();
   await button("Оформить заказ").waitFor();
   const promo = page.getByRole("textbox", { name: "Промокод" });
   await promo.fill("BAD");
@@ -441,7 +517,7 @@ try {
   await button("Все тарифы").waitFor();
   assert.equal(await page.locator(".mini-option").count(), 5);
   await check("category");
-  await button(/90 дней.*320/).click();
+  await button(/90 дней.*416/).click();
   await button("Оформить заказ").waitFor();
   assert.equal(orders.at(-1).tid, 91);
   await button("Назад").click();
@@ -450,7 +526,7 @@ try {
   await visit("?page=plans&days=0");
   await button(/Навсегда.*75/).waitFor();
   await visit("?page=plans&days=90");
-  await button(/Про.*320/).waitFor();
+  await button(/Про.*416/).waitFor();
   await button(/Попробовать бесплатно/).click();
   await button("Активировать").waitFor();
   assert.equal(orders.at(-1).method, "free");
@@ -460,7 +536,10 @@ try {
     used_trials: [1],
     subscriptions: [
       {
-        ...subscription(8, tariffs.find((t) => t.id === 31)),
+        ...subscription(
+          8,
+          tariffs.find((t) => t.id === 31),
+        ),
         devices: 1,
       },
       subscription(7, tariffs.at(-1)),
@@ -486,7 +565,9 @@ try {
   );
   await button("v2RayTun").click();
   assert.equal(
-    await page.getByRole("link", { name: /Открыть в v2RayTun/ }).getAttribute("href"),
+    await page
+      .getByRole("link", { name: /Открыть в v2RayTun/ })
+      .getAttribute("href"),
     "v2raytun://import/https://example.invalid/test-only/8",
   );
   devicesUnavailable = true;
@@ -515,7 +596,10 @@ try {
   assert.equal(await deviceCounter.innerText(), "0 из 1");
   devicesUnavailable = true;
   await button("Обновить список").click();
-  await page.getByRole("alert").getByText(/Поставщик временно недоступен/).waitFor();
+  await page
+    .getByRole("alert")
+    .getByText(/Поставщик временно недоступен/)
+    .waitFor();
   assert.equal(await emptyDevices.count(), 0);
   assert.equal(await deviceCounter.innerText(), "Лимит: 1");
   devicesUnavailable = false;
@@ -587,6 +671,30 @@ try {
     assert.equal(await fullLimit.count(), 0);
     assert.equal(await deviceCounter.innerText(), counter);
   }
+  assert.equal(await button("Отключить Pixel 8").isDisabled(), true);
+  // A foreground Mini App must invalidate a link even when there is no navigation.
+  const expiring = {
+    ...previous.subscriptions[0],
+    end: Math.floor((await page.evaluate(() => Date.now())) / 1000) + 60,
+  };
+  me = { ...previous, subscriptions: [expiring] };
+  await visit("?page=connect&sid=8");
+  await fullLimit.waitFor();
+  await button("Скопировать ссылку").waitFor();
+  await page.locator("summary").first().click();
+  await page.locator(".mini-qr svg").waitFor();
+  await page.clock.fastForward(61000);
+  await page.getByRole("heading", { name: "Подписка истекла" }).waitFor();
+  assert.equal(await button("Скопировать ссылку").count(), 0);
+  assert.equal(await page.locator(".mini-qr svg,.device-panel").count(), 0);
+  await page.getByRole("link", { name: "Мои подписки", exact: true }).click();
+  await button("Продлить").waitFor();
+  assert.equal(await button("Подключить VPN").count(), 0);
+  assert.equal(await button("Включить автопродление").count(), 0);
+  me = { ...previous, subscriptions: [{ ...expiring, end: 0, link: "" }] };
+  await visit("?page=subscriptions");
+  await page.getByText(/Дата окончания пока неизвестна/).waitFor();
+  assert.doesNotMatch(await page.locator(".mini-sub").innerText(), /1970/);
   me = previous;
   await visit("?page=connect&sid=12345678");
   await page.getByText("Подписка недоступна").waitFor();
@@ -608,7 +716,7 @@ try {
     await page.setViewportSize({ width, height });
     await check("plans-" + width);
     await button("360 дн.").click();
-    await button(/Премиум.*1\s?385/).click();
+    await button(/Премиум.*1\s?800,5/).click();
     await button("Оформить заказ").waitFor();
     await check("checkout-" + width);
     await button("Назад").click();
@@ -631,6 +739,166 @@ try {
   await button("Пополнить баланс").first().waitFor();
   assert.equal(orders.at(-1).method, "wallet");
   console.log("RUB Mini App catalog and review OK");
+  await button("Пополнить баланс").first().click();
+  await page.getByText("Пополнение пока недоступно").waitFor();
+  assert.equal(await button(/xRocket/).count(), 0);
+  me = {
+    ...me,
+    can_pay: true,
+    sbp_enabled: true,
+    manual_crypto: true,
+    funding: ["xrocket", "usdt", "ton", "lave", "stars"],
+    user: {
+      ...me.user,
+      alerts: true,
+      traffic_alerts: true,
+      access_alerts: true,
+      marketing: false,
+    },
+  };
+  await visit("?page=settings");
+  const preference = page.getByRole("switch", { name: "Остаток ГБ" });
+  await preference.click();
+  await page
+    .getByRole("switch", { name: "Остаток ГБ", checked: false })
+    .waitFor();
+  assert.deepEqual(lastPref, { traffic_alerts: "false" });
+  assert.equal(me.user.alerts, true);
+  await check("preferences");
+  await visit();
+  await button("Пополнить баланс").click();
+  await button(/xRocket/).waitFor();
+  await check("mini-fund-320");
+  const input = page.locator(".fund-input input");
+  assert.equal(await input.count(), 0);
+  assert.equal(await page.locator(".fund-methods button").count(), 7);
+  await button("Telegram Stars").click();
+  assert.equal(await input.inputValue(), "10");
+  await input.fill("100000");
+  assert.equal(await button("Рассчитать сумму").isDisabled(), true);
+  await page.getByRole("button", { name: /Изменить/ }).click();
+  await button("Telegram Stars").click();
+  await input.fill("9");
+  assert.equal(await button("Рассчитать сумму").isDisabled(), true);
+  await button("10 ₽").click();
+  await button("Рассчитать сумму").click();
+  await page.getByText("На баланс 10,4 ₽").waitFor();
+  await check("stars-review");
+  await button("Перейти к оплате").click();
+  await page
+    .locator("article")
+    .getByRole("button", { name: "Перейти к оплате" })
+    .click();
+  assert.equal(
+    await page.evaluate(() => window.invoice),
+    "https://t.me/$fixture",
+  );
+  assert.deepEqual(fundingRequests.at(-1), {
+    rub: 10,
+    method: "stars",
+    quote: "8",
+    intent: "",
+  });
+  assert.equal(await page.getByText("Баланс пополнен").count(), 0);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await visit("?page=fund");
+  await check("mini-fund");
+  await button(/СБП/).click();
+  await check("mini-amount");
+  await button("100 ₽").click();
+  await button("Оставить заявку").click();
+  await page.getByText(/Администратор готовит/).waitFor();
+  assert.deepEqual(manualRequests.at(-1), {
+    method: "sbp_link",
+    amount: 10000,
+    intent: "",
+  });
+  requestState = { ...requestState, url: "https://pay.invalid/sbp" };
+  await button("Проверить заявку").click();
+  await button("Оплатить счёт").click();
+  assert.equal(
+    await page.evaluate(() => window.browserPayment),
+    "https://pay.invalid/sbp",
+  );
+  await check("mini-sbp");
+  requestState = { ...requestState, status: "approved", url: "" };
+  me = {
+    ...me,
+    topups: [requestState],
+    wallet: { ...me.wallet, kopecks: 20000 },
+  };
+  await button("Проверить заявку").click();
+  await page.getByText("Баланс пополнен").waitFor();
+  await button("К способам пополнения").click();
+  await page.getByText("200 ₽", { exact: true }).waitFor();
+  await button(/Криптовалюта/).click();
+  await input.fill("10,129");
+  assert.equal(await button("Оставить заявку").isDisabled(), true);
+  await input.fill("10,29");
+  await button("Оставить заявку").click();
+  await button("Отменить заявку").click();
+  await button("Перевода не было, отменить").click();
+  await page.getByText("Заявка отменена", { exact: true }).waitFor();
+  assert.deepEqual(manualRequests.at(-1), {
+    method: "crypto",
+    amount: 1029,
+    intent: "",
+  });
+  me = { ...me, topups: [], wallet: account.wallet };
+  stagedPurchase = true;
+  await visit("?page=plans");
+  await button(/Стандарт.*129,5 ₽/).click();
+  await button("Проверить заказ").click();
+  await button("Пополнить на 30 ₽ и купить").click();
+  await button(/xRocket/).click();
+  assert.equal(await input.getAttribute("readonly"), "");
+  assert.equal(await input.inputValue(), "30");
+  await button("Рассчитать сумму").click();
+  await page.getByText(/К оплате 0,3 USDT/).waitFor();
+  await button("Перейти к оплате").click();
+  await page
+    .locator("article")
+    .getByRole("button", { name: "Перейти к оплате" })
+    .click();
+  assert.equal(
+    await page.evaluate(() => window.telegramPayment),
+    "https://t.me/fixture",
+  );
+  assert.deepEqual(fundingRequests.at(-1), {
+    rub: 30,
+    method: "xrocket",
+    quote: "mini-quote",
+    intent: "buy-token",
+  });
+  miniInvoice = {
+    ...miniInvoice,
+    status: "credited",
+    url: "",
+    purchase: { status: "queued" },
+  };
+  await page.getByText(/Оформляем выбранную/).waitFor();
+  miniInvoice.purchase = { status: "paid", ref: "fixture" };
+  await button("Перейти к заказу").waitFor();
+  await check("mini-purchase");
+  stagedPurchase = false;
+  const priceRubs = [
+    0, 69, 99, 119, 139, 179, 249, 309, 439, 649, 539, 749, 999, 819, 1099,
+    1499, 1999,
+  ];
+  const rubPlans = tariffs.map((t, i) =>
+    t.trial ? t : { ...t, discount: 0, prices: { wallet: priceRubs[i] * 100 } },
+  );
+  plans = rubPlans;
+  await visit("?page=plans");
+  await button(/Стандарт.*139/).waitFor();
+  await check("plans");
+  assert.ok(!(await page.locator("body").innerText()).includes("★"));
+  await button(/Стандарт.*139/).click();
+  await check("rub-checkout");
+  await page.setViewportSize({ width: 320, height: 640 });
+  console.log(
+    "Mini App checkout, SBP invoice, crypto request, Stars, xRocket and purchase after deposit OK",
+  );
   plans = [
     plan(222, "Мой собственный тариф", 28, 3, 200, 270),
     plan(200, "Сайт", 30, 3, 20, 0),
@@ -683,10 +951,47 @@ try {
   await button("Повторить").click();
   await page.locator(".mini-bar").waitFor();
   await check("retry");
+  plans = rubPlans;
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto("https://app.test/");
   await page.locator(".hero").waitFor();
+  await check("site-home");
   assert.equal(await page.locator(".mini").count(), 0);
+  assert.equal(await page.locator(".price-grid .offer").count(), 3);
+  assert.match(
+    await page.locator(".price-grid .offer").first().innerText(),
+    /139 ₽/,
+  );
+  await button("3 месяца").click();
+  assert.match(
+    await page.locator(".price-grid .offer").nth(1).innerText(),
+    /439 ₽/,
+  );
+  await page.getByLabel("Количество устройств").selectOption("5");
+  assert.equal(await page.locator(".price-grid .offer").count(), 1);
+  await button("Навсегда").click();
+  assert.match(await page.locator(".price-grid").innerText(), /1\s?999 ₽/);
+  await button("1 месяц").click();
+  await page.locator(".site-plans").evaluate((el) => el.scrollIntoView());
+  await check("site-plans");
+  for (const width of [320, 390, 768, 875, 1024, 1110, 1440]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await check("site-home-" + width);
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await button("Меню").click();
+  await page.locator("header nav").getByText("Тарифы").click();
+  await page.locator(".price-grid").waitFor();
+  await check("site-plans-390");
+  await button(/Пробный период/).click();
+  await page.getByRole("heading", { name: "Вход через Telegram" }).waitFor();
+  await check("site-login");
+  assert.equal(await page.getByRole("button", { name: "Войти" }).count(), 1);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  console.log(
+    "Website landing, trial, mobile menu, period and seat filters OK",
+  );
   await page.goto("https://app.test/admin/");
   await page.getByText("Администрирование").waitFor();
   assert.equal(await page.locator(".mini").count(), 0);
@@ -725,13 +1030,14 @@ try {
   await page.goto("https://app.test/#profile");
   await page.locator(".wallet").waitFor();
   assert.equal(await page.getByText(/Курс ЦБ|проверено/).count(), 0);
-  await page.getByText("Пополнить онлайн").click();
+  await button("Пополнить баланс").click();
+  await page.locator(".fund-view").waitFor();
+  await button(/xRocket/).click();
   assert.equal(
     await page.locator(".wallet input[type=number]").first().inputValue(),
     "10",
   );
   await button("500 ₽").click();
-  await button(/xRocket/).click();
   await button("Рассчитать сумму").click();
   await page.getByText(/К оплате 5 USDT/).waitFor();
   await check("funding");
@@ -764,6 +1070,12 @@ try {
   await page.getByText(/Итого 125.55 ₽/).waitFor();
   await button("Сохранить цену").click();
   await page.getByText(/Сохранено · Стандарт/).waitFor();
+  await page.getByText(/Оплата в боте и Mini App/).click();
+  await page.getByText(/Минимум пополнения · 10 ₽/).waitFor();
+  page.once("dialog", (dialog) => dialog.accept());
+  await button("Включить рублёвые операции").click();
+  await button("Отключить рублёвые операции").waitFor();
+  assert.equal(rubEnabled, true);
   await page.getByText(/Оплата на сайте/).click();
   assert.ok(
     await page.getByRole("checkbox", { name: /Lave Pay/ }).isDisabled(),

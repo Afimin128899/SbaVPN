@@ -16,9 +16,10 @@ unset SUBSCRIPTION_PUBLIC_ORIGIN SUBSCRIPTION_UPSTREAM_HOSTS COMPOSE_FILE DOMAIN
 [[ $(grep -c '^SUBSCRIPTION_PUBLIC_ORIGIN=' .env || :) -le 1 ]] || fail "Уберите повтор SUBSCRIPTION_PUBLIC_ORIGIN в .env."
 current=$(sed -n 's/^SUBSCRIPTION_PUBLIC_ORIGIN=//p' .env)
 host=${1:-}
-[[ $# -le 2 && ( -z ${2:-} || ${2:-} == --provider-import ) ]] || fail "Ожидается имя домена и необязательный --provider-import"
+[[ $# -le 2 && ( -z ${2:-} || ${2:-} == --provider-import || ${2:-} == --branded-import ) ]] || fail "Укажите домен и при необходимости --branded-import или --provider-import"
 provider_import=$(sed -n 's/^SUBSCRIPTION_PROVIDER_IMPORT=//p' .env)
 if [[ ${2:-} == --provider-import ]]; then provider_import=1; fi
+if [[ ${2:-} == --branded-import ]]; then provider_import=0; fi
 provider_import=${provider_import:-0}
 [[ $provider_import =~ ^[01]$ ]] || fail "Проверьте SUBSCRIPTION_PROVIDER_IMPORT"
 unset SUBSCRIPTION_PROVIDER_IMPORT
@@ -216,7 +217,10 @@ change_env "$base"
 start_apps
 check_https
 trap - EXIT
-prefix=api/connect
-if [[ $provider_import == 1 ]]; then prefix=sub; fi
-echo "Готово. Адрес подписок $base/$prefix/ · Проверка $base/api/connect/health (HTTP 204)"
+echo "Готово. Адрес подписок $base/sub/ · Проверка $base/api/connect/health (HTTP 204)"
+if [[ $provider_import == 1 ]]; then
+ echo "QR на странице открывает профиль поставщика. Для ограничений SbaVPN импортируйте адрес $base/sub/ из бота."
+else
+ echo "Ссылка и QR используют адрес SbaVPN. При ограничении откройте ссылку в браузере."
+fi
 echo "Откройте /subscriptions в боте. Ранее импортированные профили можно добавить заново по новой ссылке."

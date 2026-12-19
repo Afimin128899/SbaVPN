@@ -38,6 +38,15 @@ export async function api(path: string, body?: unknown) {
     );
   return x;
 }
+const moscow = new Intl.DateTimeFormat("ru", {
+  timeZone: "Europe/Moscow",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+});
+export const deadline = (n: number) => "До " + moscow.format(n * 1000) + " МСК";
 export const dt = (n: number) => new Date(n * 1000).toLocaleDateString("ru");
 export const money = (n: number, c: string) =>
   c === "FREE" || !n

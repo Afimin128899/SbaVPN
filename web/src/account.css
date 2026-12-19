@@ -1,0 +1,277 @@
+/* Shared wallet, notifications and access status. */
+.balance-card,
+.fund-view,
+.fund-request,
+.fund-form,
+.fund-methods,
+.fund-bill,
+.alert-settings {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+.fund-view,
+.fund-request,
+.site .balance-card {
+  width: min(100%, 620px);
+  margin: 20px auto;
+}
+.mini .fund-view {
+  margin: 0 auto;
+}
+.fund-heading,
+.fund-nav,
+.fund-quick,
+.balance-card > div,
+.balance-card > div span {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.fund-heading,
+.balance-card > div span {
+  color: #bcbcbc;
+  font-size: 14px;
+}
+.fund-heading strong {
+  color: white;
+  font-size: 21px;
+  letter-spacing: -0.04em;
+  margin-left: auto;
+}
+.fund-nav,
+.balance-card > div {
+  justify-content: space-between;
+}
+.fund-nav {
+  padding: 4px;
+  font-size: 13px;
+  color: #ccc;
+}
+.mini .fund-quick {
+  padding: 15px 13px;
+  min-height: 64px;
+  background: linear-gradient(110deg, #242424, #111);
+  border: 1px solid #444;
+  border-radius: 18px;
+}
+.mini .fund-quick b {
+  margin-left: auto;
+  color: #ccc;
+  text-align: right;
+  font-size: 13px;
+}
+.mini .fund-quick svg {
+  width: 17px;
+}
+.mini .mini-funds span {
+  width: 17px;
+  height: 17px;
+  display: grid;
+  place-content: center;
+  border-radius: 50%;
+  color: #080808;
+  background: var(--silver);
+  font-size: 15px;
+}
+.mini .balance-card,
+.site .balance-card {
+  background:
+    radial-gradient(ellipse at 87% -45%, #555, transparent 71%),
+    linear-gradient(128deg, #222, #0d0d0d);
+  border: 1px solid #414141;
+  border-radius: 20px;
+  padding: 18px;
+  box-shadow: inset 0 1px #ffffff18;
+}
+.balance-card strong {
+  font-size: clamp(28px, 6vw, 36px);
+  letter-spacing: -0.045em;
+  line-height: 1.2;
+}
+.balance-card button[aria-label] {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  padding: 0;
+}
+.fund-form fieldset {
+  margin: 0;
+  min-width: 0;
+}
+.fund-form legend {
+  font-size: 17px;
+  letter-spacing: -0.02em;
+  font-weight: 750;
+  margin: 0 0 10px;
+}
+.fund-methods {
+  gap: 7px;
+}
+.fund-methods button {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  text-align: left;
+  min-height: 52px;
+  padding: 10px 12px;
+  background: #101010;
+  margin: 0;
+  gap: 11px;
+}
+.fund-methods small,
+.alert-settings small {
+  display: block;
+  line-height: 1.4;
+  color: #bfbfbf;
+  font-size: 12px;
+  margin-top: 3px;
+  font-weight: 450;
+  letter-spacing: 0;
+}
+.fund-methods button > svg {
+  color: #bdbdbd;
+  width: 17px;
+}
+.fund-form {
+  scroll-margin: 80px 0 calc(92px + env(safe-area-inset-bottom));
+}
+.fund-chosen {
+  width: 100%;
+  margin: 0;
+  display: grid;
+  align-items: center;
+  text-align: left;
+  gap: 8px;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  background: #242424;
+  padding: 14px 12px;
+  border: 1px solid #525252;
+  border-radius: 14px;
+}
+.fund-chosen b {
+  font-weight: 650;
+  font-size: 15px;
+}
+.fund-chosen span:last-child {
+  font-size: 13px;
+  color: #ccc;
+}
+.fund-form .fund-input {
+  color: white;
+  display: grid;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 650;
+}
+.fund-form .fund-input input {
+  font-size: 22px;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.fund-form .fund-input input:read-only {
+  color: #ccc;
+}
+.fund-form .fund-presets {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(54px, 1fr));
+  gap: 6px;
+}
+.fund-form .fund-presets button {
+  margin: 0;
+  padding: 8px 2px;
+  font-size: 13px;
+}
+.fund-bill,
+.access-notice {
+  border-radius: 14px;
+  padding: 14px;
+  background: #282828;
+  border: 1px solid #505050;
+  gap: 4px;
+}
+.fund-bill span {
+  font-size: 18px;
+  font-weight: 750;
+}
+.fund-bill b {
+  color: #ccc;
+  font-weight: 500;
+}
+.fund-request button,
+.fund-form > button {
+  width: 100%;
+  margin: 0;
+}
+.fund-request > div {
+  color: #ccc;
+}
+.access-notice {
+  font-size: 14px;
+  line-height: 1.5;
+}
+.access-notice p {
+  margin: 5px 0;
+}
+.access-notice a {
+  font-size: 14px;
+  margin-top: 8px;
+}
+.alert-settings {
+  gap: 0;
+}
+.alert-settings button[role="switch"] {
+  background: transparent;
+  margin: 0;
+  border-radius: 0;
+  border: 0;
+  padding: 14px 0;
+  justify-content: space-between;
+  text-align: left;
+  font-size: 15px;
+}
+.alert-settings button + button {
+  border-top: 1px solid #303030;
+}
+.alert-settings i {
+  flex: none;
+  width: 42px;
+  height: 25px;
+  border-radius: 20px;
+  padding: 3px;
+  background: #484848;
+  transition: background 0.15s;
+}
+.alert-settings i::after {
+  content: "";
+  display: block;
+  width: 19px;
+  height: 19px;
+  border-radius: 50%;
+  background: #c9c9c9;
+  transition: transform 0.15s;
+}
+.alert-settings [aria-checked="true"] i {
+  background: linear-gradient(140deg, white, silver);
+}
+.alert-settings [aria-checked="true"] i::after {
+  transform: translateX(17px);
+  background: #121212;
+}
+@media (min-width: 640px) {
+  .fund-methods {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 360px) {
+  .mini .fund-quick,
+  .mini .fund-methods button {
+    gap: 7px;
+    padding: 10px;
+    font-size: 13px;
+  }
+  .mini .fund-quick .silverIcon {
+    width: 24px;
+  }
+}

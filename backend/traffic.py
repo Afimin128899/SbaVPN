@@ -13,7 +13,7 @@ from .integrations.hexpartners import ProviderError, hexapi, sandbox
 from .sales import methods, owned, subvalues
 from .schema import orders, subs, tariffs, users, wallet_entries
 from .schema import traffic_sales as sales
-from .wallet import debit, display
+from .wallet import current_rate, debit, display
 
 DEFAULT_PRICES = json.loads(
     (Path(__file__).resolve().parents[1] / "scripts/traffic-prices.json").read_text()
@@ -112,7 +112,7 @@ async def upgrade_price(d, uid, sid, tid, chat):
         ),
         "Дождитесь завершения продления",
     )
-    fx = json.loads(await cache.get("usd:rub") or "null")
+    fx = await current_rate()
     require(
         fx and now() - fx["updated"] < 86400 and Decimal(fx["rate"]) > 0,
         "Нет свежего курса",

@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import delete, select, update
 
+from backend.access import renewable
 from backend.core import (
     add,
     cache,
@@ -42,7 +43,7 @@ from backend.schema import (
 from .funding import credits
 from .integrations.hexpartners import ProviderError, hexapi, purchase, sandbox
 from .integrations.payments import adapters, amount, configured, currencies, match
-from .wallet import credit_topup, debit
+from .wallet import credit_topup, current_rate, debit
 
 
 async def methods(d, channel):
@@ -116,15 +117,17 @@ async def trial_consumed(d, uid):
     """Offer the free trial before first VPN access, not after a new plan is published."""
     if await d.scalar(select(subs.c.id).where(subs.c.uid == uid).limit(1)):
         return True
-    return bool(await d.scalar(
-        select(orders.c.id)
-        .where(
-            orders.c.uid == uid,
-            orders.c.tid.is_not(None),
-            orders.c.status.in_(("paid", "issued", "refunded")),
+    return bool(
+        await d.scalar(
+            select(orders.c.id)
+            .where(
+                orders.c.uid == uid,
+                orders.c.tid.is_not(None),
+                orders.c.status.in_(("paid", "issued", "refunded")),
+            )
+            .limit(1)
         )
-        .limit(1)
-    ))
+    )
 
 
 async def used_trials(d, uid):
@@ -154,6 +157,7 @@ async def available_trial(d, uid):
 
 
 async def owned(d, uid, sid, lock=False):
+    require(type(sid) is int and 0 < sid <= 2147483647, "Подписка не найдена", 404)
     s = await one(d, subs, subs.c.uid == uid, subs.c.id == sid, lock=lock)
     require(s, "Подписка не найдена", 404)
     return s
@@ -285,7 +289,7 @@ async def checkout(
         if s.transition:
             raise ProviderError("unsupported_for_product")
         require(
-            s.tid == tid and t.days > 0 and not t.trial and s.status != "frozen",
+            s.tid == tid and renewable(s.status, s.end, t, s.transition),
             "Продление недоступно",
         )
     if s and not preview:
@@ -295,7 +299,9 @@ async def checkout(
             409,
         )
     if t.trial:
-        require(t.cost == 0 and t.days > 0 and t.devices > 0, "Пробный тариф недоступен")
+        require(
+            t.cost == 0 and t.days > 0 and t.devices > 0, "Пробный тариф недоступен"
+        )
         require(
             not await trial_consumed(d, uid),
             "Пробный доступ только до первого подключения VPN.",
@@ -506,7 +512,7 @@ async def checkout(
             raise ProviderError("insufficient_balance")
         limit = t.cost
         if cost > limit and currency == "RUB":
-            fx = json.loads(await cache.get("usd:rub") or "null")
+            fx = await current_rate()
             if fx and Decimal(fx["rate"]) > 0 and now() - fx["updated"] < 86400:
                 limit = max(limit, int(Decimal(price) / Decimal(fx["rate"])))
         elif currency == "USD":
@@ -672,12 +678,36 @@ async def cancel(d, o, status):
     await d.execute(delete(uses).where(uses.c.oid == o.id))
 
 
-def subvalues(v):
+def subvalues(v, *, remote=None):
+    if (
+        not isinstance(v, dict)
+        or (remote is not None and v.get("subscription_id") != remote)
+        or not isinstance(v.get("status"), str)
+        or not v["status"]
+        or type(v.get("devices")) is not int
+        or not 0 <= v["devices"] < 2**63
+    ):
+        raise ProviderError("invalid_response")
+    try:
+        until = datetime.fromisoformat(v["end_date"])
+        if until.utcoffset() is None or until.year < 1970 or until.year > 9998:
+            raise ValueError()
+    except (ValueError, KeyError, TypeError, OverflowError):
+        raise ProviderError("invalid_response") from None
+    for field in ("traffic_limit_bytes", "traffic_used_bytes"):
+        value = v.get(field)
+        if value is not None and (type(value) is not int or not 0 <= value < 2**63):
+            raise ProviderError("invalid_response")
     link = v.get("subscription_url")
+    if link:
+        from backend.connect import https_url
+
+        if not isinstance(link, str) or not https_url(link):
+            raise ProviderError("invalid_response")
     return dict(
         status=v["status"],
         transition=v.get("device_enrollment") == "transition_pending",
-        end=int(datetime.fromisoformat(v["end_date"]).timestamp()),
+        end=int(until.timestamp()),
         devices=v["devices"],
         synced=now(),
         **(
@@ -685,10 +715,10 @@ def subvalues(v):
             if "traffic_limit_bytes" in v
             else {}
         ),
-        **({"link": seal(link)} if link and link.startswith("https://") else {}),
+        **({"link": seal(link)} if link else {}),
         **(
             {"used": v["traffic_used_bytes"]}
-            if v.get("traffic_used_bytes") != None
+            if v.get("traffic_used_bytes") is not None
             else {}
         ),
     )

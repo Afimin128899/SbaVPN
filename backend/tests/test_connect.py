@@ -1,3 +1,4 @@
+import base64
 from unittest.mock import AsyncMock
 from urllib.parse import urlsplit
 
@@ -6,8 +7,8 @@ import pytest
 from sqlalchemy import insert, update
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from backend.access import REASONS
 from backend.api import app
-from backend.auth import connection
 from backend.connect import connect_url
 from backend.core import cache, now, seal
 from backend.schema import subs, tariffs, users
@@ -21,6 +22,7 @@ REPLACEMENT = "https://provider.example.invalid/private/replacement"
 async def test_connect_flow(monkeypatch):
     monkeypatch.setenv("SUBSCRIPTION_CONNECT_PAGE", "1")
     monkeypatch.setenv("SUBSCRIPTION_PROVIDER_IMPORT", "0")
+    monkeypatch.delenv("SBA_LINKS_SERVICE", raising=False)
     monkeypatch.setenv("DOMAIN", urlsplit(ORIGIN).netloc)
     monkeypatch.setenv("SUBSCRIPTION_UPSTREAM_HOSTS", "provider.example.invalid")
     monkeypatch.setattr(cache, "incr", AsyncMock(return_value=1))
@@ -56,15 +58,17 @@ async def test_connect_flow(monkeypatch):
             )
         )
 
-    async def get_db():
-        async with db.begin() as d:
-            yield d
+    monkeypatch.setattr("backend.connect.db", db)
+    monkeypatch.setenv("BOT_USERNAME", "SbaTestBot")
+    report = AsyncMock()
+    monkeypatch.setattr("backend.connect.report_denial", report)
+    notices = AsyncMock(return_value={})
+    monkeypatch.setattr("backend.connect.recent_notices", notices)
 
     async def update_sub(**values):
         async with db.begin() as d:
             await d.execute(update(subs).where(subs.c.id == 1).values(**values))
 
-    app.dependency_overrides[connection] = get_db
     try:
         # Same provider URL, including after a renewal or storage re-encryption.
         url = connect_url(1, original)
@@ -106,6 +110,16 @@ async def test_connect_flow(monkeypatch):
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url=ORIGIN
         ) as client:
+            for name in ("clock", "devices", "key", "logo"):
+                mark = await client.get("/api/connect/brand/" + name + ".png")
+                assert (
+                    mark.status_code == 200
+                    and mark.headers["content-type"] == "image/png"
+                )
+                assert mark.content.startswith(b"\x89PNG")
+            assert (
+                await client.get("/api/connect/brand/unknown.png")
+            ).status_code == 404
             preview = await client.get(url, headers={"user-agent": "TelegramBot"})
             assert preview.status_code == 204 and not preview.content
             response = await client.get(
@@ -122,14 +136,21 @@ async def test_connect_flow(monkeypatch):
             assert "noindex" in response.headers["x-robots-tag"]
             assert (await client.head(url, headers=device)).status_code == 200
             assert not upstream_calls
+            report.assert_not_awaited()
             opened = await client.get(url, headers=device)
             assert (
                 opened.status_code == 200
                 and opened.content == b"fixture-provider-response"
             )
             assert opened.headers["profile-title"] == "Fixture"
+            assert opened.headers["profile-web-page-url"] == url
             assert opened.headers["subscription-userinfo"] == f"expire={expiry}"
             assert opened.headers["sub-expire"] == "true"
+            assert (
+                opened.headers["support-url"]
+                == "https://t.me/SbaTestBot?start=diagnose_1"
+            )
+            report.assert_not_awaited()
             assert opened.headers["content-type"].startswith("text/plain")
             assert (
                 "location" not in opened.headers and "set-cookie" not in opened.headers
@@ -172,6 +193,11 @@ async def test_connect_flow(monkeypatch):
             assert "subscription-userinfo" not in denied.headers
             assert "x-hwid-max-devices-reached" not in denied.headers
             assert "x-hwid-limit" not in denied.headers
+            assert report.await_args.args[1] == "refused"
+            assert (
+                "лимит" not in base64.b64decode(denied.headers["announce"][7:]).decode()
+            )
+            assert denied.headers["announce-url"].endswith("start=diagnose_1")
             upstream_status = 302
             assert (await client.get(url, headers=device)).status_code == 502
             assert len(upstream_calls) == 4
@@ -224,11 +250,52 @@ async def test_connect_flow(monkeypatch):
             assert denied.headers["x-hwid-max-devices-reached"] == "true"
             assert denied.headers["x-hwid-limit"] == "true"
             assert "x-unrelated-header" not in denied.headers
+            assert report.await_args.args[1] == "limit"
+            assert (
+                "лимит устройств"
+                in base64.b64decode(denied.headers["announce"][7:]).decode()
+            )
+            assert (
+                base64.b64decode(denied.headers["profile-title"][7:]).decode()
+                == "SbaVPN · Лимит устройств"
+            )
+            assert denied.headers["profile-web-page-url"] == url
+            assert denied.headers["support-url"].endswith("start=devices_1")
+            notices.return_value = {1: REASONS["limit"]}
+            browser = await client.get(url, headers={"accept": "text/html"})
+            assert "Достигнут лимит устройств." in browser.text
+            assert "start=diagnose_1" in browser.text
+            assert (
+                "start=devices_1" in browser.text
+                and "<h1>Лимит устройств</h1>" in browser.text
+            )
+            assert "happ://" not in browser.text and "data:image" not in browser.text
+            # The ordinary upstream still decides whether an already registered device can refresh.
+            allowed = await refresh("Happ", {}, body=b"permitted")
+            assert "profile-title" not in allowed.headers
+            notices.return_value = {1: REASONS["full"]}
+            assert "Лимит устройств" in (await client.get(short)).text
+            stale = await refresh("Happ", {}, status=403, body=b"")
+            assert stale.headers["support-url"].endswith("start=devices_1")
+            notices.return_value = {}
             assert "subscription-userinfo" not in denied.headers
             marked = await refresh("Happ/4.0", limit)
             assert "subscription-userinfo" not in marked.headers
             assert "sub-expire" not in marked.headers
 
+            empty_limit = await refresh("INCY", limit, body=b"")
+            assert empty_limit.headers["x-hwid-limit"] == "true"
+            assert "subscription-userinfo" not in empty_limit.headers
+            missing = await refresh("Happ", {"X-Hwid-Required": "1"}, status=403)
+            assert report.await_args.args[1] == "hwid"
+            assert "HWID" in base64.b64decode(missing.headers["announce"][7:]).decode()
+            original_announce = await refresh("Happ", {**limit, "announce": "original"})
+            assert original_announce.headers["announce"] == "original"
+            assert "announce-url" not in original_announce.headers
+            native_title = await refresh(
+                "Happ", {b"profile-title": "Основная".encode()}
+            )
+            assert native_title.headers["profile-title"] == "Основная"
             for days, trial in ((0, False), (3, True)):
                 async with db.begin() as d:
                     await d.execute(
@@ -288,9 +355,25 @@ async def test_connect_flow(monkeypatch):
             assert UPSTREAM not in expired.text and "data:image" not in expired.text
             refused = await client.get(short, headers=device)
             assert refused.status_code == 404 and not refused.content
+            assert "<h1>Подписка истекла</h1>" in expired.text
+            assert (
+                "Выбрать тариф" in expired.text
+                and "Продлить подписку" not in expired.text
+            )
+            assert (
+                base64.b64decode(refused.headers["profile-title"][7:]).decode()
+                == "SbaVPN · Подписка истекла"
+            )
+            assert refused.headers["profile-web-page-url"] == short
             assert "subscription-userinfo" not in refused.headers
             assert "sub-expire" not in refused.headers
             assert (await client.get(url)).status_code == 404
+            assert report.await_args.args[1] == "expired"
+            assert (
+                "неактивна"
+                in base64.b64decode(refused.headers["announce"][7:]).decode()
+            )
+            report.reset_mock()
             await update_sub(end=expiry, transition=True)
             for address in [url, short]:
                 transition_page = await client.get(
@@ -317,6 +400,10 @@ async def test_connect_flow(monkeypatch):
                 assert "location" not in refreshed.headers
             await update_sub(transition=False, status="frozen")
             assert (await client.get(url)).status_code == 404
+            paused = await client.get(url, headers={"accept": "text/html"})
+            assert paused.status_code == 404 and "приостановлена" in paused.text
+            assert "start=renew" not in paused.text and UPSTREAM not in paused.text
+            report.assert_not_awaited()
             await update_sub(status="active")
             async with db.begin() as d:
                 await d.execute(
@@ -333,6 +420,7 @@ async def test_connect_flow(monkeypatch):
             assert (await client.get(connect_url(1, replacement))).status_code == 200
 
             assert len(upstream_calls) == 4
+            report.assert_not_awaited()
             monkeypatch.setenv(
                 "SUBSCRIPTION_UPSTREAM_HOSTS", "different.example.invalid"
             )
@@ -342,7 +430,6 @@ async def test_connect_flow(monkeypatch):
             assert connect_url(1, replacement) == ""
             assert (await client.get(url)).status_code == 404
     finally:
-        app.dependency_overrides.pop(connection, None)
         await db.dispose()
 
 

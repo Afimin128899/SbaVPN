@@ -52,12 +52,15 @@ STATIC_LABELS = {
     "cb:menu",
     "cb:terms",
     "cb:toggle:alerts",
+    "cb:toggle:traffic_alerts",
+    "cb:toggle:access_alerts",
     "cb:toggle:marketing",
     "web:home",
     "web:plans",
     "web:connect",
     "web:support",
     "web:history",
+    "web:fund",
 }
 KNOWN_BUTTONS = tuple(
     sorted(
@@ -70,6 +73,10 @@ KNOWN_BUTTONS = tuple(
             "cb:sub",
             "cb:trial",
             "cb:devices",
+            "cb:subqr",
+            "cb:diagnose",
+            "cb:guide",
+            "cb:sync",
             "cb:connect",
             "cb:renewask",
             "cb:pack",
@@ -94,7 +101,7 @@ Emoji = Annotated[str, Field(pattern=r"^(?:[0-9]{1,25})?$")]
 ButtonKey = Annotated[
     str,
     Field(
-        pattern=r"^(?:cb:[a-z_]{1,30}(?::(?:alerts|marketing))?|web:[a-z0-9_-]{1,30}|copy|url)$"
+        pattern=r"^(?:cb:[a-z_]{1,30}(?::(?:alerts|traffic_alerts|access_alerts|marketing))?|web:[a-z0-9_-]{1,30}|copy|url)$"
     ),
 ]
 

@@ -266,3 +266,89 @@ async def test_bot_editor_preview_publish_disable_restore_and_file_cache(monkeyp
         assert restored.status_code == 200 and restored.json()["screen"] == {}
         assert (await c.get(endpoint)).json() == initial
         assert await cache.get("screen:1") is None
+
+
+async def test_telegram_ruble_mode_needs_owner_and_prices_preserves_catalog(
+    monkeypatch,
+):
+    from backend.core import setting
+    from backend.sales import methods
+    from backend.schema import providers, settings
+
+    secret = pyotp.random_base32()
+    next_code = next_otp(monkeypatch, secret)
+    cookies = []
+    prices = {"wallet": 13900, "stars": 107}
+    async with db.begin() as d:
+        for i, role in enumerate(["owner", "support"], 1):
+            uid = await add(d, users, tg=i, invite=str(i))
+            await add(
+                d,
+                admins,
+                uid=uid,
+                role_id=await add(d, roles, role=role),
+                password="unused",
+                otp=seal(secret),
+            )
+            response = Response()
+            await session(d, response, uid, "admin")
+            cookies.append(response.headers["set-cookie"].split(";")[0])
+        await add(
+            d, settings, key="rub_catalog", value={"enabled": False, "marker": 123}
+        )
+
+    endpoint = "/api/admin/action/telegram_rub"
+    enable = {"data": {"previous": False, "enabled": True}}
+    async with client("admin") as c:
+        c.headers["cookie"] = cookies[1]
+        assert (
+            await c.post(endpoint, json=enable, headers=next_code())
+        ).status_code == 403
+        c.headers["cookie"] = cookies[0]
+        challenge = await c.post(endpoint, json=enable)
+        assert (
+            challenge.status_code == 403
+            and challenge.headers["x-sba-step-up"] == "required"
+        )
+        assert (
+            await c.post(endpoint, json=enable, headers=next_code())
+        ).status_code == 409
+        async with db.begin() as d:
+            await add(d, providers, name="wallet", enabled=True)
+            await add(d, providers, name="stars", enabled=True)
+            await add(
+                d,
+                tariffs,
+                plan="paid",
+                name="Стандарт",
+                enabled=True,
+                devices=2,
+                days=30,
+                prices=prices,
+            )
+        before = (await c.get("/api/admin/dashboard")).json()["telegram_payments"]
+        assert not before["enabled"] and before["wallet"] and before["plans"] == 1
+        assert before["star_rate"] == 130 and before["minimum"] == 10
+        assert (await c.post(endpoint, json=enable, headers=next_code())).json() == {
+            "enabled": True
+        }
+        assert (
+            await c.post(endpoint, json=enable, headers=next_code())
+        ).status_code == 409
+        after = (await c.get("/api/admin/dashboard")).json()["telegram_payments"]
+        assert after["enabled"] and after["rub_catalog"] and "stars" in after["methods"]
+        async with db.begin() as d:
+            assert await methods(d, "rub_chat") == ["wallet"]
+        disable = {"data": {"previous": True, "enabled": False}}
+        assert (await c.post(endpoint, json=disable, headers=next_code())).json() == {
+            "enabled": False
+        }
+    async with db.begin() as d:
+        assert await methods(d, "rub_chat") == []
+        assert await setting(d, "rub_catalog") == {
+            "enabled": True,
+            "bot": False,
+            "marker": 123,
+        }
+        assert (await one(d, tariffs)).prices == prices
+        assert await count(d, audit, audit.c.action == "telegram_rub") == 2

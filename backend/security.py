@@ -22,6 +22,7 @@ SENSITIVE_OPERATIONS = {
     "grant",
     "credit",
     "rub_price",
+    "telegram_rub",
     "tariffs",
     "promo_codes",
     "import",

@@ -42,6 +42,8 @@ fi
 export VPN_API_KEY= VPN_BOT_ID= HEXPARTNERS_API_KEY= HEXPARTNERS_WEBHOOK_SECRET= XROCKET_TOKEN= LAVE_API_KEY= XROCKET_WEBHOOK_SECRET= LAVE_WEBHOOK_SECRET= CRYPTO_TOKEN=
 python -m alembic upgrade 007
 sql <<'SQL'
+INSERT INTO users (created,tg,name,username,invite,blocked,alerts,marketing,bonus)
+ VALUES (1,42,'migration','','testoptout',false,false,false,0);
 INSERT INTO settings (created,key,value) VALUES (1,'funding','{"minimum_rub":100,"manual_crypto":false}');
 SQL
 python -m alembic upgrade head
@@ -49,7 +51,10 @@ sql <<'SQL'
 DO $$ BEGIN
  IF NOT EXISTS (SELECT 1 FROM settings WHERE key='funding' AND value->>'minimum_rub'='10' AND value->>'manual_crypto'='false')
  THEN RAISE EXCEPTION 'Funding migration failed'; END IF;
+ IF NOT EXISTS (SELECT 1 FROM users WHERE invite='testoptout' AND NOT alerts AND NOT traffic_alerts AND NOT access_alerts)
+ THEN RAISE EXCEPTION 'Subscription opt-out lost on upgrade'; END IF;
 END $$;
+DELETE FROM users WHERE invite='testoptout';
 DELETE FROM settings WHERE key='funding';
 SQL
 python -m alembic check

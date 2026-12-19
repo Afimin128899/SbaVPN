@@ -6,7 +6,7 @@ import { Analytics } from "./Analytics";
 import { Campaigns } from "./Campaigns";
 import React, { useEffect, useState } from "react";
 import { api, labels } from "./shared";
-import { SitePaymentSetup } from "./sitePayments";
+import { SitePaymentSetup, TelegramPaymentSetup } from "./sitePayments";
 const actions = {
   import: ["Импортировать тарифы", {}],
   tariffs: [
@@ -199,6 +199,12 @@ export function Panel({ Ticket }) {
           }}
         />
       )}
+      {stats?.telegram_payments && (
+        <TelegramPaymentSetup
+          status={stats.telegram_payments}
+          refresh={dashboard}
+        />
+      )}
       {stats?.site_payments && (
         <SitePaymentSetup
           status={stats.site_payments}
@@ -221,6 +227,7 @@ export function Panel({ Ticket }) {
                 "sales",
                 "backup",
                 "site_payments",
+                "telegram_payments",
                 "referral",
                 "funding",
               ].includes(k),

@@ -23,9 +23,16 @@ from aiogram.types import InlineKeyboardMarkup as K
 from fastapi import HTTPException
 from sqlalchemy import select
 
+from backend.access import (
+    access_open,
+    deadline,
+    recent_notices,
+    renewable,
+    subscription_state,
+)
 from backend.assets import manifest, root
 from backend.auth import code_for
-from backend.connect import connect_url
+from backend.connect import profile_links
 from backend.core import (
     add,
     cache,
@@ -37,12 +44,12 @@ from backend.core import (
     one,
     register,
     require,
-    reveal,
     rows,
     setting,
 )
+from backend.diagnostics import refresh_status
 from backend.funding import PACKS, credits, funding
-from backend.integrations.hexpartners import ProviderError, hexapi
+from backend.integrations.hexpartners import ProviderError
 from backend.referrals import referral_info, request_payout
 from backend.sales import (
     available_trial,
@@ -53,7 +60,6 @@ from backend.sales import (
     restore_subscriptions,
     rub_catalog,
     stars,
-    subvalues,
     trial_consumed,
     used_trials,
 )
@@ -61,9 +67,11 @@ from backend.schema import admins, audit, orders, refs, roles, subs, tariffs, us
 from backend.wallet import display as wallet_amount
 from backend.wallet import summary
 from bot import icons, invites, presentation, rubles
+from bot.connection import button, diagnose, guide, qr_card
 from bot.storefront import (
     activation,
     details,
+    link_buttons,
     period,
     price_label,
     shop,
@@ -88,10 +96,6 @@ commands = dict(
 )
 
 
-def button(text, key):
-    return B(text=text, callback_data=key)
-
-
 def mini(text, path):
     return B(text=text, web_app=WebAppInfo(url=env("MINI_APP_URL") + "?page=" + path))
 
@@ -108,14 +112,6 @@ def menu():
 
 def date(n):
     return datetime.fromtimestamp(n, UTC).strftime("%d.%m.%Y")
-
-
-def subscription_state(status, end, days, stamp):
-    # A recorded deadline can expire an active term before the webhook arrives.
-    # Do not relabel paused, unknown, or lifetime subscriptions based on a date.
-    if status == "active" and (days or 0) > 0 and 0 < end <= stamp:
-        return "expired"
-    return status
 
 
 async def page(d, u, key):
@@ -293,6 +289,7 @@ async def page(d, u, key):
         if await rubles.enabled(d):
             text = f"Доступно · {rubles.rub(w['kopecks'])}\n\nВыберите тариф для покупки или продлите действующую подписку."
             row(rubles.primary("Пополнить баланс", "fund"))
+            row(mini("Пополнить в приложении", "fund"))
         available = await credits(d, u.id)
         if available:
             text += f"\n\nРанее оплаченные единицы · {available}. Их можно использовать в карточке тарифа."
@@ -336,12 +333,25 @@ async def page(d, u, key):
         row(button("Подписки", "subscriptions"), button("Платежи", "history"))
         row(button("Настройки", "settings"), button("Новости", "news"))
 
-    elif p in ("subscriptions", "connect"):
+    elif p == "guide":
+        title, text, buttons, back = await guide(d, u.id, args)
+        p = "connect"
+    elif p == "diagnose" and args:
+        require(re.fullmatch(r"[1-9][0-9]{0,9}", args[0]), "Откройте подписку заново")
+        sid = int(args[0])
+        title, back, p = "Диагностика", f"sub:{sid}", "connect"
+        text, actions = await diagnose(d, u, sid)
+        buttons.extend(actions)
+        row(mini("Написать в поддержку", "support"))
+    elif p in ("subscriptions", "connect", "diagnose"):
         text = (
-            "Выберите подписку, чтобы посмотреть срок действия, скопировать ссылку или продлить доступ. Даты указаны по UTC."
+            "Выберите подписку, чтобы посмотреть срок действия, скопировать ссылку или продлить доступ. Даты указаны по Москве."
             if p == "subscriptions"
             else "1. Откройте инструкцию для своего устройства.\n2. Установите указанный VPN-клиент.\n3. Выберите активную подписку и импортируйте ссылку в клиент.\n\nХраните ссылку в секрете."
         )
+        if p == "diagnose":
+            title, back = "Диагностика", "help"
+            text = "Выберите подписку. Проверим срок доступа, белые списки и свободные места."
         stamp = now()
         for s in await rows(
             d,
@@ -351,7 +361,7 @@ async def page(d, u, key):
             .order_by(subs.c.id.desc())
             .limit(30),
         ):
-            if p == "connect" and (s["status"] != "active" or s["end"] <= stamp):
+            if p == "connect" and not access_open(s["status"], s["end"], stamp):
                 continue
             status = {
                 "active": "Активна",
@@ -361,14 +371,14 @@ async def page(d, u, key):
                 subscription_state(s["status"], s["end"], s["days"], stamp), "Проверить"
             )
             until = (
-                ("Срок уточняется" if s["end"] <= 0 else date(s["end"]))
+                ("Срок уточняется" if s["end"] <= 0 else deadline(s["end"], short=True))
                 if s["days"]
                 else "Навсегда"
             )
             row(
                 button(
                     f"{s['name']} · {until} · {status}",
-                    "sub:" + str(s["id"]),
+                    ("diagnose:" if p == "diagnose" else "sub:") + str(s["id"]),
                 )
             )
         if not buttons:
@@ -378,6 +388,8 @@ async def page(d, u, key):
                 else "Сейчас нет активной подписки. Выберите тариф или вернитесь к списку подписок для продления. Инструкцию для устройства можно посмотреть заранее."
             )
             row(button("Выбрать тариф", "buy"))
+        if p == "diagnose":
+            p = "connect"
         if p == "subscriptions":
             row(button("Найти прежние подписки", "restore"))
         row(mini("Инструкции и устройства", "connect"))
@@ -482,6 +494,8 @@ async def page(d, u, key):
         t = await one(d, tariffs, tariffs.c.id == s.tid)
         stamp = now()
         state = subscription_state(s.status, s.end, t.days, stamp)
+        active = access_open(s.status, s.end, stamp)
+        can_renew = renewable(s.status, s.end, t, s.transition)
         status = {
             "active": "Активна",
             "expired": "Истекла",
@@ -489,46 +503,45 @@ async def page(d, u, key):
         }.get(state, "Уточните статус в поддержке")
         until = "Без срока окончания"
         if t.days:
-            until = f"До {date(s.end)}" if s.end > 0 else "Дата окончания пока неизвестна"
-            if state == "active" and s.end > stamp:
+            until = (
+                f"До {deadline(s.end)}"
+                if s.end > 0
+                else "Дата окончания пока неизвестна"
+            )
+            if active:
                 until += f" · {(s.end - stamp + 86399) // 86400} дн."
         text = f"{t.name} · {status}\n{until}\nУстройств · {s.devices}\nБелые списки · {traffic(s.traffic_cap or t.traffic)}"
         if s.traffic_cap:
             left = max(0, s.traffic_cap - s.used)
             bars = round(10 * left / s.traffic_cap)
             text += f"\n{'▰' * bars}{'▱' * (10 - bars)} Осталось {left / 2**30:.2f} ГБ"
-        if s.transition:
+        if active and s.transition:
             text += "\n\nДля перехода на новую сеть обновите профиль по прежней ссылке в VPN-приложении. Затем в «Подключить VPN» нажмите «Проверить переход»."
-        if s.link and s.status == "active" and s.end > stamp:
+        link, branded = profile_links(s.id, s.link) if active else ("", "")
+        if link:
+            if notice := (await recent_notices([s])).get(s.id):
+                text += "\n\n" + notice
             if not s.transition:
                 text += "\n\nОткройте настройки подключения, выберите Happ, INCY или v2RayTun и добавьте подписку. После импорта там же можно посмотреть устройства."
-            branded = connect_url(s.id, s.link)
-            link = branded or reveal(s.link)
-            if len(link) <= 256:
-                row(B(text="Скопировать ссылку", copy_text=CopyTextButton(text=link)))
+            buttons.extend(link_buttons(s.id, link))
             if branded:
                 row(B(text="Страница подключения · QR", url=branded))
         if s.renew_terms:
             text += f"\nАвтопродление · до {rubles.rub(s.renew_terms['limit'])}"
             row(button("Отключить автопродление", f"renewset:{s.id}:0:{s.tid}"))
         elif (
-            t.enabled
-            and t.days
-            and not t.trial
-            and s.status == "active"
-            and not s.transition
-            and s.end > stamp
+            active
+            and can_renew
             and t.prices.get("wallet")
             and await methods(d, "rub_chat")
         ):
             row(button("Включить автопродление", f"renewask:{s.id}"))
-        if t.days and not t.trial and not s.transition and s.status != "frozen":
+        if can_renew:
             row(button("Продлить", f"plan:{t.id}:{s.id}"))
         if (
             not t.trial
             and not s.transition
-            and s.status == "active"
-            and s.end > stamp
+            and active
             and (s.traffic_cap or t.traffic)
             and await methods(d, "rub_chat")
         ):
@@ -537,12 +550,16 @@ async def page(d, u, key):
 
         if await upgrade_targets(d, s, t) and "wallet" in await methods(d, "rub_chat"):
             row(button("Изменить тариф", f"upgrade:{s.id}"))
-        if t.trial:
+        if t.trial or (state == "expired" and not can_renew):
             row(button("Выбрать тариф", "buy"))
-        row(mini("Подключить VPN", f"connect&sid={s.id}"))
-        if s.status == "active" and not s.transition and s.end > stamp:
+        if active and (link or s.transition):
+            row(mini("Подключить VPN", f"connect&sid={s.id}"))
+        if active and not s.transition:
             row(button("Устройства", f"devices:{s.id}"))
-        row(button("Обновить данные", "sync:" + args[0]))
+        row(
+            button("Диагностика", f"diagnose:{s.id}"),
+            button("Обновить", "sync:" + args[0]),
+        )
         p = "subscriptions"
     elif p in ("devices", "unlink", "unlinkyes"):
         from backend.devices import list_devices, remove_device
@@ -559,7 +576,7 @@ async def page(d, u, key):
             "Срок подписки истёк. Откройте «Мои подписки», чтобы продлить доступ или выбрать тариф.",
         )
         require(
-            s.status == "active" and s.end > stamp and not s.transition,
+            access_open(s.status, s.end, stamp) and not s.transition,
             "Подписка недоступна",
         )
         title = "Устройства"
@@ -596,7 +613,7 @@ async def page(d, u, key):
         p = "devices"
     elif p == "sync":
         s = await owned(d, u.id, int(args[0]), True)
-        await edit(d, subs, s.id, **subvalues(await hexapi.info(s.remote)))
+        await refresh_status(d, u, s, await one(d, tariffs, tariffs.c.id == s.tid))
         return await page(d, u, "sub:" + args[0])
     elif storefront:
         plans = await catalog(d, "mini")
@@ -979,9 +996,11 @@ async def page(d, u, key):
             text = "Выберите тему или создайте обращение. В обращении укажите устройство, что вы пытались сделать и на каком шаге возникла ошибка.\n\nНе отправляйте коды входа и ссылки подписки."
             row(button("Подключение", "help"), button("Оплата", "paysupport"))
         elif p == "help":
+            row(button("Инструкции по устройствам", "guide"))
+            row(button("Диагностика подписки", "diagnose"))
             text = "Откройте инструкцию для своей системы и установите указанный клиент. В разделе «Мои подписки» скопируйте ссылку и добавьте её в клиент.\n\nЕсли соединение не устанавливается, проверьте срок подписки и обновите её данные."
             row(
-                mini("Инструкции по устройствам", "connect"),
+                mini("Открыть в Mini App", "connect"),
                 button("Мои подписки", "subscriptions"),
             )
         else:
@@ -997,11 +1016,19 @@ async def page(d, u, key):
             row(B(text="Канал", url="https://t.me/" + env("NEWS_CHANNEL")))
     elif p == "settings":
         text = "Выберите, какие сообщения получать. Нажмите на строку, чтобы изменить настройку.\n\nНапоминания помогут продлить доступ вовремя. Рассылки включают новости и предложения. Сообщения о заказах и ответы поддержки приходят отдельно."
-        for k, title in [("alerts", "О сроке действия"), ("marketing", "Рассылки")]:
+        for k, title in [
+            ("alerts", "Срок подписки"),
+            ("traffic_alerts", "Остаток ГБ"),
+            ("access_alerts", "Проблемы подключения"),
+            ("marketing", "Рассылки"),
+        ]:
             row(button(title + (" · Вкл" if u[k] else " · Выкл"), "toggle:" + k))
         row(button("Вход на сайт", "login"))
     elif p == "toggle":
-        require(args[0] in ("alerts", "marketing"))
+        require(
+            args
+            and args[0] in ("alerts", "traffic_alerts", "access_alerts", "marketing")
+        )
         await edit(d, users, u.id, **{args[0]: not u[args[0]]})
         return await page(d, await one(d, users, users.c.id == u.id), "settings")
     else:
@@ -1033,7 +1060,9 @@ async def render(m, u, key, editing):
             key[10:] if key.startswith("start ref_") else "",
             campaign=key[6:] if key.startswith("start ad_") and not editing else "",
         )
-        target = re.fullmatch(r"start (renew|packs|sub)_([1-9][0-9]{0,8})", key)
+        target = re.fullmatch(
+            r"start (renew|packs|sub|diagnose|devices)_([1-9][0-9]{0,9})", key
+        )
         open_plans = key == "start plans"
         key = key.split()[0]
         if key in ("start", "menu") and not editing:
@@ -1044,7 +1073,11 @@ async def render(m, u, key, editing):
             key = "buy"
         if target:
             action, sid = target.groups()
-            sub = await one(d, subs, subs.c.uid == user.id, subs.c.id == int(sid))
+            sub = (
+                await one(d, subs, subs.c.uid == user.id, subs.c.id == int(sid))
+                if int(sid) <= 2147483647
+                else None
+            )
             key = "subscriptions"
             if sub:
                 key = (
@@ -1079,7 +1112,19 @@ async def render(m, u, key, editing):
                 await cache.set("promo:" + str(user.id), m.text.strip()[:64], ex=900)
             if target.split(":")[0] != "customrub":
                 key = target if target.startswith("plan:") else "buy"
-        section, text, buttons = await page(d, user, key)
+        qr_link = None
+        if key.startswith("subqr:"):
+            require(
+                re.fullmatch(r"subqr:[1-9][0-9]{0,9}", key), "Откройте подписку заново"
+            )
+            sid = int(key.split(":")[1])
+            card = await qr_card(d, user.id, sid)
+            if card:
+                qr_link, text, buttons = card
+            else:
+                key = f"sub:{sid}"
+        if not qr_link:
+            section, text, buttons = await page(d, user, key)
         # Find the callback before changing its label or moving the row.
         pending = next(
             (
@@ -1091,27 +1136,31 @@ async def render(m, u, key, editing):
             ),
             None,
         )
-        text, buttons, style = await presentation.customized(d, section, text, buttons)
-        asset, photo_hash, upload = presentation.photo_choice(section, style)
-        file = root / (asset or (await manifest(d))[section])
-    if key == "refqr":
-        qr = await asyncio.to_thread(invites.qr_image, invites.invitation(user))
-    ck = (
-        f"photo:{m.bot.id}:editor:{photo_hash}"
-        if upload
-        else f"photo:{m.bot.id}:{file.name}:{file.stat().st_mtime_ns}"
-    )
-    cached = await cache.get(ck)
+        if not qr_link:
+            text, buttons, style = await presentation.customized(
+                d, section, text, buttons
+            )
+        if key == "refqr":
+            qr_link = invites.invitation(user)
+        if not qr_link:
+            asset, photo_hash, upload = presentation.photo_choice(section, style)
+            file = root / (asset or (await manifest(d))[section])
+    if qr_link:
+        photos = [await asyncio.to_thread(invites.qr_image, qr_link)]
+    else:
+        ck = (
+            f"photo:{m.bot.id}:editor:{photo_hash}"
+            if upload
+            else f"photo:{m.bot.id}:{file.name}:{file.stat().st_mtime_ns}"
+        )
+        cached = await cache.get(ck)
+        photos = ([cached] if cached else []) + [upload or FSInputFile(file)]
     mode = "HTML"
 
     async def send(rows, custom):
         kb = K(inline_keyboard=rows)
         caption = text if custom else re.sub(r"</?tg-emoji[^>]*>", "", text)
-        for photo in (
-            [qr]
-            if key == "refqr"
-            else ([cached] if cached else []) + [upload or FSInputFile(file)]
-        ):
+        for photo in photos:
             try:
                 if message_id:
                     return await m.bot.edit_message_media(
@@ -1133,6 +1182,11 @@ async def render(m, u, key, editing):
                     "message to edit not found" in error
                     or "message can't be edited" in error
                 ):
+                    if key.startswith("subqr:"):
+                        raise HTTPException(
+                            409,
+                            "Откройте «Мои подписки» и нажмите «Мой QR-код» ещё раз.",
+                        ) from None
                     return await m.answer_photo(
                         photo, caption=caption, parse_mode=mode, reply_markup=kb
                     )
@@ -1151,7 +1205,7 @@ async def render(m, u, key, editing):
         await cache.set(f"screen:{user.id}", f"{message_id}|{pending}", ex=86400)
     else:
         await cache.delete(f"screen:{user.id}")
-    if key != "refqr" and isinstance(r, Message) and r.photo:
+    if not qr_link and isinstance(r, Message) and r.photo:
         await cache.set(ck, r.photo[-1].file_id)
 
 
@@ -1222,7 +1276,12 @@ async def bot_owner(d, m):
         select(users.c.id)
         .join(admins, admins.c.uid == users.c.id)
         .join(roles, roles.c.id == admins.c.role_id)
-        .where(users.c.tg == m.from_user.id, ~users.c.blocked, admins.c.enabled, roles.c.role == "owner")
+        .where(
+            users.c.tg == m.from_user.id,
+            ~users.c.blocked,
+            admins.c.enabled,
+            roles.c.role == "owner",
+        )
     )
 
 

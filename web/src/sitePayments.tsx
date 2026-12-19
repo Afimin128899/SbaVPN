@@ -251,3 +251,89 @@ export function SitePaymentSetup({
     </details>
   );
 }
+
+export function TelegramPaymentSetup({
+  status,
+  refresh,
+}: {
+  status: {
+    enabled: boolean;
+    rub_catalog: boolean;
+    wallet: boolean;
+    plans: number;
+    methods: string[];
+    minimum: number;
+    star_rate: number;
+  };
+  refresh: () => Promise<unknown>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, fail] = useState("");
+  const names = {
+    ...labels,
+    sbp_link: "СБП",
+    crypto: "Криптовалюта через администратора",
+  };
+  const ready = status.wallet && status.plans > 0;
+  async function change() {
+    if (busy) return;
+    if (
+      !confirm(
+        status.enabled
+          ? "Отключить новые пополнения и покупки с рублёвого баланса в боте и Mini App? Балансы сохранятся."
+          : "Включить рублёвые операции в боте и Mini App? Убедитесь, что для вашего сервиса это разрешено правилами Telegram.",
+      )
+    )
+      return;
+    setBusy(true);
+    fail("");
+    try {
+      await api("admin/action/telegram_rub", {
+        data: { previous: status.enabled, enabled: !status.enabled },
+      });
+      await refresh();
+    } catch (e) {
+      fail(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <details className="site-pricing">
+      <summary>
+        Оплата в боте и Mini App ·{" "}
+        {status.enabled && ready ? "Включена" : "Требует настройки"}
+      </summary>
+      <p>
+        Каталог · {status.rub_catalog ? "рубли" : "Telegram Stars"} · Тарифов с
+        рублёвой ценой · {status.plans}
+      </p>
+      <p>
+        Минимум пополнения · {status.minimum} ₽. За 1 звезду зачисляется{" "}
+        {money(status.star_rate, "RUB")}.
+      </p>
+      {!ready && (
+        <p>
+          В разделе «Оплата на сайте» включите рублёвый баланс. Проверьте цены в
+          разделе «Тарифы».
+        </p>
+      )}
+      <p>
+        {status.methods.length
+          ? "Способы для клиентов · " +
+            status.methods.map((k) => names[k]).join(", ")
+          : "Нет доступных способов. Проверьте настройки касс, курс и наличие активного владельца."}
+      </p>
+      <p>
+        СБП и ручная криптооплата требуют другого активного владельца для
+        проверки перевода. Кнопка ниже сохраняет цены и настройки касс.
+      </p>
+      <button disabled={busy || (!ready && !status.enabled)} onClick={change}>
+        {status.enabled
+          ? "Отключить рублёвые операции"
+          : "Включить рублёвые операции"}
+      </button>
+      {error && <p role="alert">{error}</p>}
+    </details>
+  );
+}

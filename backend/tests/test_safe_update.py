@@ -25,18 +25,42 @@ def git(root, *args):
         ("unhealthy", "rolled_back"),
         ("unknown_migration", "left_for_operator"),
         ("compose_changed", "left_for_operator"),
+        ("additive_013", "rolled_back"),
+        ("both_migrations", "rolled_back"),
+        ("altered_013", "left_for_operator"),
+        ("unverified_pr", "rejected"),
+        ("unknown_branch", "rejected"),
     ],
 )
 def test_safe_update(tmp_path, case, result):
     upstream = tmp_path / "upstream"
     upstream.mkdir()
-    git(upstream, "init", "-b", BRANCH)
+    pr = case in ("additive_013", "altered_013", "unverified_pr")
+    branch = (
+        "dot/subscription-notices"
+        if pr
+        else "unrelated"
+        if case == "unknown_branch"
+        else BRANCH
+    )
+    git(upstream, "init", "-b", branch)
     git(upstream, "config", "user.email", "sba-tests@example.invalid")
     git(upstream, "config", "user.name", "SbaVPN test")
     for folder in ("bot", "scripts", "migrations"):
         (upstream / folder).mkdir()
     (upstream / ".gitignore").write_text(".env\n")
-    (upstream / "bot/main.py").write_text('VERSION = "0.9.16"\n')
+    versions = upstream / "migrations/versions"
+    versions.mkdir()
+
+    def migration(version):
+        filename = version + ".py"
+        original = SCRIPT.parents[1] / "migrations/versions" / filename
+        (versions / filename).write_bytes(original.read_bytes())
+
+    version = "0.9.17" if pr else "0.9.16"
+    if pr:
+        migration("012")
+    (upstream / "bot/main.py").write_text(f'VERSION = "{version}"\n')
     (upstream / "docker-compose.yml").write_text("services: {}\n")
     (upstream / "scripts/update-vpn.sh").write_text("exit 0\n")
     git(upstream, "add", ".")
@@ -44,13 +68,17 @@ def test_safe_update(tmp_path, case, result):
     old = git(upstream, "rev-parse", "HEAD")
 
     checkout = tmp_path / "checkout"
-    git(tmp_path, "clone", "--branch", BRANCH, str(upstream), str(checkout))
+    git(tmp_path, "clone", "--branch", branch, str(upstream), str(checkout))
     (checkout / ".env").write_text("SBA_LINKS_SERVICE=1\n")
 
     if case != "current":
         version = "0.9.18" if case == "unknown_migration" else "0.9.17"
         (upstream / "bot/main.py").write_text(f'VERSION = "{version}"\n')
-        (upstream / "migrations/012.py").write_text("# Additive migration\n")
+        migration("012")
+        if pr or case == "both_migrations":
+            migration("013")
+        if case == "altered_013":
+            (versions / "013.py").write_text("# Unreviewed migration\n")
         if case == "compose_changed":
             (upstream / "docker-compose.yml").write_text("# Runtime layout changed\n")
         if case not in {"expected_mismatch", "healthy"}:
@@ -61,18 +89,25 @@ def test_safe_update(tmp_path, case, result):
     new = git(upstream, "rev-parse", "HEAD")
     fake = tmp_path / "docker"
     fake.write_text(
-        '#!/bin/sh\n'
+        "#!/bin/sh\n"
         'printf "%s\\n" "$*" >> "$SBA_DOCKER_LOG"\n'
         'case "$1 $2" in\n'
         '  "compose ps") echo container-id ;;\n'
         '  "inspect --format") echo image-id ;;\n'
-        'esac\n'
+        "esac\n"
     )
     fake.chmod(0o700)
     log = tmp_path / "docker.log"
     log.touch()
     run = subprocess.run(
-        ("bash", str(SCRIPT), "--expect", old if case == "expected_mismatch" else new),
+        ("bash", str(SCRIPT))
+        if case == "unverified_pr"
+        else (
+            "bash",
+            str(SCRIPT),
+            "--expect",
+            old if case == "expected_mismatch" else new,
+        ),
         cwd=checkout,
         env={
             **os.environ,
@@ -84,7 +119,9 @@ def test_safe_update(tmp_path, case, result):
         timeout=20,
     )
 
-    assert run.returncode == (0 if result in {"updated", "unchanged"} else 1), run.stderr
+    assert run.returncode == (0 if result in {"updated", "unchanged"} else 1), (
+        run.stderr
+    )
     assert git(checkout, "rev-parse", "HEAD") == (
         old if result in {"rejected", "unchanged", "rolled_back"} else new
     )
