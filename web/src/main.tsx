@@ -42,6 +42,7 @@ import {
   file,
 } from "./shared";
 import { Panel } from "./panel";
+import { BrandLoader } from "./BrandLoader";
 import { SiteMethods, siteMethods } from "./sitePayments";
 import {
   Artwork,
@@ -63,6 +64,7 @@ import "./mini.css";
 import "./account.css";
 import "./site.css";
 import "./journey.css";
+import "./admin.css";
 const titles = {
   home: "Главная",
   about: "Возможности",
@@ -1208,35 +1210,35 @@ function App() {
   }, [page, choice]);
   if (mini && (busy || !pub || !me)) {
     return (
-      <div className="mini">
-        <main className="mini-loading">
-          <img src="/assets/28_logo.png" alt="" />
-          <h2>SbaVPN</h2>
-          {busy ? (
-            <p role="status">Загрузка…</p>
-          ) : (
-            <>
-              <p>{err || "Откройте приложение через Telegram заново."}</p>
-              <button onClick={init}>Повторить</button>
-              {pub?.bot && (
-                <a href={"https://t.me/" + pub.bot}>
-                  Открыть бота <ArrowUpRight />
-                </a>
-              )}
-            </>
-          )}
-        </main>
+      <div className="mini mini-boot">
+        {busy ? (
+          <BrandLoader />
+        ) : (
+          <main className="mini-loading">
+            <img src="/assets/28_logo.png" alt="" />
+            <h2>SbaVPN</h2>
+            <p>{err || "Откройте приложение через Telegram заново."}</p>
+            <button onClick={init}>Повторить</button>
+            {pub?.bot && (
+              <a href={"https://t.me/" + pub.bot}>
+                Открыть бота <ArrowUpRight />
+              </a>
+            )}
+          </main>
+        )}
       </div>
     );
   }
-  if (!pub || busy)
+  if (!pub || busy) {
+    if (admin && (!err || busy)) return <BrandLoader />;
     return (
-      <main>
+      <main className={admin ? "site admin-shell admin-error" : undefined}>
         <h2>SbaVPN</h2>
-        {err || "Загрузка…"}
+        {err ? <p role="alert">{err}</p> : <p role="status">Загрузка…</p>}
         {err && <button onClick={init}>Повторить</button>}
       </main>
     );
+  }
   const content = pub.content,
     plans = pub.tariffs,
     subs = me?.subscriptions || [],
@@ -1277,10 +1279,11 @@ function App() {
   );
   if (admin)
     return (
-      <main>
+      <main className="site admin-shell">
         {toast}
-        <header>
+        <header className="admin-header">
           {brand}
+          <span className="admin-header-label">Панель управления</span>
           {me && <button onClick={logout}>Выйти</button>}
         </header>
         {me ? <Panel Ticket={Ticket} /> : login}

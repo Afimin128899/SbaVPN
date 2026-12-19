@@ -113,6 +113,8 @@ try {
   let lastPref;
   let fundingRequests = [];
   let manualRequests = [];
+  let releasePublic;
+  const publicReady = new Promise((resolve) => { releasePublic = resolve; });
   await page.route("**/*", async (route) => {
     const url = new URL(route.request().url()),
       path = url.pathname;
@@ -132,8 +134,10 @@ try {
         return route.fulfill({ path: resolve("dist" + path) });
       if (path.startsWith("/assets/"))
         return route.fulfill({ path: resolve(".." + path) });
-      if (path === "/api/public")
+      if (path === "/api/public") {
+        await publicReady;
         return json({ bot: "SbaTestBot", tariffs: plans, content: {}, images });
+      }
       if (path === "/api/login") {
         assert.equal(
           route.request().postDataJSON().data,
@@ -447,6 +451,12 @@ try {
     problems.push("Unexpected request " + url);
     return route.abort();
   });
+  await page.goto("https://app.test/mini/");
+  await page.getByRole("status", { name: "SbaVPN загружается" }).waitFor();
+  assert.match(await page.locator(".brand-loader img").getAttribute("src"), /28_logo\.png/);
+  assert.equal(await page.locator(".brand-loader-ring").first().evaluate((element) => getComputedStyle(element).animationName), "none");
+  releasePublic();
+  await page.locator(".mini-bar").waitFor();
   const button = (name) =>
     page.getByRole("button", { name, exact: typeof name === "string" });
   const visit = async (path = "") => {
