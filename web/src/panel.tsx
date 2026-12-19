@@ -87,6 +87,8 @@ const actions = {
   cancel: ["Отменить рассылку", {}],
   block: ["Блокировка", {}],
   unblock: ["Разблокировка", {}],
+  personal_offer: ["Персональная скидка · 24 часа", { percent: 10 }],
+  offer_settings: ["Автоматические предложения", { enabled: true }],
   credit: ["Бонусы", { amount: 0 }],
   grant: ["Выдача по ID пользователя", { tid: 0, renew: null }],
   notify: ["Сообщение", { body: "" }],
@@ -145,7 +147,7 @@ export function Panel({ Ticket }) {
     I(i);
     D(
       JSON.stringify(
-        ["referral", "funding"].includes(k) ? { ...v, ...stats?.[k] } : v,
+        ["referral", "funding", "offer_settings"].includes(k) ? { ...v, ...stats?.[k] } : v,
         null,
         2,
       ),
@@ -343,10 +345,15 @@ export function Panel({ Ticket }) {
           ←
         </button>
         {page + 1}
-        <button disabled={list.length < 50} onClick={() => P(page + 1)}>
+        <button disabled={list.length < (name === "users" ? 100 : 50)} onClick={() => P(page + 1)}>
           →
         </button>
       </div>
+      {name === "users" && id > 0 && (
+        <button onClick={() => choose("personal_offer", id)}>
+          Выдать скидку пользователю #{id}
+        </button>
+      )}
       {name === "sbp_requests" && sbp && (
         <article key={sbp.id}>
           <h3>
@@ -547,6 +554,11 @@ export function Panel({ Ticket }) {
             op={op}
             files={stats.files}
           />
+          {op === "personal_offer" && (
+            <p>Укажите ID пользователя. Скидка действует 24 часа на одну рублёвую покупку.
+              Действующая скидка сохраняется, с промокодом не складывается.
+              Сообщение отправляется только при согласии на рассылку.</p>
+          )}
           <details open={op === "rates"}>
             <summary>JSON · дополнительные параметры</summary>
             <textarea
@@ -682,7 +694,13 @@ function Fields({ data, onChange, op, files }) {
                 fieldNames[k] ||
                 k
               : fieldNames[k] || k}
-            {k === "prices" ? (
+            {op === "personal_offer" && k === "percent" ? (
+              <select value={v ?? "random"} onChange={(e) => set(k, e.target.value === "random" ? null : Number(e.target.value))}>
+                <option value="random">Случайно: 10% или 15%</option>
+                <option value="10">10%</option>
+                <option value="15">15%</option>
+              </select>
+            ) : k === "prices" ? (
               <div className="row">
                 {modes.map((m) => (
                   <label key={m}>
