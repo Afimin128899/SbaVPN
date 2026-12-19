@@ -5,6 +5,13 @@ from backend.core import add
 from backend.schema import md, users
 
 
+def test_offer_actions_require_step_up():
+    from backend.security import sensitive_action
+
+    assert sensitive_action("personal_offer", {"percent": 10})
+    assert sensitive_action("offer_settings", {"enabled": False})
+
+
 @pytest.mark.asyncio
 async def test_manual_offer_reuses_active_offer_and_rounds_rubles():
     from backend.offers import discount_price, issue
