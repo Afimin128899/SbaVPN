@@ -117,6 +117,11 @@ async def deliver(d, bot, j):
                     orders.c.status.in_(("paid", "issued"))).limit(1))
                 if purchased:
                     return
+            message = (
+                f"Для вас персональная скидка {offer.percent}% на подписку SbaVPN.\n\n"
+                f"Предложение действует до {deadline(offer.expires)}. "
+                "Выберите тариф — специальная цена будет показана перед оплатой."
+            )
         actions = {
             "personal-offer": ("Выбрать подписку со скидкой", "buy"),
             "fund": ("Мой баланс", "balance"),

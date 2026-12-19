@@ -26,6 +26,40 @@ async def test_manual_offer_reuses_active_offer_and_rounds_rubles():
 
 
 @pytest.mark.asyncio
+async def test_personal_offer_delivery_has_expiry_and_action(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from backend.core import one
+    from backend.offers import issue
+    from backend.schema import notes
+    from backend.workers import main
+
+    engine = create_async_engine("sqlite+aiosqlite://")
+    try:
+        async with engine.begin() as d:
+            await d.run_sync(md.create_all)
+            uid = await add(d, users, tg=42, invite="delivery", marketing=True)
+            offer = await issue(d, uid, 15)
+            nid = await add(d, notes, uid=uid, key=f"personal-offer:{offer.id}", body="old")
+
+            async def icons(rows, send):
+                await send(rows, False)
+
+            monkeypatch.setattr(main.cache, "get", AsyncMock(return_value=None))
+            monkeypatch.setattr(main.cache, "set", AsyncMock(return_value=True))
+            monkeypatch.setattr(main.icons, "with_icons", icons)
+            bot = SimpleNamespace(id=1, send_message=AsyncMock())
+            await main.deliver(d, bot, SimpleNamespace(kind="notify", target=nid))
+            call = bot.send_message.await_args
+            assert "15%" in call.args[1] and "действует до" in call.args[1]
+            assert call.kwargs["reply_markup"].inline_keyboard[0][0].callback_data == "buy"
+            assert (await one(d, notes, notes.c.id == nid)).sent
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_automatic_offers_can_be_disabled():
     from backend.core import count
     from backend.offers import schedule
