@@ -290,6 +290,7 @@ async def test_real_reports(monkeypatch, isolated):
         response = await c.get("/api/admin/analytics", params={"days": 7})
         assert response.status_code == 200, response.text
         result = response.json()
+        assert result["registered_users"] == 4
         stats = result["total"]
         assert (stats["trials"], stats["converted"]) == (2, 1)
         assert (stats["visitors"], stats["purchases"], stats["renewals"]) == (1, 1, 1)

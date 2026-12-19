@@ -1,4 +1,3 @@
-import json
 from decimal import ROUND_HALF_UP, Decimal
 from uuid import uuid4
 
@@ -21,7 +20,7 @@ from backend.core import (
 from backend.integrations.hexpartners import hexapi
 from backend.integrations.payments import currencies
 from backend.referrals import review_payout
-from backend.sales import checkout, credit, subvalues
+from backend.sales import checkout, credit, methods, subvalues
 from backend.schema import (
     admins,
     assets,
@@ -57,7 +56,7 @@ from .bot_editor import editor
 from .schema import devices, fund_rewards, topups, traffic_sales, wallet_entries
 from .security import admin_step_up, security_notice, sensitive_action
 from .site_pricing import SitePricing, payment_status, publish_prices
-from .wallet import review
+from .wallet import current_rate, review
 
 panel = APIRouter()
 panel.include_router(analytics_router)
@@ -128,6 +127,39 @@ async def activity(days: int = 7, kind: str = "", q: str = "", page: int = 0, d=
     return await report(d, days, kind, q, page)
 
 
+async def telegram_payments(d):
+    from backend.funding import STAR_KOPECKS, funding_options, stars_available
+    from backend.wallet import minimum_rub, operators
+
+    mode = await setting(d, "rub_catalog")
+    active = mode.get("enabled") is True
+    enabled = active and mode.get("bot") is True
+    wallet = "wallet" in await methods(d, "site")
+    priced = await count(
+        d,
+        tariffs,
+        tariffs.c.enabled,
+        ~tariffs.c.trial,
+        tariffs.c.prices["wallet"].as_integer() > 0,
+    )
+    options = await funding_options(d) if wallet else []
+    if wallet and await stars_available(d):
+        options.append("stars")
+    if await operators(d, 0):
+        options.append("sbp_link")
+        if (await setting(d, "funding")).get("manual_crypto", True):
+            options.append("crypto")
+    return dict(
+        enabled=enabled,
+        rub_catalog=active,
+        wallet=wallet,
+        plans=priced,
+        methods=options,
+        minimum=await minimum_rub(d),
+        star_rate=STAR_KOPECKS,
+    )
+
+
 @panel.get("/dashboard")
 async def stats(d=D, u=A):
     n = await count(d, users)
@@ -172,7 +204,7 @@ async def stats(d=D, u=A):
         rub["known_fees"] += n_add
         rub["fees"] = rub["fees"] or 0
     rates = await setting(d, "rates")
-    fx = json.loads(await cache.get("usd:rub") or "null")
+    fx = await current_rate()
     deposit = await cache.get("balance")
     for row in sales:
         rate = rates.get(row["currency"])
@@ -213,8 +245,10 @@ async def stats(d=D, u=A):
             time=latest.created if latest else 0,
         ),
         referral=await setting(d, "referral"),
+        offer_settings=await setting(d, "offer_settings"),
         funding=await setting(d, "funding"),
         site_payments=await payment_status(d),
+        telegram_payments=await telegram_payments(d),
         pending_sbp=await count(d, topups, topups.c.status == "pending"),
         users=n,
         new24h=await count(d, users, users.c.created >= now() - 86400),
@@ -308,11 +342,12 @@ async def listing(
         query = query.where(
             or_(*(cast(col, String).ilike("%" + q[:64] + "%") for col in cols))
         )
+    page_size = 100 if t is users else 50
     return await rows(
         d,
         query.order_by(t.c[sort].asc() if asc else t.c[sort].desc())
-        .limit(50)
-        .offset(page * 50),
+        .limit(page_size)
+        .offset(page * page_size),
     )
 
 
@@ -370,6 +405,22 @@ async def act(op: str, b: Action, req: Request, d=D, u=A):
 async def apply_action(op: str, b: Action, d, u):
     i, v = b.id, b.data
     await add(d, audit, uid=u.id, action=op, target=str(i))
+    if op == "offer_settings":
+        require(set(v) == {"enabled"} and type(v["enabled"]) is bool)
+        current = await one(d, settings, settings.c.key == "offer_settings", lock=True)
+        if current:
+            await edit(d, settings, current.id, value=v)
+        else:
+            await add(d, settings, key="offer_settings", value=v)
+        return {"enabled": v["enabled"]}
+    if op == "personal_offer":
+        from .offers import issue
+
+        require(set(v) <= {"percent"})
+        offer = await issue(d, i, v.get("percent"))
+        await notify(d, i, f"personal-offer:{offer.id}",
+                     f"Для вас персональная скидка {offer.percent}% на подписку SbaVPN. Действует 24 часа. Специальная цена будет показана перед оплатой.")
+        return {"id": offer.id, "percent": offer.percent, "expires": offer.expires}
     if op == "resolve":
         from .operations import resolve
 
@@ -392,6 +443,35 @@ async def apply_action(op: str, b: Action, d, u):
             str(v.get("bank_ref", "")),
             str(v.get("comment", "")),
         )
+    if op == "telegram_rub":
+        require(
+            set(v) == {"enabled", "previous"}
+            and all(type(x) is bool for x in v.values())
+        )
+        current = await one(d, settings, settings.c.key == "rub_catalog", lock=True)
+        mode = await telegram_payments(d)
+        require(
+            mode["enabled"] == v["previous"],
+            "Настройки изменились. Обновите панель.",
+            409,
+        )
+        if v["enabled"]:
+            require(
+                mode["wallet"] and mode["plans"],
+                "Сначала включите рублёвый баланс и укажите цены в тарифах.",
+                409,
+            )
+        cfg = {
+            **(current.value if current else {}),
+            "bot": v["enabled"],
+            "enabled": v["enabled"] or mode["rub_catalog"],
+        }
+        if current:
+            await edit(d, settings, current.id, value=cfg)
+        else:
+            await add(d, settings, key="rub_catalog", value=cfg)
+        await add(d, audit, uid=u.id, action="rub_bot", target=str(v["enabled"]))
+        return {"enabled": v["enabled"]}
     if op == "rub_price":
         t = await one(d, tariffs, tariffs.c.id == i, lock=True)
         require(t and not t.trial, "Выберите платный тариф")
@@ -478,7 +558,9 @@ async def apply_action(op: str, b: Action, d, u):
         require(type(v.get("enabled")) is bool)
         await edit(d, admins, i, enabled=v["enabled"], role_id=role.id)
         await d.execute(
-            delete(sessions).where(sessions.c.uid == a.uid, sessions.c.channel == "admin")
+            delete(sessions).where(
+                sessions.c.uid == a.uid, sessions.c.channel == "admin"
+            )
         )
     elif op == "provider":
         require(v["name"] in currencies)

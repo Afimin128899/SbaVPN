@@ -13,6 +13,8 @@ from .core import add, cache, db, edit, now, one, require, reveal
 from .schema import admins, audit, roles, users
 
 SENSITIVE_OPERATIONS = {
+    "personal_offer",
+    "offer_settings",
     "approve_sbp",
     "reject_sbp",
     "issue_crypto",
@@ -22,6 +24,7 @@ SENSITIVE_OPERATIONS = {
     "grant",
     "credit",
     "rub_price",
+    "telegram_rub",
     "tariffs",
     "promo_codes",
     "import",

@@ -5,10 +5,11 @@ from datetime import UTC, date, datetime, time
 from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal, InvalidOperation
 
 from redis.exceptions import RedisError
-from sqlalchemy import text
+from sqlalchemy import func, select, text
 
 from .core import cache, now, require
 from .integrations.hexpartners import sandbox
+from .schema import users
 
 DAY = 86400
 TODAY = "UTC"
@@ -262,6 +263,7 @@ async def report(d, days=30, start=None, end=None):
         else:
             out[row.metric] = int(row.amount) if row.dim == "RUB" else row.n
     return dict(
+        registered_users=await d.scalar(select(func.count()).select_from(users)),
         from_date=datetime.fromtimestamp(since, UTC).date(),
         to_date=datetime.fromtimestamp(until - 1, UTC).date(),
         timezone=TODAY,

@@ -20,7 +20,7 @@ def parse_rate(raw):
     rate = Decimal(usd.findtext("Value").replace(",", ".")) / Decimal(
         usd.findtext("Nominal")
     )
-    if not rate.is_finite() or rate <= 0:
+    if not rate.is_finite() or not 0 < rate < 10000:
         raise ValueError()
     return dict(
         rate=str(rate),
@@ -58,6 +58,7 @@ async def refresh_rate():
             ValueError,
             TypeError,
             AttributeError,
+            ArithmeticError,
         ):
             r = await client.get("https://www.cbr-xml-daily.ru/daily_json.js")
             r.raise_for_status()
@@ -97,9 +98,28 @@ def display(n, fx):
     return text
 
 
+async def current_rate():
+    """Only use a verified, current quote. RUB and XTR do not require one."""
+    try:
+        fx = json.loads(await cache.get("usd:rub") or "null")
+        if not isinstance(fx, dict) or type(fx.get("updated")) is not int:
+            return None
+        if not 0 <= now() - fx["updated"] < 86400:
+            return None
+        value = fx.get("rate")
+        if type(value) not in (str, int):
+            return None
+        rate = Decimal(value)
+        if rate.is_finite() and Decimal("0.0001") <= rate < 10000:
+            return dict(fx, rate=str(rate), date=str(fx.get("date", "")))
+    except (ValueError, ArithmeticError, TypeError):
+        pass
+    return None
+
+
 async def summary(d, uid):
     n = await balance(d, uid)
-    fx = json.loads(await cache.get("usd:rub") or "null")
+    fx = await current_rate()
     return dict(minimum=await minimum_rub(d), kopecks=n, fx=fx, text=display(n, fx))
 
 
@@ -303,7 +323,7 @@ async def credit_topup(d, uid, amount, ref):
             d,
             uid,
             f"welcome:{uid}",
-            f"Бонус за первое пополнение · {display(welcome, None)}",
+            f"Зачислено за первое пополнение · {display(welcome, None)}",
         )
     if bonus + share:
         days = cfg.get("hold", 0)

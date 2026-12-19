@@ -2,6 +2,7 @@ import base64
 import hmac
 import io
 import json
+from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
@@ -9,6 +10,7 @@ from PIL import Image
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
+from backend.access import access_open, recent_notices, subscription_state
 from backend.core import (
     add,
     cache,
@@ -26,6 +28,7 @@ from backend.core import (
     setting,
 )
 from backend.devices import list_devices, remove_device
+from backend.diagnostics import refresh_status
 from backend.funding import (
     STAR_KOPECKS,
     credits,
@@ -43,7 +46,6 @@ from backend.sales import (
     owned,
     reconcile,
     restore_subscriptions,
-    subvalues,
     used_trials,
 )
 from backend.schema import (
@@ -52,6 +54,7 @@ from backend.schema import (
     orders,
     payouts,
     promos,
+    purchases_after_topup,
     refs,
     subs,
     tariffs,
@@ -60,12 +63,18 @@ from backend.schema import (
     users,
     uses,
 )
-from backend.wallet import cancel_request, operators, request_topup, summary
+from backend.wallet import (
+    cancel_request,
+    minimum_rub,
+    operators,
+    request_topup,
+    summary,
+)
 
 from .admin import panel
 from .assets import manifest
 from .auth import A, D, U, router
-from .connect import connect_url
+from .connect import profile_links
 from .connect import router as connect_router
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -180,13 +189,18 @@ async def profile(d, u):
         .order_by(subs.c.id.desc())
         .limit(100),
     )
+    notices = await recent_notices(plans)
+    stamp = now()
     for s in plans:
+        s["status"] = subscription_state(s["status"], s["end"], s["days"], stamp)
         s["auto_limit"] = s.pop("renew_terms").get("limit", 0)
         s["traffic"] = s.pop("traffic_cap") or s["traffic"]
         encrypted = s.pop("link")
-        can_connect = encrypted and s["status"] == "active" and s["end"] > now()
-        s["connect_page"] = connect_url(s["id"], encrypted) if can_connect else ""
-        s["link"] = (s["connect_page"] or reveal(encrypted)) if can_connect else ""
+        can_connect = encrypted and access_open(s["status"], s["end"], stamp)
+        s["link"], s["connect_page"] = (
+            profile_links(s["id"], encrypted) if can_connect else ("", "")
+        )
+        s["access_notice"] = notices.get(s["id"], "") if can_connect else ""
     requests = await rows(
         d,
         select(
@@ -209,21 +223,27 @@ async def profile(d, u):
     for req in requests:
         encrypted = req.pop("invoice")
         req["url"] = (
-            reveal(encrypted) if encrypted and req["status"] == "pending" else ""
+            reveal(encrypted)
+            if can_pay and encrypted and req["status"] == "pending"
+            else ""
         )
     online = await funding_options(d) if can_pay else []
     if can_pay and u.channel == "mini" and await stars_available(d):
         online.append("stars")
     return dict(
         user=dict(u),
+        server_time=stamp,
         wallet=await summary(d, u.id),
         credits=await credits(d, u.id),
         funding=online,
         star_rate=STAR_KOPECKS,
         can_pay=can_pay,
         sbp_enabled=sbp_enabled,
+        manual_crypto=sbp_enabled
+        and (await setting(d, "funding")).get("manual_crypto", True),
         sbp=env("SBP_INSTRUCTIONS")
-        if any(t["method"] == "sbp" and t["status"] == "pending" for t in requests)
+        if can_pay
+        and any(t["method"] == "sbp" and t["status"] == "pending" for t in requests)
         else "",
         topups=requests,
         subscriptions=plans,
@@ -284,8 +304,24 @@ async def me(d=D, u=U):
 
 
 @app.post("/api/preferences")
-async def prefs(alerts: bool, marketing: bool, d=D, u=U):
-    await edit(d, users, u.id, alerts=alerts, marketing=marketing)
+async def prefs(
+    alerts: bool | None = None,
+    marketing: bool | None = None,
+    traffic_alerts: bool | None = None,
+    access_alerts: bool | None = None,
+    d=D,
+    u=U,
+):
+    flags = dict(
+        alerts=alerts,
+        marketing=marketing,
+        traffic_alerts=traffic_alerts,
+        access_alerts=access_alerts,
+    )
+    updates = {key: value for key, value in flags.items() if value is not None}
+    require(updates, "Выберите уведомление")
+    await edit(d, users, u.id, **updates)
+    return updates
 
 
 class RenewConsent(BaseModel):
@@ -305,6 +341,7 @@ async def auto_renew(sid: int, b: RenewConsent, d=D, u=U):
 
 
 class Topup(BaseModel):
+    method: Literal["sbp_link", "crypto"] = "sbp_link"
     intent: str = Field("", max_length=32)
     amount: int = Field(strict=True, ge=100, le=10000000)
 
@@ -316,7 +353,48 @@ async def create_topup(b: Topup, d=D, u=U):
         "Пополнение отключено",
         403,
     )
-    return {"id": await request_topup(d, u.id, b.amount, "sbp_link", b.intent)}
+    return {"id": await request_topup(d, u.id, b.amount, b.method, b.intent)}
+
+
+async def purchase_progress(d, uid, source):
+    task = await one(
+        d,
+        purchases_after_topup,
+        purchases_after_topup.c.uid == uid,
+        purchases_after_topup.c.source == source,
+    )
+    if not task:
+        return None
+    if task.oid:
+        result = await one(d, orders, orders.c.uid == uid, orders.c.id == task.oid)
+        if result:
+            return dict(
+                status=result.status,
+                ref=result.ref,
+                issued=result.issued if result.status == "issued" else None,
+            )
+    return dict(status=task.status)
+
+
+@app.get("/api/topups/{i}")
+async def topup_status(i: int, d=D, u=U):
+    require(u.channel in ("site", "mini") and 0 < i < 2**31, "Заявка не найдена", 404)
+    item = await one(d, topups, topups.c.id == i, topups.c.uid == u.id)
+    require(item, "Заявка не найдена", 404)
+    allowed = u.channel == "site" or bool(await methods(d, "rub_chat"))
+    source = ("crypto:" if item.method == "crypto" else "sbp:") + item.ref
+    return dict(
+        id=item.id,
+        method=item.method,
+        amount=item.amount,
+        status=item.status,
+        url=reveal(item.invoice)
+        if allowed and item.status == "pending" and item.invoice
+        else "",
+        purchase=await purchase_progress(d, u.id, source)
+        if item.status == "approved"
+        else None,
+    )
 
 
 @app.post("/api/topups/{i}/cancel")
@@ -359,6 +437,9 @@ async def fund(b: Funding, d=D, u=U):
         require(u.channel == "mini" and await stars_available(d))
         n = (b.rub * 100 + STAR_KOPECKS - 1) // STAR_KOPECKS
         if not b.quote:
+            minimum = await minimum_rub(d)
+            max_rub = ((10000000 // STAR_KOPECKS) * STAR_KOPECKS) // 100
+            require(minimum <= b.rub <= max_rub, f"Сумма от {minimum} до {max_rub} ₽")
             return dict(
                 amount=n, currency="XTR", deposit=n * STAR_KOPECKS, quote=str(n)
             )
@@ -390,6 +471,12 @@ async def status(ref: str, d=D, u=U):
         amount=o.amount,
         currency=o.currency,
         name=o.snapshot.get("name", ""),
+        deposit=o.snapshot.get("deposit")
+        if o.tid is None and (o.currency != "XTR" or o.snapshot.get("star_kopecks"))
+        else None,
+        purchase=await purchase_progress(d, u.id, "fund:" + o.ref)
+        if o.status == "credited"
+        else None,
         expires=o.expires,
         number=o.id,
         issued=o.issued if o.status == "issued" else None,
@@ -489,9 +576,16 @@ async def restore(d=D, u=U):
 @app.post("/api/sub/{sid}/{action}")
 async def manage(sid: int, action: str, device: int = 0, d=D, u=U):
     s = await owned(d, u.id, sid, True)
+    if action in ("devices", "remove", "invite", "confirm"):
+        require(
+            access_open(s.status, s.end, now()),
+            "Подписка недоступна. Обновите её данные в разделе «Мои подписки».",
+            409,
+        )
     if action == "devices":
         return await list_devices(d, s)
     if action == "remove":
+        require(not s.transition, "Сначала завершите переход на новую сеть.", 409)
         return await remove_device(d, s, device)
     if action == "invite":
         return {"url": (await hexapi.change(s.remote, "device-enrollment"))["url"]}
@@ -501,7 +595,7 @@ async def manage(sid: int, action: str, device: int = 0, d=D, u=U):
             return {"activated": False}
     else:
         require(action == "sync")
-    await edit(d, subs, s.id, **subvalues(await hexapi.info(s.remote)))
+    await refresh_status(d, u, s, await one(d, tariffs, tariffs.c.id == s.tid))
     return {}
 
 

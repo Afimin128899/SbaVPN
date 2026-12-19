@@ -1,6 +1,7 @@
 **
 !requirements.txt
 !backend
+!web/src/guide.json
 !bot
 !scripts
 !migrations

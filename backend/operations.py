@@ -128,16 +128,14 @@ async def send_report(d, end):
     await owners(d, f"daily:{end}", "\n".join(lines))
 
 
-async def quota(d, s):
+def quota_warning(s):
+    if not s or not s.traffic_cap or s.status != "active" or s.end <= now():
+        return None
     cap = s.traffic_cap
-    if not cap or s.status != "active" or s.end <= now():
-        return
     left = max(0, cap - s.used)
     for pct in (0, 10, 20):
         if left * 100 <= pct * cap:
-            await notify(
-                d,
-                s.uid,
+            return (
                 f"quota:{s.id}:{s.end}:{cap}:{pct}",
                 f"Белые списки · осталось {left / 2**30:.2f} ГБ из {cap / 2**30:g} ГБ.\n"
                 + (
@@ -146,7 +144,12 @@ async def quota(d, s):
                     else "Проверьте остаток перед подключением."
                 ),
             )
-            break
+    return None
+
+
+async def quota(d, s):
+    if warning := quota_warning(s):
+        await notify(d, s.uid, *warning)
 
 
 async def problems(d):

@@ -32,6 +32,7 @@ type Bucket = {
 };
 type Day = Bucket & { date: string };
 type Report = {
+  registered_users: number;
   from_date: string;
   to_date: string;
   total: Bucket;
@@ -343,6 +344,10 @@ export function Analytics() {
               </p>
               <div className="analytics-totals">
                 <div>
+                  <small>Всего зарегистрировано · сейчас</small>
+                  <strong>{whole(report.registered_users)}</strong>
+                </div>
+                <div>
                   <small>Новые аккаунты</small>
                   <strong>{whole(total.registrations)}</strong>
                 </div>
@@ -369,6 +374,18 @@ export function Analytics() {
                         "%"
                       : ""}
                   </strong>
+                </div>
+                <div>
+                  <small>Выдано первых пробников за период</small>
+                  <strong>{whole(total.trials)}</strong>
+                </div>
+                <div>
+                  <small>Пополнений за период</small>
+                  <strong>{whole(Object.values(total.topups).reduce((sum, item) => sum + item.count, 0))}</strong>
+                </div>
+                <div>
+                  <small>Пополнено за период · отдельно от продаж</small>
+                  <strong>{analyticsMoney(Object.values(total.topups).reduce((sum, item) => sum + item.amount_kopecks, 0), "RUB")}</strong>
                 </div>
               </div>
               <label>

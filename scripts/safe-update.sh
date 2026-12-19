@@ -9,8 +9,15 @@ fi
 cd "$(git rev-parse --show-toplevel)"
 exec 9>.git/sba-update.lock
 flock -n 9 || { echo "Обновление уже выполняется"; exit 1; }
-branch=dot/rubles-097
-[[ $(git branch --show-current) == "$branch" && -f .env ]] || { echo "Проверьте ветку $branch и .env"; exit 1; }
+branch=$(git branch --show-current)
+case "$branch" in
+ dot/rubles-097) ;;
+ dot/sbavpn-0.9.17|dot/subscription-notices)
+  [[ -n $expected ]] || { echo "Для ветки проверки требуется --expect с проверенным SHA"; exit 1; }
+  ;;
+ *) echo "Проверьте текущую ветку SbaVPN"; exit 1 ;;
+esac
+[[ -f .env && ! -L .env ]] || { echo "Проверьте файл .env"; exit 1; }
 clean() { git diff --quiet && git diff --cached --quiet; }
 clean || { echo "Сначала сохраните локальные изменения"; exit 1; }
 git fetch origin "$branch"
@@ -46,7 +53,24 @@ fi
 if ! git diff --quiet "$old" "$new" -- migrations; then
  old_version=$(git show "$old:bot/main.py" | sed -n 's/^VERSION = "\([0-9.]*\)"$/\1/p')
  new_version=$(git show "$new:bot/main.py" | sed -n 's/^VERSION = "\([0-9.]*\)"$/\1/p')
- if [[ $old_version != 0.9.16 || $new_version != 0.9.17 ]]; then
+ # Only exact additions tested over these releases allow application rollback.
+ changes=$(git diff --name-status --no-renames "$old" "$new" -- migrations)
+ known=0
+ if [[ $new_version == 0.9.17 ]]; then
+  migration12=$(git rev-parse --verify "$new:migrations/versions/012.py" 2>/dev/null || :)
+  migration13=$(git rev-parse --verify "$new:migrations/versions/013.py" 2>/dev/null || :)
+  if [[ $migration12 == 6d87b4bea4090f48447830a8d34e6bf504c459ee ]]; then
+   if [[ $old_version == 0.9.16 && $changes == $'A\tmigrations/versions/012.py' ]]; then
+    known=1
+   elif [[ $migration13 == 9300ce7f34dd89b25bfa558c63632dc2d0f3948b ]]; then
+    if [[ $old_version == 0.9.17 && $changes == $'A\tmigrations/versions/013.py' ]] ||
+       [[ $old_version == 0.9.16 && $changes == $'A\tmigrations/versions/012.py\nA\tmigrations/versions/013.py' ]]; then
+     known=1
+    fi
+   fi
+  fi
+ fi
+ if [[ $known != 1 ]]; then
   echo "Совместимость миграции с прежним кодом не установлена. Автоматический откат остановлен; сохранены образы $tag." >&2
   exit 1
  fi

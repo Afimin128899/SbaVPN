@@ -1,6 +1,6 @@
 """Prepaid VPN service units bought with Stars, and independent RUB site funding."""
 
-import json
+import hmac
 from decimal import ROUND_CEILING, Decimal
 from uuid import UUID, uuid4
 
@@ -9,6 +9,7 @@ from sqlalchemy import case, func, select
 from .core import add, cache, count, digest, enqueue, env, now, one, require
 from .integrations.payments import currencies, units
 from .schema import events, orders, tariffs, users
+from .wallet import current_rate
 
 STAR_KOPECKS = 130
 PACKS = (50, 100, 250, 500, 1000, 2500)
@@ -73,7 +74,12 @@ async def coefficient(method):
     if method == "ton":
         live = await cache.get("ton:per-usd")
         if live:
-            return Decimal(live)
+            try:
+                n = Decimal(live)
+                if n.is_finite() and Decimal("0.000001") <= n <= 1000:
+                    return n
+            except ArithmeticError:
+                pass
         if env("TON_LIVE_ONLY") == "1":
             return None
     return conversion(method)
@@ -83,8 +89,8 @@ async def funding_options(d):
     from .sales import methods
 
     enabled = await methods(d, "site")
-    fx = json.loads(await cache.get("usd:rub") or "null")
-    if not fx or "wallet" not in enabled or now() - fx["updated"] > 86400:
+    fx = await current_rate()
+    if not fx or "wallet" not in enabled:
         return []
     return [m for m in enabled if await coefficient(m)]
 
@@ -150,7 +156,7 @@ async def funding(d, uid, method, value, *, bot=False, quote="", chat=False, int
             and 100 * await minimum_rub(d) <= value <= 10000000,
             "Проверьте сумму, способ оплаты и курс",
         )
-        fx = json.loads(await cache.get("usd:rub") or "null")
+        fx = await current_rate()
         require(fx, "Курс временно недоступен")
         cur = currencies[method]
         ratio = await coefficient(method)
@@ -178,7 +184,8 @@ async def funding(d, uid, method, value, *, bot=False, quote="", chat=False, int
             and len(exp) == 10
             and exp.isdigit()
             and int(exp) > now()
-            and sig == tag(exp),
+            and sig.isascii()
+            and hmac.compare_digest(sig, tag(exp)),
             "Курс изменился или расчёт устарел. Проверьте сумму заново.",
             409,
         )

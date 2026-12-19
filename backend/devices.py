@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from fastapi import HTTPException
 from sqlalchemy import delete, insert
 
+from backend.access import clear_notice, remember_slots
 from backend.core import now, require
 from backend.integrations.hexpartners import ProviderError, hexapi
 from backend.schema import devices
@@ -88,6 +89,7 @@ async def list_devices(d, sub):
                 for x in result
             ],
         )
+    await remember_slots(sub, len(result))
     return result
 
 
@@ -106,5 +108,6 @@ async def remove_device(d, sub, device):
     await d.execute(
         delete(devices).where(devices.c.sid == sub.id, devices.c.remote == device)
     )
+    await clear_notice(sub.id, sub.end)
     # No extra provider status request: a failure there would misreport a successful removal.
     return {}

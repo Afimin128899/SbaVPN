@@ -13,6 +13,7 @@ from aiogram.types import FSInputFile, InlineKeyboardButton, InlineKeyboardMarku
 from fastapi import HTTPException
 from sqlalchemy import delete, func, select
 
+from backend.access import access_open, deadline, renewable
 from backend.assets import manifest, root
 from backend.backup import KIND, export_loop
 from backend.core import (
@@ -29,7 +30,7 @@ from backend.core import (
 )
 from backend.integrations.hexpartners import ProviderError, api_key, hexapi, sandbox
 from backend.integrations.payments import adapters
-from backend.operations import daily, low_balance, owners, quota
+from backend.operations import daily, low_balance, owners, quota, quota_warning
 from backend.sales import (
     cancel,
     credit,
@@ -80,12 +81,49 @@ async def deliver(d, bot, j):
             else None
         )
     else:
-        if u.blocked or (obj.key.startswith("expire:") and not u.alerts):
+        category = obj.key.partition(":")[0]
+        if (
+            obj.sent
+            or category == "credit"
+            or u.blocked
+            or not {
+                "expire": u.alerts,
+                "trial-reminder": u.alerts and u.marketing,
+                "personal-offer": u.marketing,
+                "quota": u.traffic_alerts,
+                "access": u.access_alerts,
+            }.get(category, True)
+        ):
             return
         message = obj.body
         kb = None
         kind, _, ref = obj.key.partition(":")
+        if kind == "personal-offer":
+            from backend.offers import active
+
+            offer = await active(d, u.id)
+            offer_id, _, reason = ref.partition(":")
+            if not offer or str(offer.id) != offer_id:
+                return
+            if reason.startswith("offer-inactive:"):
+                last = await d.scalar(select(func.max(visits.c.created)).where(
+                    visits.c.uid == u.id, visits.c.channel == "bot"))
+                if last and last > int(reason.rsplit(":", 1)[1]):
+                    return
+            if reason.startswith("offer-trial:"):
+                purchased = await d.scalar(select(orders.c.id).join(
+                    tariffs, orders.c.tid == tariffs.c.id).where(
+                    orders.c.uid == u.id, ~tariffs.c.trial,
+                    orders.c.status.in_(("paid", "issued"))).limit(1))
+                if purchased:
+                    return
+            message = (
+                f"Для вас персональная скидка {offer.percent}% на подписку SbaVPN.\n\n"
+                f"Предложение действует до {deadline(offer.expires)}. "
+                "Выберите тариф — специальная цена будет показана перед оплатой."
+            )
         actions = {
+            "personal-offer": ("Выбрать подписку со скидкой", "buy"),
             "fund": ("Мой баланс", "balance"),
             "skip": ("Мои подписки", "subscriptions"),
             "renewed": ("Мои подписки", "subscriptions"),
@@ -100,13 +138,69 @@ async def deliver(d, bot, j):
             "deposit-reward": ("Мои приглашения", "referral"),
         }
         if kind == "quota":
-            if not u.alerts:
+            sid = int(ref.split(":")[0])
+            s = await one(d, subs, subs.c.id == sid, subs.c.uid == u.id)
+            warning = quota_warning(s)
+            if not warning or warning[0] != obj.key:
                 return
-            actions[kind] = ("Моя подписка", "sub:" + ref.split(":")[0])
+            message = warning[1]
+            actions[kind] = ("Моя подписка", f"sub:{sid}")
+        if kind == "access":
+            sid, end, reason, _ = ref.split(":")
+            s = await one(d, subs, subs.c.id == int(sid), subs.c.uid == u.id)
+            stamp = now()
+            if not s or s.end != int(end) or stamp - obj.created > 900:
+                return
+            if reason in ("limit", "full", "refused", "hwid"):
+                from backend.access import notice_key
+
+                if (
+                    not access_open(s.status, s.end, stamp)
+                    or s.transition
+                    or await cache.get(notice_key(s.id, s.end)) != reason
+                ):
+                    return
+            elif access_open(s.status, s.end, stamp):
+                return
+            message = f"Подписка №{s.id}\n\n{message}"
+            actions[kind] = (
+                ("Устройства", f"devices:{sid}")
+                if reason in ("limit", "full")
+                else ("Диагностика", f"diagnose:{sid}")
+            )
         if kind == "refund":
             actions[kind] = ("Мой баланс", "balance")
         if kind == "traffic":
             actions[kind] = ("Моя подписка", "sub:" + ref.split(":")[-1])
+        if kind == "trial-reminder":
+            sid, end, hours = map(int, ref.split(":"))
+            s = await one(d, subs, subs.c.id == sid, subs.c.uid == u.id)
+            stamp = now()
+            if (
+                not s
+                or s.status != "active"
+                or hours not in (48, 24, 10, 5)
+                or s.end != end
+                or not 0 <= stamp - (end - hours * 3600) < 120
+            ):
+                return
+            t = await one(d, tariffs, tariffs.c.id == s.tid)
+            if not t or not t.trial:
+                return
+            purchased = await d.scalar(
+                select(orders.c.id)
+                .join(tariffs, orders.c.tid == tariffs.c.id)
+                .where(
+                    orders.c.uid == u.id,
+                    orders.c.created >= s.created,
+                    orders.c.status.in_(("paid", "issued")),
+                    ~tariffs.c.trial,
+                )
+                .limit(1)
+            )
+            if purchased:
+                return
+            actions[kind] = ("Выбрать подписку", "buy")
         if kind in actions:
             label, target = actions[kind]
             kb = InlineKeyboardMarkup(
@@ -135,7 +229,9 @@ async def deliver(d, bot, j):
                         return
                     icons.ids = json.loads(await cache.get(f"icons:{bot.id}") or "{}")
                     section, caption, buttons = await page(d, u, key)
-                    caption, buttons, _ = await presentation.customized(d, section, caption, buttons)
+                    caption, buttons, _ = await presentation.customized(
+                        d, section, caption, buttons
+                    )
 
                     async def update(rows, custom):
                         import re
@@ -193,21 +289,30 @@ async def deliver(d, bot, j):
                 ]
             )
         if obj.key.startswith("expire:"):
-            _, sid, end, _ = obj.key.split(":")
+            _, sid, end, window = obj.key.split(":")
             s = await one(d, subs, subs.c.id == int(sid), subs.c.uid == u.id)
-            if not s or s.end != int(end) or s.status == "frozen":
+            stamp = now()
+            # A stopped worker may have accumulated several reminders for one term.
+            if (
+                not s
+                or s.end != int(end)
+                or s.status not in ("active", "expired")
+                or (s.status == "expired" and s.end > stamp)
+                or max(0, (s.end - stamp + 86399) // 86400) != int(window)
+            ):
                 return
 
             t = await one(d, tariffs, tariffs.c.id == s.tid)
+            if not t.days or s.end <= 0:
+                return
+            if t.trial and s.end > stamp:
+                return  # Trial reminders use the explicit hourly schedule below.
             from backend.sales import methods
 
             rubles = await methods(d, "rub_chat")
             method = "wallet" if rubles else "stars"
             can_renew = (
-                t.enabled
-                and t.days
-                and not t.trial
-                and not s.transition
+                renewable(s.status, s.end, t, s.transition)
                 and t.prices.get(method)
                 and (rubles or "stars" in await methods(d, "mini"))
             )
@@ -223,10 +328,10 @@ async def deliver(d, bot, j):
             if offer:
                 message = f"{u.name[:35]}, пробный период завершён.\n\nДля вас подобрали «{offer.name}» на {offer.days} дн. · до {offer.devices} устр. · {display(price(offer), None)}.\nСписание только после вашего подтверждения."
                 label, target = "Посмотреть тариф", f"plan:{offer.id}"
-            elif s.renew_terms and s.end > now():
-                message = f"До {date_for_renew(s.end)} действует «{t.name}». Включено автопродление с баланса до {display(s.renew_terms['limit'], None)}. Проверьте остаток средств."
+            elif s.renew_terms and s.end > stamp:
+                message = f"До {deadline(s.end)} действует «{t.name}». Включено автопродление с баланса до {display(s.renew_terms['limit'], None)}. Проверьте остаток средств."
                 label, target = "Управлять подпиской", f"sub:{s.id}"
-            elif s.transition:
+            elif s.transition and s.end > stamp:
                 label, target = "Завершить подключение", f"sub:{s.id}"
             elif can_renew:
                 label, target = "Продлить подписку", f"plan:{s.tid}:{s.id}"
@@ -308,6 +413,10 @@ async def deliver(d, bot, j):
 
 async def work(d, j, bot):
     k, i = j.kind, j.target
+    if k == "check_access":
+        from backend.diagnostics import check_access
+
+        return await check_access(d, j)
     if k in ("finish_purchase", "auto_renew"):
         from backend.automatic import execute
 
@@ -377,7 +486,11 @@ async def work(d, j, bot):
         values = subvalues(v)
         await edit(d, subs, i, **values)
         await quota(d, await one(d, subs, subs.c.id == i))
-        if j.key.startswith("hex:") and values["status"] != "frozen":
+        if (
+            j.key.startswith("hex:")
+            and values["status"] in ("active", "expired")
+            and await d.scalar(select(tariffs.c.days).where(tariffs.c.id == s.tid))
+        ):
             await remind(
                 d,
                 s.id,
@@ -512,12 +625,6 @@ async def tick(bot):
         return True
 
 
-def date_for_renew(end):
-    return datetime.fromtimestamp(end, timezone(timedelta(hours=3))).strftime(
-        "%d.%m.%Y %H:%M МСК"
-    )
-
-
 def reminder_text(end, current, name="Подписка", *, can_renew=True):
     date = datetime.fromtimestamp(end, timezone(timedelta(hours=3))).strftime(
         "%d.%m.%Y в %H:%M"
@@ -539,6 +646,18 @@ async def remind(d, sid, uid, end, created, n, *, confirmed_expired=False):
         await notify(d, uid, f"expire:{sid}:{end}:{days}", reminder_text(end, n))
 
 
+async def remind_trial(d, sid, uid, end, created, n):
+    for hours in (48, 24, 10, 5):
+        threshold = end - hours * 3600
+        if created < threshold and 0 <= n - threshold < 60:
+            await notify(
+                d,
+                uid,
+                f"trial-reminder:{sid}:{end}:{hours}",
+                f"Пробный доступ закончится через {hours} часов. Выберите подписку, чтобы продолжить пользоваться SbaVPN.",
+            )
+
+
 async def schedule():
     async with db.begin() as d:
         from sqlalchemy import text
@@ -550,6 +669,9 @@ async def schedule():
         from backend.schema import topups
 
         await daily(d, n)
+        from backend.offers import schedule as schedule_offers
+
+        await schedule_offers(d)
         for t in (
             await d.execute(
                 select(topups)
@@ -625,8 +747,11 @@ async def schedule():
                 await enqueue(d, k, i, f"{k}:{i}:{n // 60}")
         for s in (
             await d.execute(
-                select(subs).where(
-                    subs.c.status != "frozen",
+                select(subs, tariffs.c.trial.label("is_trial"))
+                .join(tariffs)
+                .where(
+                    tariffs.c.days > 0,
+                    subs.c.status.in_(("active", "expired")),
                     subs.c.end <= n + 604800,
                     subs.c.end > n - 86400,
                 )
@@ -639,9 +764,12 @@ async def schedule():
                     s.id,
                     f"auto:{s.id}:{s.end}:{s.renew_terms['accepted']}",
                 )
-            await remind(
-                d, s.id, s.uid, s.end, s.created, n, confirmed_expired=s.end <= n
-            )
+            if not s.is_trial or s.end <= n:
+                await remind(
+                    d, s.id, s.uid, s.end, s.created, n, confirmed_expired=s.end <= n
+                )
+            if s.is_trial and s.status == "active":
+                await remind_trial(d, s.id, s.uid, s.end, s.created, n)
         for b in (
             await d.execute(
                 select(casts).where(
