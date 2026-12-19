@@ -166,8 +166,15 @@ export function Panel({ Ticket }) {
     URL.revokeObjectURL(a.href);
   }
   return (
-    <>
-      <h2>Управление</h2>
+    <section className="admin-panel">
+      <div className="admin-intro">
+        <div>
+          <p className="admin-eyebrow">SBAVPN / УПРАВЛЕНИЕ СЕРВИСОМ</p>
+          <h1>Панель управления</h1>
+          <p>Пользователи, подписки и финансы — в одном месте.</p>
+        </div>
+        <img src="/assets/37_server.png?v=graphite" alt="" width="80" height="80" />
+      </div>
       {stats?.resources?.includes("tariffs") && (
         <>
           <Operations />
@@ -232,6 +239,7 @@ export function Panel({ Ticket }) {
                 "telegram_payments",
                 "referral",
                 "funding",
+                "offer_settings",
               ].includes(k),
           )
           .map(([k, v]) => (
@@ -241,14 +249,29 @@ export function Panel({ Ticket }) {
                   balance: "Депозит HexPartners",
                   usd_rub: "USD / RUB · ЦБ РФ",
                   pending_sbp: "Проверка пополнений",
+                  users: "Всего пользователей",
+                  new24h: "Новые за 24 часа",
+                  active: "Активные подписки",
+                  expired: "Истёкшие подписки",
+                  conversion_bp: "Конверсия в покупку",
+                  errors: "Ошибки за 24 часа",
+                  pending: "Фоновые задачи",
+                  worker: "Обработчик задач",
+                  scheduler: "Планировщик",
                 }[k] || k}
               </small>
-              <h3>{String(v ?? "—")}</h3>
+              <h3>{k === "conversion_bp" && typeof v === "number"
+                ? (v / 100).toLocaleString("ru-RU") + "%"
+                : ["worker", "scheduler"].includes(k)
+                  ? v ? "На связи" : "Нет сигнала"
+                  : String(v ?? "—")}</h3>
             </article>
           ))}
       </div>
-      <div className="row">
+      <h2 className="admin-section-title">Данные сервиса</h2>
+      <div className="row admin-filters">
         <select
+          aria-label="Раздел данных"
           value={name}
           onChange={(e) => {
             N(e.target.value);
@@ -268,6 +291,13 @@ export function Panel({ Ticket }) {
                 fund_rewards: "Доход с пополнений",
                 sbp_requests: "СБП и крипта",
                 tariffs: "Тарифы",
+                users: "Пользователи",
+                subscriptions: "Подписки",
+                orders: "Заказы",
+                payments: "Платежи",
+                promo_codes: "Промокоды и скидки",
+                support_tickets: "Обращения поддержки",
+                settings: "Настройки",
               }[k] || k}
             </option>
           ))}
@@ -298,7 +328,7 @@ export function Panel({ Ticket }) {
         </button>
         <button onClick={exportData}>Экспорт</button>
       </div>
-      <div className="overflow-auto">
+        <div className="overflow-auto admin-data-table">
         <table>
           <thead>
             <tr>
@@ -529,7 +559,7 @@ export function Panel({ Ticket }) {
       )}
       {stats?.resources?.length > 1 && (
         <article>
-          <h3>Операция</h3>
+          <h3>Управление и настройки</h3>
           <select value={op} onChange={(e) => choose(e.target.value)}>
             {Object.entries(actions).map(([k, v]) => (
               <option key={k} value={k}>
@@ -605,7 +635,7 @@ export function Panel({ Ticket }) {
           )}
         </article>
       )}
-    </>
+    </section>
   );
 }
 const fieldNames = {

@@ -1,11 +1,14 @@
 /** The real mobile admin UI on a local stub, with no Telegram or payment traffic. */
 import assert from "node:assert/strict";
-import { resolve } from "node:path";
+import { resolve, join } from "node:path";
+import { mkdir, writeFile } from "node:fs/promises";
 import { chromium } from "playwright";
 
 const browser = await chromium.launch({
   executablePath: process.env.CHROMIUM || undefined,
 });
+const output = process.env.SBA_SCREENSHOTS;
+if (output) await mkdir(output, { recursive: true });
 try {
   const page = await browser.newPage({
     viewport: { width: 390, height: 844 },
@@ -14,6 +17,16 @@ try {
     locale: "ru-RU",
   });
   page.setDefaultTimeout(5000);
+  async function capture(name) {
+    if (!output && !process.env.CI) return;
+    const png = await page.screenshot({ fullPage: true, animations: "disabled" });
+    if (output) await writeFile(join(output, name + ".png"), png);
+    // Only the isolated fixture is captured, never a production session.
+    if (process.env.CI) {
+      const chunks = png.toString("base64").match(/.{1,12000}/g) || [];
+      chunks.forEach((chunk, index) => console.log(`SBA_DESIGN ${name} ${index} ${chunk}`));
+    }
+  }
   const errors = [];
   const mutations = [];
   page.on("pageerror", (e) => errors.push(e.message));
@@ -80,6 +93,7 @@ try {
   await page.getByRole("status", { name: "SbaVPN загружается" }).waitFor();
   assert.match(await page.locator(".brand-loader img").getAttribute("src"), /28_logo\.png/);
   assert.equal(await page.locator(".brand-loader").getByText("Загрузка…", { exact: true }).count(), 0);
+  await capture("admin-loader");
   await page.emulateMedia({ reducedMotion: "reduce" });
   assert.equal(await page.locator(".brand-loader-ring").first().evaluate((element) => getComputedStyle(element).animationName), "none");
   releasePublic();
@@ -95,6 +109,7 @@ try {
   for (const width of [320, 390, 1280]) {
     await page.setViewportSize({ width, height: 900 });
     await page.evaluate(() => new Promise(requestAnimationFrame));
+    await capture(`admin-${width}`);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `Admin overflow at ${width}px`);
   }
   await page.setViewportSize({ width: 390, height: 844 });
