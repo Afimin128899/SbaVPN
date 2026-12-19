@@ -18,6 +18,8 @@ try {
   const mutations = [];
   page.on("pageerror", (e) => errors.push(e.message));
   let saved = {};
+  let releasePublic;
+  const publicReady = new Promise((resolve) => { releasePublic = resolve; });
   await page.route("**/*", async (route) => {
     const req = route.request();
     const url = new URL(req.url());
@@ -32,12 +34,14 @@ try {
       return route.fulfill({ path: resolve("dist" + path) });
     if (path.startsWith("/assets/"))
       return route.fulfill({ path: resolve(".." + path) });
-    if (path === "/api/public")
+    if (path === "/api/public") {
+      await publicReady;
       return respond({
         images: { logo: "28_logo.png" },
         content: {},
         tariffs: [],
       });
+    }
     if (path === "/api/me") return respond({ user: { tg: 1 }, tickets: [] });
     if (path === "/api/admin/dashboard")
       return respond({ resources: ["support_tickets", "tariffs"], files: [] });
@@ -73,6 +77,27 @@ try {
   });
 
   await page.goto("https://app.test/admin/");
+  await page.getByRole("status", { name: "SbaVPN загружается" }).waitFor();
+  assert.match(await page.locator(".brand-loader img").getAttribute("src"), /28_logo\.png/);
+  assert.equal(await page.locator(".brand-loader").getByText("Загрузка…", { exact: true }).count(), 0);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  assert.equal(await page.locator(".brand-loader-ring").first().evaluate((element) => getComputedStyle(element).animationName), "none");
+  releasePublic();
+  await page.locator(".admin-shell").waitFor();
+  await page.getByRole("heading", { name: "Панель управления", exact: true }).waitFor();
+  await page.evaluate(() => document.fonts.ready);
+  const design = await page.locator(".admin-shell").evaluate((element) => {
+    const style = getComputedStyle(element);
+    return { font: style.fontFamily, background: style.backgroundColor };
+  });
+  assert.match(design.font, /Manrope/);
+  assert.notEqual(design.background, "rgba(0, 0, 0, 0)");
+  for (const width of [320, 390, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `Admin overflow at ${width}px`);
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
   await page.getByText("Оформление Telegram-бота", { exact: true }).click();
   await page.getByLabel("Заголовок").fill("Семейный VPN");
   await page.getByLabel("Вводный текст").fill("Начните с главного меню");
