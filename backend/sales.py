@@ -330,6 +330,12 @@ async def checkout(
     if prepaid:
         method = "prepaid"
     p = None
+    if not code and price >= 100 and currency == "RUB" and not t.trial and not manual and not automation_key:
+        from .offers import active
+
+        personal = await active(d, uid)
+        if personal:
+            code = personal.code
     if code:
         p = await one(
             d,
@@ -354,6 +360,14 @@ async def checkout(
             "Лимит промокода исчерпан",
         )
         price = max(0, price * (100 - p.percent) // 100 - p.fixed)
+        from .offers import PREFIX, discount_price
+
+        if p.code.startswith(PREFIX) and p.uid == uid and currency == "RUB":
+            base = t.prices.get(method, 0) * (100 - t.discount) // 100
+            require(base >= 100, "Для персонального предложения выберите тариф от 1 ₽")
+            price = discount_price(base, p.percent)
+        elif p.code.startswith(PREFIX):
+            require(False, "Персональная скидка доступна только для рублёвой покупки")
     snap = dict(
         name=t.name,
         trial=t.trial,

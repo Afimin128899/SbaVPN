@@ -88,6 +88,8 @@ async def deliver(d, bot, j):
             or u.blocked
             or not {
                 "expire": u.alerts,
+                "trial-reminder": u.alerts and u.marketing,
+                "personal-offer": u.marketing,
                 "quota": u.traffic_alerts,
                 "access": u.access_alerts,
             }.get(category, True)
@@ -96,7 +98,32 @@ async def deliver(d, bot, j):
         message = obj.body
         kb = None
         kind, _, ref = obj.key.partition(":")
+        if kind == "personal-offer":
+            from backend.offers import active
+
+            offer = await active(d, u.id)
+            offer_id, _, reason = ref.partition(":")
+            if not offer or str(offer.id) != offer_id:
+                return
+            if reason.startswith("offer-inactive:"):
+                last = await d.scalar(select(func.max(visits.c.created)).where(
+                    visits.c.uid == u.id, visits.c.channel == "bot"))
+                if last and last > int(reason.rsplit(":", 1)[1]):
+                    return
+            if reason.startswith("offer-trial:"):
+                purchased = await d.scalar(select(orders.c.id).join(
+                    tariffs, orders.c.tid == tariffs.c.id).where(
+                    orders.c.uid == u.id, ~tariffs.c.trial,
+                    orders.c.status.in_(("paid", "issued"))).limit(1))
+                if purchased:
+                    return
+            message = (
+                f"Для вас персональная скидка {offer.percent}% на подписку SbaVPN.\n\n"
+                f"Предложение действует до {deadline(offer.expires)}. "
+                "Выберите тариф — специальная цена будет показана перед оплатой."
+            )
         actions = {
+            "personal-offer": ("Выбрать подписку со скидкой", "buy"),
             "fund": ("Мой баланс", "balance"),
             "skip": ("Мои подписки", "subscriptions"),
             "renewed": ("Мои подписки", "subscriptions"),
@@ -145,6 +172,35 @@ async def deliver(d, bot, j):
             actions[kind] = ("Мой баланс", "balance")
         if kind == "traffic":
             actions[kind] = ("Моя подписка", "sub:" + ref.split(":")[-1])
+        if kind == "trial-reminder":
+            sid, end, hours = map(int, ref.split(":"))
+            s = await one(d, subs, subs.c.id == sid, subs.c.uid == u.id)
+            stamp = now()
+            if (
+                not s
+                or s.status != "active"
+                or hours not in (48, 24, 10, 5)
+                or s.end != end
+                or not 0 <= stamp - (end - hours * 3600) < 120
+            ):
+                return
+            t = await one(d, tariffs, tariffs.c.id == s.tid)
+            if not t or not t.trial:
+                return
+            purchased = await d.scalar(
+                select(orders.c.id)
+                .join(tariffs, orders.c.tid == tariffs.c.id)
+                .where(
+                    orders.c.uid == u.id,
+                    orders.c.created >= s.created,
+                    orders.c.status.in_(("paid", "issued")),
+                    ~tariffs.c.trial,
+                )
+                .limit(1)
+            )
+            if purchased:
+                return
+            actions[kind] = ("Выбрать подписку", "buy")
         if kind in actions:
             label, target = actions[kind]
             kb = InlineKeyboardMarkup(
@@ -249,6 +305,8 @@ async def deliver(d, bot, j):
             t = await one(d, tariffs, tariffs.c.id == s.tid)
             if not t.days or s.end <= 0:
                 return
+            if t.trial and s.end > stamp:
+                return  # Trial reminders use the explicit hourly schedule below.
             from backend.sales import methods
 
             rubles = await methods(d, "rub_chat")
@@ -588,6 +646,18 @@ async def remind(d, sid, uid, end, created, n, *, confirmed_expired=False):
         await notify(d, uid, f"expire:{sid}:{end}:{days}", reminder_text(end, n))
 
 
+async def remind_trial(d, sid, uid, end, created, n):
+    for hours in (48, 24, 10, 5):
+        threshold = end - hours * 3600
+        if created < threshold and 0 <= n - threshold < 60:
+            await notify(
+                d,
+                uid,
+                f"trial-reminder:{sid}:{end}:{hours}",
+                f"Пробный доступ закончится через {hours} часов. Выберите подписку, чтобы продолжить пользоваться SbaVPN.",
+            )
+
+
 async def schedule():
     async with db.begin() as d:
         from sqlalchemy import text
@@ -599,6 +669,9 @@ async def schedule():
         from backend.schema import topups
 
         await daily(d, n)
+        from backend.offers import schedule as schedule_offers
+
+        await schedule_offers(d)
         for t in (
             await d.execute(
                 select(topups)
@@ -674,7 +747,7 @@ async def schedule():
                 await enqueue(d, k, i, f"{k}:{i}:{n // 60}")
         for s in (
             await d.execute(
-                select(subs)
+                select(subs, tariffs.c.trial.label("is_trial"))
                 .join(tariffs)
                 .where(
                     tariffs.c.days > 0,
@@ -691,9 +764,12 @@ async def schedule():
                     s.id,
                     f"auto:{s.id}:{s.end}:{s.renew_terms['accepted']}",
                 )
-            await remind(
-                d, s.id, s.uid, s.end, s.created, n, confirmed_expired=s.end <= n
-            )
+            if not s.is_trial or s.end <= n:
+                await remind(
+                    d, s.id, s.uid, s.end, s.created, n, confirmed_expired=s.end <= n
+                )
+            if s.is_trial and s.status == "active":
+                await remind_trial(d, s.id, s.uid, s.end, s.created, n)
         for b in (
             await d.execute(
                 select(casts).where(

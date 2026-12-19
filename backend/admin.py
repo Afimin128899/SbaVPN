@@ -245,6 +245,7 @@ async def stats(d=D, u=A):
             time=latest.created if latest else 0,
         ),
         referral=await setting(d, "referral"),
+        offer_settings=await setting(d, "offer_settings"),
         funding=await setting(d, "funding"),
         site_payments=await payment_status(d),
         telegram_payments=await telegram_payments(d),
@@ -341,11 +342,12 @@ async def listing(
         query = query.where(
             or_(*(cast(col, String).ilike("%" + q[:64] + "%") for col in cols))
         )
+    page_size = 100 if t is users else 50
     return await rows(
         d,
         query.order_by(t.c[sort].asc() if asc else t.c[sort].desc())
-        .limit(50)
-        .offset(page * 50),
+        .limit(page_size)
+        .offset(page * page_size),
     )
 
 
@@ -403,6 +405,22 @@ async def act(op: str, b: Action, req: Request, d=D, u=A):
 async def apply_action(op: str, b: Action, d, u):
     i, v = b.id, b.data
     await add(d, audit, uid=u.id, action=op, target=str(i))
+    if op == "offer_settings":
+        require(set(v) == {"enabled"} and type(v["enabled"]) is bool)
+        current = await one(d, settings, settings.c.key == "offer_settings", lock=True)
+        if current:
+            await edit(d, settings, current.id, value=v)
+        else:
+            await add(d, settings, key="offer_settings", value=v)
+        return {"enabled": v["enabled"]}
+    if op == "personal_offer":
+        from .offers import issue
+
+        require(set(v) <= {"percent"})
+        offer = await issue(d, i, v.get("percent"))
+        await notify(d, i, f"personal-offer:{offer.id}",
+                     f"Для вас персональная скидка {offer.percent}% на подписку SbaVPN. Действует 24 часа. Специальная цена будет показана перед оплатой.")
+        return {"id": offer.id, "percent": offer.percent, "expires": offer.expires}
     if op == "resolve":
         from .operations import resolve
 
