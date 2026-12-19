@@ -57,7 +57,16 @@ try {
     }
     if (path === "/api/me") return respond({ user: { tg: 1 }, tickets: [] });
     if (path === "/api/admin/dashboard")
-      return respond({ resources: ["support_tickets", "tariffs"], files: [] });
+      return respond({
+        resources: ["support_tickets", "tariffs", "users"], files: [],
+        users: 2, new24h: 0, active: 0, expired: 0, conversion_bp: 0,
+        offer_settings: { enabled: true },
+      });
+    if (path === "/api/admin/activity")
+      return respond({
+        summary: { registrations: 0, visitors: 0, trials: 0, purchases: 0, renewals: 0, deposits: 0, kopecks: 0 },
+        conversion: { started: 0, converted: 0 }, items: [], more: false,
+      });
     if (path === "/api/admin/support_tickets") return respond([]);
     if (path === "/api/admin/bot-editor")
       return respond([
@@ -99,6 +108,8 @@ try {
   releasePublic();
   await page.locator(".admin-shell").waitFor();
   await page.getByRole("heading", { name: "Панель управления", exact: true }).waitFor();
+  await page.getByText("Всего пользователей", { exact: true }).waitFor();
+  assert.equal(await page.getByText("[object Object]", { exact: true }).count(), 0);
   await page.evaluate(() => document.fonts.ready);
   const design = await page.locator(".admin-shell").evaluate((element) => {
     const style = getComputedStyle(element);

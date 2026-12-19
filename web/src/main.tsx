@@ -1211,32 +1211,34 @@ function App() {
   if (mini && (busy || !pub || !me)) {
     return (
       <div className="mini mini-boot">
-        {busy ? <BrandLoader /> : <main className="mini-loading">
-          <img src="/assets/28_logo.png" alt="" />
-          <h2>SbaVPN</h2>
-          {(
-            <>
-              <p>{err || "Откройте приложение через Telegram заново."}</p>
-              <button onClick={init}>Повторить</button>
-              {pub?.bot && (
-                <a href={"https://t.me/" + pub.bot}>
-                  Открыть бота <ArrowUpRight />
-                </a>
-              )}
-            </>
-          )}
-        </main>}
+        {busy ? (
+          <BrandLoader />
+        ) : (
+          <main className="mini-loading">
+            <img src="/assets/28_logo.png" alt="" />
+            <h2>SbaVPN</h2>
+            <p>{err || "Откройте приложение через Telegram заново."}</p>
+            <button onClick={init}>Повторить</button>
+            {pub?.bot && (
+              <a href={"https://t.me/" + pub.bot}>
+                Открыть бота <ArrowUpRight />
+              </a>
+            )}
+          </main>
+        )}
       </div>
     );
   }
-  if (!pub || busy)
+  if (!pub || busy) {
+    if (admin && (!err || busy)) return <BrandLoader />;
     return (
-      admin && (!err || busy) ? <BrandLoader /> : <main className={admin ? "site admin-shell admin-error" : undefined}>
+      <main className={admin ? "site admin-shell admin-error" : undefined}>
         <h2>SbaVPN</h2>
         {err ? <p role="alert">{err}</p> : <p role="status">Загрузка…</p>}
         {err && <button onClick={init}>Повторить</button>}
       </main>
     );
+  }
   const content = pub.content,
     plans = pub.tariffs,
     subs = me?.subscriptions || [],
