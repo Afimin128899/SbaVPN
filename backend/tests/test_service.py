@@ -2767,7 +2767,7 @@ async def test_payment_setup_selected(monkeypatch, capsys):
                 amount_target(await cache.getdel("input:2"), "77", 10) == method + ":77"
             )
         assert all(
-            label in info for label in ("СБП через администратора", "xRocket", "@send")
+            label in info for label in ("СБП, вручную", "xRocket", "@send")
         )
         buttons = (await page(d, u, "sum:10"))[2]
         for key in ("sbprub", "fx", "fu"):
