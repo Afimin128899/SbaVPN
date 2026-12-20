@@ -35,9 +35,9 @@ const requestStates = {
   expired: "Заявка истекла",
 };
 const names: Record<string, string> = {
-  sbp_link: "СБП",
+  sbp_link: "СБП, вручную",
   crypto: "Криптовалюта",
-  sbp: "СБП",
+  sbp: "СБП, вручную",
   ...labels,
 };
 const manual = (method: string) => method === "sbp_link" || method === "crypto";
@@ -320,12 +320,18 @@ export function Funding({
   const methods =
     (me.can_pay ?? !mini)
       ? [
-          ...(me.sbp_enabled && !pending ? ["sbp_link"] : []),
+          "sbp_link",
           ...online,
           ...(me.manual_crypto && !pending ? ["crypto"] : []),
         ]
       : [];
-  const selected = methods.includes(provider);
+  const sbpUnavailable = pending
+    ? "Сначала дождитесь проверки текущей заявки или отмените её, если не платили."
+    : !me.sbp_enabled
+      ? "Нет доступного администратора для проверки СБП. Свой платёж подтверждать нельзя. Обратитесь в поддержку или выберите другой способ."
+      : "";
+  const selected =
+    methods.includes(provider) && !(provider === "sbp_link" && sbpUnavailable);
   useEffect(() => {
     if (!request)
       onArt(
@@ -470,7 +476,17 @@ export function Funding({
             ) : (
               <div className="fund-methods">
                 {methods.map((m) => (
-                  <button key={m} type="button" onClick={() => chooseMethod(m)}>
+                  <button
+                    key={m}
+                    type="button"
+                    disabled={m === "sbp_link" && !!sbpUnavailable}
+                    aria-describedby={
+                      m === "sbp_link" && sbpUnavailable
+                        ? "sbp-unavailable"
+                        : undefined
+                    }
+                    onClick={() => chooseMethod(m)}
+                  >
                     <Silver name={methodIcons[m]} />
                     <span>
                       {names[m]}
@@ -480,6 +496,9 @@ export function Funding({
                   </button>
                 ))}
               </div>
+            )}
+            {!selected && sbpUnavailable && (
+              <p id="sbp-unavailable">{sbpUnavailable}</p>
             )}
           </fieldset>
           {selected && (
@@ -595,7 +614,8 @@ export function Funding({
           <summary>История заявок</summary>
           {me.topups.map((t) => (
             <p key={t.id}>
-              №{t.id} · {dt(t.created)} · {rub(t.amount)} ·{" "}
+              №{t.id} · {names[t.method] || t.method} · {dt(t.created)} ·{" "}
+              {rub(t.amount)} ·{" "}
               {requestStates[t.status]}
             </p>
           ))}

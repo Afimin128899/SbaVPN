@@ -271,7 +271,7 @@ export function TelegramPaymentSetup({
   const [error, fail] = useState("");
   const names = {
     ...labels,
-    sbp_link: "СБП",
+    sbp_link: "СБП, вручную",
     crypto: "Криптовалюта через администратора",
   };
   const ready = status.wallet && status.plans > 0;

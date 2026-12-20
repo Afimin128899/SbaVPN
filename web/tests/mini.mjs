@@ -783,6 +783,12 @@ try {
   await button("Пополнить баланс").first().click();
   await page.getByText("Пополнение пока недоступно").waitFor();
   assert.equal(await button(/xRocket/).count(), 0);
+  me = { ...me, can_pay: true, sbp_enabled: false, funding: [] };
+  await visit("?page=fund");
+  const unavailableSbp = button(/СБП, вручную/);
+  await unavailableSbp.waitFor();
+  assert.equal(await unavailableSbp.isDisabled(), true);
+  await page.getByText(/Нет доступного администратора/).waitFor();
   me = {
     ...me,
     can_pay: true,
@@ -844,7 +850,7 @@ try {
   await page.setViewportSize({ width: 390, height: 844 });
   await visit("?page=fund");
   await check("mini-fund");
-  await button(/СБП/).click();
+  await button(/СБП, вручную/).click();
   await check("mini-amount");
   await button("100 ₽").click();
   await button("Оставить заявку").click();
@@ -1089,6 +1095,10 @@ try {
   assert.equal(await page.getByText(/Курс ЦБ|проверено/).count(), 0);
   await button("Пополнить баланс").click();
   await page.locator(".fund-view").waitFor();
+  await button(/СБП, вручную/).click();
+  await button("Оставить заявку").waitFor();
+  await page.getByText(/Администратор пришлёт ссылку на счёт/).waitFor();
+  await button(/Изменить/).click();
   await button(/xRocket/).click();
   assert.equal(
     await page.locator(".wallet input[type=number]").first().inputValue(),

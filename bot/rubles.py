@@ -71,9 +71,8 @@ def parse_amount(value, minimum=10):
 
 
 async def channels(d, uid):
-    result = {}
+    result = {"sbprub": "СБП, вручную"}
     if await operators(d, uid):
-        result["sbprub"] = "СБП через администратора"
         if (await setting(d, "funding")).get("manual_crypto", True):
             result["manual"] = "Крипта через администратора"
     options = await funding_options(d)
@@ -127,8 +126,12 @@ async def screen(d, u, p, args, intent=""):
         )
         key = args[0]
         title = available[key]
-        text = "Выберите сумму пополнения или введите свою."
         back = "fund"
+        if key == "sbprub" and not await operators(d, u.id):
+            text = "Нет доступного администратора для проверки СБП. Нужен другой активный администратор-владелец: свой платёж подтверждать нельзя. Обратитесь в поддержку или выберите другой способ пополнения."
+            buttons.append([companion("Поддержка", "paysupport")])
+            return title, text, buttons, back, "sbp"
+        text = "Выберите сумму пополнения или введите свою."
         presets = sorted(
             {
                 minimum,
@@ -182,7 +185,7 @@ async def screen(d, u, p, args, intent=""):
         require(args and args[0].isdigit())
         t = await one(d, topups, topups.c.id == int(args[0]), topups.c.uid == u.id)
         require(t, "Заявка не найдена")
-        title = f"СБП · заявка №{t.id}"
+        title = f"СБП, вручную · заявка №{t.id}"
         section = "sbp"
         text = f"Сумма {rub(t.amount)}\n\n"
         if t.method == "crypto":
@@ -251,8 +254,11 @@ async def screen(d, u, p, args, intent=""):
             i = await request_topup(d, u.id, n * 100, "crypto", intent)
             return await screen(d, u, "sbpinfo", [str(i)])
         elif p == "sbprub":
-            require(await operators(d, u.id), "СБП недоступна")
-            title = "Пополнение через СБП"
+            require(
+                await operators(d, u.id),
+                "Нет доступного администратора для проверки СБП. Свой платёж подтверждать нельзя.",
+            )
+            title = "СБП, вручную"
             section = "sbp"
             text = f"Сумма {n} ₽. Администратор пришлёт ссылку на оплату в эту карточку. После перевода дождитесь проверки."
             buttons.append([primary("Создать заявку", f"sbpcreate:{n}")])
@@ -317,7 +323,7 @@ async def diagnostics(d):
     )
     owners = await operators(d, 0)
     lines.append(
-        "СБП через администратора · "
+        "СБП, вручную · "
         + (
             "ссылка по заявке для других пользователей"
             if owners
