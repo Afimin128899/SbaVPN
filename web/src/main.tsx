@@ -1,3 +1,4 @@
+import { Legal } from "./Legal";
 import { confirmAction } from "./confirmAction";
 import { choices, tvGuides } from "./guide.json";
 import {
@@ -76,6 +77,7 @@ const titles = {
   faq: "FAQ",
   support: "Поддержка",
   contacts: "Контакты",
+  offer: "Публичная оферта",
   privacy: "Политика конфиденциальности",
   terms: "Пользовательское соглашение",
   refund: "Условия возврата",
@@ -1287,7 +1289,7 @@ function App() {
           <span className="admin-header-label">Панель управления</span>
           {me && <button onClick={logout}>Выйти</button>}
         </header>
-        {me ? <Panel Ticket={Ticket} /> : login}
+        {me ? <Panel Ticket={Ticket} content={content} /> : login}
       </main>
     );
   const pick = (t, renew = null) => {
@@ -2219,6 +2221,10 @@ function App() {
             <p>{content.contacts}</p>
           </article>
         );
+      case "terms":
+      case "offer":
+      case "privacy":
+        return <Legal page={page} value={content[page]} />;
       case "faq":
         return (
           <>
@@ -2317,7 +2323,7 @@ function App() {
           </div>
           <footer>
             {brand}
-            <Links items={["contacts", "privacy", "terms", "refund", "news"]} />
+            <Links items={["contacts", "privacy", "terms", "offer", "refund", "news"]} />
           </footer>
         </main>
       </div>

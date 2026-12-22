@@ -44,6 +44,7 @@ const silver: Record<string, string> = {
   contacts: "42_support",
   privacy: "46_key",
   terms: "30_layers",
+  offer: "38_card",
   refund: "34_arrows",
   about: "28_logo",
   faq: "42_support",
@@ -249,6 +250,11 @@ export function MiniFrame({
           )}
           {children}
         </div>
+        <footer className="legal-links" aria-label="Документы SbaVPN">
+          <a href="#terms">Пользовательское соглашение</a>
+          <a href="#offer">Публичная оферта</a>
+          <a href="#privacy">Политика конфиденциальности</a>
+        </footer>
       </main>
       <nav className="bottom" aria-label="Навигация">
         {Object.entries(tabs).map(([k, label]) => (
@@ -807,10 +813,7 @@ export function MiniCheckout({
           Вернуться к тарифам
         </button>
       )}
-      <a className="mini-foot-link" href="#terms">
-        Условия использования
-        <ChevronRight />
-      </a>
+
     </>
   );
 }

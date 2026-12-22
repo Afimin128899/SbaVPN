@@ -979,3 +979,42 @@
     font-size: 19px;
   }
 }
+
+.mini footer.legal-links {
+  display: grid;
+  gap: 0;
+  margin: 24px 0 0;
+  padding: 12px 0 0;
+  border-top: 1px solid var(--stroke);
+  background: transparent;
+  grid-template-columns: minmax(0, 1fr);
+}
+.mini .legal-links a {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 44px;
+  color: #bcbcbc;
+  font-size: 13px;
+  text-align: center;
+}
+.mini .legal-links a:is(:hover, :focus-visible) {
+  color: white;
+  text-decoration: underline;
+}
+article.legal-doc {
+  display: block;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+article.legal-doc h2 {
+  margin: 1.4em 0 .6em;
+  font-size: 19px;
+  line-height: 1.35;
+}
+article.legal-doc p {
+  margin: .85em 0;
+  line-height: 1.65;
+  font-size: 15px;
+  color: #d0d0d0;
+}
