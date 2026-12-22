@@ -368,6 +368,21 @@ async def test_admin():
         ) > 0
 
 
+async def test_schedule_preserves_old_visits():
+    from backend.schema import visits
+
+    ts = now() - 365 * 86400
+    async with db.begin() as d:
+        u = await register(d, 1, "Visitor")
+        await d.execute(visits.insert().values(
+            uid=u.id, channel="bot", day=ts // 86400, created=ts, hits=3
+        ))
+    await schedule()
+    async with db.begin() as d:
+        row = await one(d, visits, visits.c.uid == u.id, visits.c.day == ts // 86400)
+        assert row and row.created == ts and row.hits == 3
+
+
 async def test_scheduler(monkeypatch):
     await schedule()
     await schedule()

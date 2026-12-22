@@ -540,6 +540,14 @@ try {
   }
   await visit();
   await check("home");
+  for (const key of ["terms", "offer", "privacy"]) {
+    await page.locator('.legal-links a[href="#' + key + '"]').click();
+    await page.locator(".legal-doc h2").first().waitFor();
+    assert.ok(await page.locator(".legal-doc h2").count() >= 9);
+    await check("legal-" + key);
+    await button("Назад").click();
+    await page.locator(".mini-identity").waitFor();
+  }
   await page.getByText("Все тарифы").click();
   await button("1 мес.").waitFor();
   await check("legacy-plans");

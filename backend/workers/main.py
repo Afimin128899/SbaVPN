@@ -699,7 +699,6 @@ async def schedule():
                 f"expired:{t.id}",
                 f"Заявка №{t.id} истекла. Проверьте поступления и закройте внешний счёт.",
             )
-        await d.execute(delete(visits).where(visits.c.created < n - 90 * 86400))
         await d.execute(delete(sessions).where(sessions.c.expires <= n))
         await d.execute(
             delete(jobs).where(

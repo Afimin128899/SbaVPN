@@ -1,3 +1,4 @@
+import { drafts } from "./Legal";
 import { TrafficPricing } from "./Traffic";
 import { BotEditor } from "./BotEditor";
 import { Operations } from "./Operations";
@@ -69,6 +70,7 @@ const actions = {
       news: "",
       contacts: "",
       terms: "",
+      offer: "",
       privacy: "",
       refund: "",
       Android: "",
@@ -149,7 +151,8 @@ function formatCell(key: string, value: unknown) {
   }
   return String(value);
 }
-export function Panel({ Ticket }) {
+export function Panel({ Ticket, content }) {
+  const [published, setPublished] = useState(content);
   const [sbp, selectSbp] = useState<any>();
   const [payout, selectPayout] = useState<any>();
   const [payoutBusy, setPayoutBusy] = useState(false);
@@ -206,6 +209,7 @@ export function Panel({ Ticket }) {
     load();
   }, [name, page, sort, asc, status]);
   function choose(k, i = 0, v = actions[k][1]) {
+    if (k === "content") v = { ...actions.content[1] as Record<string, string>, ...published, ...(i ? v : {}) };
     O(k);
     I(i);
     D(
@@ -684,6 +688,9 @@ export function Panel({ Ticket }) {
               onChange={(e) => I(+e.target.value)}
             />
           </label>
+          {op === "content" && (
+            <p>Пустые поля документов показывают проекты. Перед публикацией заполните реквизиты и проверьте условия.</p>
+          )}
           <Fields
             data={data}
             onChange={(value) => {
@@ -729,6 +736,7 @@ export function Panel({ Ticket }) {
                         id,
                         data: JSON.parse(data),
                       });
+                      if (op === "content") setPublished(JSON.parse(data));
                       await load();
                       await dashboard();
                       alert("Выполнено");
@@ -794,6 +802,7 @@ const fieldNames = {
   section: "Раздел",
   role_id: "ID роли",
   terms: "Соглашение",
+  offer: "Публичная оферта",
   privacy: "Конфиденциальность",
   refund: "Возвраты",
   contacts: "Контакты",
@@ -873,11 +882,18 @@ function Fields({ data, onChange, op, files }) {
                 onChange={(e) => set(k, e.target.checked)}
               />
             ) : op === "content" || ["body", "description"].includes(k) ? (
-              <textarea
-                rows={4}
-                value={v}
-                onChange={(e) => set(k, e.target.value)}
-              />
+              <>
+                <textarea
+                  rows={Object.hasOwn(drafts, k) ? 10 : 4}
+                  value={v}
+                  onChange={(e) => set(k, e.target.value)}
+                />
+                {op === "content" && Object.hasOwn(drafts, k) && !String(v).trim() && (
+                  <button type="button" onClick={() => set(k, drafts[k])}>
+                    Загрузить проект для редактирования
+                  </button>
+                )}
+              </>
             ) : typeof v === "number" || optional ? (
               <input
                 type="number"
