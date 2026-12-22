@@ -140,6 +140,17 @@ async def test_auth():
         assert (await c.get(f"/api/tickets/{i}")).json()[0]["body"] == "test"
 
 
+async def test_settings_documents(monkeypatch):
+    monkeypatch.setenv("MINI_APP_URL", "https://app.test/mini/")
+    async with db.begin() as d:
+        u = await register(d, 1, "Reader")
+        _, caption, rows = await page(d, u, "settings")
+        assert "<b>Настройки</b>" in caption
+        assert [b.web_app.url for row in rows for b in row if b.web_app] == [
+            "https://app.test/mini/?page=" + key for key in ("terms", "offer", "privacy")
+        ]
+
+
 async def test_navigation():
     async with db.begin() as d:
         u = await register(d, 1, "Joe")
