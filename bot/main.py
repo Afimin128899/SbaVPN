@@ -1154,14 +1154,17 @@ async def page(d, u, key):
             row(B(text="Канал", url="https://t.me/" + env("NEWS_CHANNEL")))
     elif p == "settings":
         text = "Выберите, какие сообщения получать. Нажмите на строку, чтобы изменить настройку.\n\nНапоминания помогут продлить доступ вовремя. Рассылки включают новости и предложения. Сообщения о заказах и ответы поддержки приходят отдельно."
-        for k, title in [
+        for k, label in [
             ("alerts", "Срок подписки"),
             ("traffic_alerts", "Остаток ГБ"),
             ("access_alerts", "Проблемы подключения"),
             ("marketing", "Рассылки"),
         ]:
-            row(button(title + (" · Вкл" if u[k] else " · Выкл"), "toggle:" + k))
+            row(button(label + (" · Вкл" if u[k] else " · Выкл"), "toggle:" + k))
         row(button("Вход на сайт", "login"))
+        row(mini("Пользовательское соглашение", "terms"))
+        row(mini("Публичная оферта", "offer"))
+        row(mini("Политика конфиденциальности", "privacy"))
     elif p == "toggle":
         require(
             args

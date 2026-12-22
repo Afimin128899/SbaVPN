@@ -130,6 +130,9 @@ actions = dict(
     clear="cross",
 )
 apps = dict(
+    terms="layers",
+    offer="card",
+    privacy="key",
     home="logo",
     plans="layers",
     connect="devices",
