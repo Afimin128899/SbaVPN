@@ -5,7 +5,7 @@ import { Activity } from "./Activity";
 import { Analytics } from "./Analytics";
 import { Campaigns } from "./Campaigns";
 import React, { useEffect, useState } from "react";
-import { api, labels } from "./shared";
+import { api, dt, labels } from "./shared";
 import { SitePaymentSetup, TelegramPaymentSetup } from "./sitePayments";
 const actions = {
   import: ["Импортировать тарифы", {}],
@@ -98,6 +98,57 @@ const actions = {
   admin: ["Администратор", { role_id: 1, enabled: false }],
   retry: ["Повтор задачи", {}],
 };
+const columnLabels: Record<string, string> = {
+  id: "ID",
+  uid: "Пользователь",
+  tg: "Telegram ID",
+  name: "Имя",
+  username: "Username",
+  created: "Создан",
+  end: "Действует до",
+  expires: "Истекает",
+  reviewed: "Проверено",
+  settled: "Зачислено",
+  status: "Статус",
+  method: "Способ",
+  amount: "Сумма",
+  currency: "Валюта",
+  blocked: "Заблокирован",
+  enabled: "Включено",
+  percent: "Процент",
+  code: "Код",
+  tid: "Тариф",
+  plan: "План",
+  days: "Дней",
+  devices: "Устройств",
+  traffic: "Трафик",
+  cost: "Себестоимость",
+  discount: "Скидка",
+  position: "Порядок",
+  trial: "Пробный",
+  public: "Публичный",
+  key: "Ключ",
+  value: "Значение",
+  bank_ref: "Номер операции",
+  comment: "Комментарий",
+  invoice_ready: "Счёт готов",
+  role: "Роль",
+  action: "Действие",
+  target: "Цель",
+  category: "Категория",
+};
+const timestampKeys = new Set(["created", "end", "expires", "reviewed", "settled", "updated", "due"]);
+function columnLabel(key: string) {
+  return columnLabels[key] || key.replace(/_/g, " ");
+}
+function formatCell(key: string, value: unknown) {
+  if (typeof value === "boolean") return value ? "Да" : "Нет";
+  if (value === null || value === undefined || value === "") return "—";
+  if (timestampKeys.has(key) && typeof value === "number" && value > 0) {
+    return dt(value);
+  }
+  return String(value);
+}
 export function Panel({ Ticket }) {
   const [sbp, selectSbp] = useState<any>();
   const [payout, selectPayout] = useState<any>();
@@ -116,22 +167,34 @@ export function Panel({ Ticket }) {
     [status, F] = useState(""),
     [uid, U] = useState(""),
     [preview, V] = useState<any>();
-  const load = async () =>
-    L(
-      await api(
-        "admin/" +
-          name +
-          "?" +
-          new URLSearchParams({
-            q,
-            page: String(page),
-            sort,
-            asc: String(asc),
-            status,
-            uid: uid || "0",
-          }),
-      ),
-    );
+  const [listLoading, setListLoading] = useState(false);
+  const [listError, setListError] = useState("");
+  const load = async () => {
+    setListLoading(true);
+    setListError("");
+    try {
+      L(
+        await api(
+          "admin/" +
+            name +
+            "?" +
+            new URLSearchParams({
+              q,
+              page: String(page),
+              sort,
+              asc: String(asc),
+              status,
+              uid: uid || "0",
+            }),
+        ),
+      );
+    } catch (e) {
+      L([]);
+      setListError(e.message || "Не удалось загрузить список");
+    } finally {
+      setListLoading(false);
+    }
+  };
   const dashboard = () =>
     api("admin/dashboard")
       .then(S)
@@ -303,16 +366,19 @@ export function Panel({ Ticket }) {
           ))}
         </select>
         <input
-          placeholder="Поиск"
+          aria-label="Поиск по таблице"
+          placeholder="Имя, код, ID или текст"
           value={q}
           onChange={(e) => Q(e.target.value)}
         />
         <input
+          aria-label="Фильтр по статусу"
           placeholder="Статус"
           value={status}
           onChange={(e) => F(e.target.value)}
         />
         <input
+          aria-label="ID пользователя"
           placeholder="ID пользователя"
           type="number"
           value={uid}
@@ -326,29 +392,58 @@ export function Panel({ Ticket }) {
         >
           Найти
         </button>
-        <button onClick={exportData}>Экспорт</button>
+        <button type="button" onClick={exportData}>
+          Экспорт JSON
+        </button>
       </div>
-        <div className="overflow-auto admin-data-table">
+      {listError && <p role="alert" className="admin-list-state">{listError}</p>}
+      <div className="overflow-auto admin-data-table" aria-busy={listLoading}>
         <table>
           <thead>
             <tr>
               {Object.keys(list[0] || {}).map((k) => (
                 <th
                   key={k}
-                  onClick={() => {
-                    R(k);
-                    H(!asc);
-                  }}
+                  scope="col"
+                  aria-sort={sort === k ? (asc ? "ascending" : "descending") : "none"}
                 >
-                  {k} ↕
+                  <button
+                    type="button"
+                    className="admin-sort"
+                    onClick={() => {
+                      R(k);
+                      H(sort === k ? !asc : false);
+                    }}
+                  >
+                    {columnLabel(k)}
+                    <span aria-hidden="true">
+                      {sort === k ? (asc ? " ↑" : " ↓") : " ↕"}
+                    </span>
+                  </button>
                 </th>
               ))}
             </tr>
           </thead>
           <tbody>
+            {listLoading && !list.length && (
+              <tr>
+                <td colSpan={Object.keys(list[0] || {}).length || 1}>
+                  <p role="status">Загружаем данные…</p>
+                </td>
+              </tr>
+            )}
+            {!listLoading && !list.length && (
+              <tr>
+                <td colSpan={Object.keys(list[0] || {}).length || 1}>
+                  <p>Нет записей. Измените запрос или сбросьте фильтры.</p>
+                </td>
+              </tr>
+            )}
             {list.map((x) => (
               <tr
-                key={x.id}
+                key={x.id ?? x.key}
+                tabIndex={0}
+                className="admin-row"
                 onClick={() => {
                   if (name === "sbp_requests") selectSbp(x);
                   else if (name === "support_tickets") T(x);
@@ -359,10 +454,16 @@ export function Panel({ Ticket }) {
                   } else if (name === "settings") choose(x.key, x.id, x.value);
                   else I(x.id);
                 }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    (e.currentTarget as HTMLElement).click();
+                  }
+                }}
               >
-                {Object.values(x).map((v, i) => (
-                  <td key={i}>
-                    {typeof v === "object" ? JSON.stringify(v) : String(v)}
+                {Object.entries(x).map(([k, v]) => (
+                  <td key={k}>
+                    {typeof v === "object" ? JSON.stringify(v) : formatCell(k, v)}
                   </td>
                 ))}
               </tr>
@@ -370,13 +471,21 @@ export function Panel({ Ticket }) {
           </tbody>
         </table>
       </div>
-      <div className="row">
-        <button disabled={!page} onClick={() => P(page - 1)}>
-          ←
+      <div className="row admin-pagination" aria-label="Страницы таблицы">
+        <button
+          disabled={!page || listLoading}
+          aria-label="Предыдущая страница"
+          onClick={() => P(page - 1)}
+        >
+          ← Назад
         </button>
-        {page + 1}
-        <button disabled={list.length < (name === "users" ? 100 : 50)} onClick={() => P(page + 1)}>
-          →
+        <span>Страница {page + 1}</span>
+        <button
+          disabled={list.length < (name === "users" ? 100 : 50) || listLoading}
+          aria-label="Следующая страница"
+          onClick={() => P(page + 1)}
+        >
+          Далее →
         </button>
       </div>
       {name === "users" && id > 0 && (

@@ -62,6 +62,27 @@ try {
         users: 2, new24h: 0, active: 0, expired: 0, conversion_bp: 0,
         offer_settings: { enabled: true },
       });
+    if (path === "/api/admin/analytics")
+      return respond({
+        registered_users: 2, from_date: "2026-12-01", to_date: "2026-12-07",
+        total: { registrations: 2, visitors: 2, trials: 1, converted: 1, purchases: 1, renewals: 0,
+          traffic: 0, upgrades: 0, referrals: 0, referral_commission: 0, referral_bonus: 0,
+          referral_payout: 0, revenue: { RUB: { sales: 1, gross_minor: 13900, fee_minor: 0,
+            cogs_usd_cent: 100, cogs_known_usd_cent: 100, fees_unknown: 0, costs_unknown: 0,
+            margin_estimate_minor: 4900 } }, topups: { sbp_link: { count: 1, amount_kopecks: 10000 } } },
+        previous_total: { registrations: 1, visitors: 1, trials: 1, converted: 0, purchases: 0,
+          renewals: 0, traffic: 0, upgrades: 0, referrals: 0, referral_commission: 0,
+          referral_bonus: 0, referral_payout: 0, revenue: {}, topups: {} },
+        series: [{ date: "2026-12-07", registrations: 2, visitors: 2, trials: 1, converted: 1,
+          purchases: 1, renewals: 0, traffic: 0, upgrades: 0, referrals: 0, referral_commission: 0,
+          referral_bonus: 0, referral_payout: 0, revenue: { RUB: { sales: 1, gross_minor: 13900,
+            fee_minor: 0, cogs_usd_cent: 100, cogs_known_usd_cent: 100, fees_unknown: 0,
+            costs_unknown: 0, margin_estimate_minor: 4900 } },
+          topups: { sbp_link: { count: 1, amount_kopecks: 10000 } } }],
+        fx: { rate: "90", date: "2026-12-07" },
+        forecast: { balance_usd_cent: 500, observed_days: 10, observed_spend_usd_cent: 420,
+          estimated_days_left: 11, additional_7d_usd_cent: 0, additional_30d_usd_cent: 760 },
+      });
     if (path === "/api/admin/activity")
       return respond({
         summary: { registrations: 0, visitors: 0, trials: 0, purchases: 0, renewals: 0, deposits: 0, kopecks: 0 },
@@ -109,6 +130,10 @@ try {
   await page.locator(".admin-shell").waitFor();
   await page.getByRole("heading", { name: "Панель управления", exact: true }).waitFor();
   await page.getByText("Всего пользователей", { exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Аналитика бизнеса", exact: true }).waitFor();
+  await page.getByText("Скачать CSV", { exact: true }).waitFor();
+  await page.getByText("Воронка клиентов", { exact: true }).waitFor();
+  assert.match(await page.getByText("СБП, вручную", { exact: true }).first().innerText(), /СБП, вручную/);
   assert.equal(await page.getByText("[object Object]", { exact: true }).count(), 0);
   await page.evaluate(() => document.fonts.ready);
   const design = await page.locator(".admin-shell").evaluate((element) => {

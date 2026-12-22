@@ -66,7 +66,7 @@ from backend.sales import (
 from backend.schema import admins, audit, orders, refs, roles, subs, tariffs, users
 from backend.wallet import display as wallet_amount
 from backend.wallet import summary
-from bot import icons, invites, presentation, rubles
+from bot import admin_panel, icons, invites, presentation, rubles
 from bot.connection import button, diagnose, guide, qr_card
 from bot.storefront import (
     activation,
@@ -1095,6 +1095,15 @@ async def render(m, u, key, editing):
                 ),
             )
             return
+        if key.startswith("adm:"):
+            await admin_panel.render(m, user, key, d)
+            return
+        if key == "input":
+            raw_state = await cache.get(admin_panel.STATE + str(user.id))
+            if raw_state:
+                await cache.delete(admin_panel.STATE + str(user.id))
+                await admin_panel.handle_input(m, d, user, json.loads(raw_state))
+                return
         if key != "input":
             await cache.delete("input:" + str(user.id))
         if key == "input" and (target := await cache.getdel("input:" + str(user.id))):
@@ -1283,6 +1292,16 @@ async def bot_owner(d, m):
             roles.c.role == "owner",
         )
     )
+
+
+@dp.message(Command("admin"))
+async def admin_command(m: Message):
+    async with db.begin() as d:
+        actor = await bot_owner(d, m)
+        if not actor:
+            return
+        user = await one(d, users, users.c.id == actor)
+        await admin_panel.render(m, user, "adm:home", d)
 
 
 @dp.message(Command("version"))
