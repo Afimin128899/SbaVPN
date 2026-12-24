@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 import sys
 from datetime import datetime, timedelta, timezone
 
@@ -40,6 +41,7 @@ from backend.sales import (
     reward,
     stars,
     subvalues,
+    trial_consumed,
 )
 from backend.schema import (
     casts,
@@ -89,6 +91,7 @@ async def deliver(d, bot, j):
             or not {
                 "expire": u.alerts,
                 "trial-reminder": u.alerts and u.marketing,
+                "trial-onboarding": u.marketing,
                 "personal-offer": u.marketing,
                 "quota": u.traffic_alerts,
                 "access": u.access_alerts,
@@ -97,7 +100,34 @@ async def deliver(d, bot, j):
             return
         message = obj.body
         kb = None
+        parse_mode = None
         kind, _, ref = obj.key.partition(":")
+        if kind == "trial-onboarding":
+            parts = ref.split(":")
+            require(len(parts) == 3, "Некорректное напоминание")
+            uid, created, hours = int(parts[0]), int(parts[1]), int(parts[2])
+            if (
+                uid != u.id
+                or u.created != created
+                or hours not in TRIAL_ONBOARDING_HOURS
+                or await trial_consumed(d, u.id)
+                or not u.marketing
+            ):
+                return
+            icons.ids = json.loads(await cache.get(f"icons:{bot.id}") or "{}")
+            message = trial_onboarding_text(hours)
+            parse_mode = "HTML"
+            kb = InlineKeyboardMarkup(
+                inline_keyboard=[
+                    [
+                        InlineKeyboardButton(
+                            text="Активировать пробник",
+                            callback_data="trial",
+                            style="primary",
+                        )
+                    ]
+                ]
+            )
         if kind == "personal-offer":
             from backend.offers import active
 
@@ -367,6 +397,7 @@ async def deliver(d, bot, j):
 
     async def send(rows, custom):
         markup = InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
+        send_kwargs = {"parse_mode": parse_mode} if parse_mode else {}
         if card:
             key = f"photo:{bot.id}:{card.name}:{card.stat().st_mtime_ns}"
             cached = await cache.get(key)
@@ -390,8 +421,11 @@ async def deliver(d, bot, j):
                 u.tg, FSInputFile(root / b.image), caption=b.body, reply_markup=markup
             )
         else:
+            text = b.body if ads else message
+            if parse_mode and not custom:
+                text = re.sub(r"</?tg-emoji[^>]*>", "", text)
             await bot.send_message(
-                u.tg, b.body if ads else message, reply_markup=markup
+                u.tg, text, reply_markup=markup, **send_kwargs
             )
 
     try:
@@ -626,6 +660,40 @@ async def tick(bot):
         return True
 
 
+TRIAL_ONBOARDING_HOURS = (2, 12, 24, 48, 72, 120, 168)
+TRIAL_ONBOARDING_MESSAGES = {
+    2: ("gift", "Пробный период ждёт", "Вы зарегистрировались в SbaVPN, но ещё не активировали бесплатный пробный доступ. Подключите VPN и проверьте скорость без оплаты."),
+    12: ("bolt", "Подключение за пару минут", "Бесплатный пробный период всё ещё доступен. Выберите тариф, установите приложение и добавьте ссылку из раздела «Мои подписки»."),
+    24: ("clock", "Не забудьте про пробник", "Прошёл день с регистрации, а пробный доступ ещё не активирован. Оцените SbaVPN на своих устройствах без оплаты."),
+    48: ("crown", "SbaVPN готов к проверке", "Активируйте пробный период и посмотрите, как работает VPN на телефоне или компьютере. Это бесплатно до первого подключения."),
+    72: ("signal", "Стабильное соединение рядом", "Пробный доступ всё ещё ждёт. Подключитесь к SbaVPN и проверьте скорость и удобство на своём устройстве."),
+    120: ("bell", "Последний удобный момент", "Через несколько дней пробный период будет недоступен. Успейте активировать его сейчас и выберите подходящий тариф позже."),
+    168: ("key", "Пробный доступ ещё можно открыть", "Напоминаем: бесплатный пробный период SbaVPN ещё не активирован. Откройте его сейчас, чтобы проверить сервис без оплаты."),
+}
+
+
+def trial_onboarding_text(hours):
+    icon, title, body = TRIAL_ONBOARDING_MESSAGES[hours]
+    return f"{icons.glyph(icon)} <b>{title}</b>\n\n{body}"
+
+
+async def remind_trial_onboarding(d, uid, created, n):
+    for hours in TRIAL_ONBOARDING_HOURS:
+        threshold = created + hours * 3600
+        if 0 <= n - threshold < 60:
+            if await trial_consumed(d, uid):
+                return
+            user = await one(d, users, users.c.id == uid)
+            if not user or user.blocked or not user.marketing:
+                return
+            await notify(
+                d,
+                uid,
+                f"trial-onboarding:{uid}:{created}:{hours}",
+                f"trial-onboarding:{uid}:{created}:{hours}",
+            )
+
+
 def reminder_text(end, current, name="Подписка", *, can_renew=True):
     date = datetime.fromtimestamp(end, timezone(timedelta(hours=3))).strftime(
         "%d.%m.%Y в %H:%M"
@@ -778,6 +846,18 @@ async def schedule():
                 )
             if s.is_trial and s.status == "active":
                 await remind_trial(d, s.id, s.uid, s.end, s.created, n)
+        for user in (
+            await d.execute(
+                select(users.c.id, users.c.created)
+                .where(
+                    users.c.marketing,
+                    ~users.c.blocked,
+                    users.c.created >= n - (max(TRIAL_ONBOARDING_HOURS) + 1) * 3600,
+                    users.c.created <= n - min(TRIAL_ONBOARDING_HOURS) * 3600,
+                )
+            )
+        ).mappings():
+            await remind_trial_onboarding(d, user.id, user.created, n)
         for b in (
             await d.execute(
                 select(casts).where(
