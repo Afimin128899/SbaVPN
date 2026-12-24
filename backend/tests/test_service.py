@@ -930,7 +930,7 @@ async def test_silver_pack(monkeypatch):
     await icons.load_icons(bot)
     bot.create_new_sticker_set.assert_awaited_once()
     rows = icons.decorate(menu())
-    assert [len(r) for r in rows] == [1, 1, 2, 2, 2]
+    assert [len(r) for r in rows] == [1, 1, 1, 2, 2, 2]
     assert rows[0][0].style == "primary" and rows[0][0].icon_custom_emoji_id == "14"
     assert all(b.icon_custom_emoji_id for row in rows for b in row)
     assert icons.decorate(menu(), False)[0][0].text == "👑 Купить VPN"
@@ -1897,3 +1897,156 @@ async def test_site_pricing_owner_and_invoice_jobs(monkeypatch):
             assert await count(d, orders) == 3
             assert not await count(d, payments)
             assert not await count(d, jobs, jobs.c.kind == "issue")
+
+
+async def test_sync_provider_changes_across_bot_and_api(monkeypatch):
+    from backend.api import manage
+
+    v = dict(
+        subscription_id="s",
+        subscription_url="https://example.invalid/new",
+        status="active",
+        plan_uuid="new",
+        end_date="2032-01-01T00:00:00Z",
+        devices=4,
+        traffic_used_bytes=101,
+    )
+    monkeypatch.setattr(hexapi, "info", AsyncMock(return_value=v))
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+        tid = await add(d, tariffs, plan="new", name="Новый", days=30, devices=4)
+        i = await add(d, subs, uid=u.id, tid=1, remote="s", status="expired", end=1)
+        _, caption, _ = await page(d, u, f"sync:{i}")
+        assert "Новый" in caption and "Активна" in caption
+        s = await owned(d, u.id, i)
+        assert s.tid == tid and s.used == 101 and s.devices == 4
+        assert reveal(s.link) == v["subscription_url"]
+        v.update(subscription_id="other", subscription_url=None, status="frozen")
+        with pytest.raises(ProviderError, match="invalid_response"):
+            await manage(i, "sync", d=d, u=u)
+        assert (await owned(d, u.id, i)).link == s.link
+        v.update(subscription_id="s")
+        await manage(i, "sync", d=d, u=u)
+        s = await owned(d, u.id, i)
+        assert s.status == "frozen" and not s.link
+
+
+async def test_sync_recovers_missed_renewal(monkeypatch):
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+        for remote, age in [("recent", 7200), ("stale", 90000)]:
+            await add(
+                d,
+                subs,
+                uid=u.id,
+                tid=1,
+                remote=remote,
+                status="expired",
+                end=1,
+                synced=now() - age,
+            )
+    await schedule()
+    await schedule()
+    async with db.begin() as d:
+        assert await count(d, jobs, jobs.c.kind == "sync") == 1
+        stale = await one(d, subs, subs.c.remote == "stale")
+        assert (await one(d, jobs, jobs.c.kind == "sync")).target == stale.id
+
+
+async def test_gift_claim(monkeypatch):
+    import asyncio
+
+    from backend.sales import gift_token, receive_gift
+
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+        a = await register(d, 3, "A")
+        b = await register(d, 4, "B")
+        ordinary = await checkout(d, u.id, 1, "stars", "mini")
+        _, _, buttons = await page(d, u, "present:1")
+        await page(d, u, buttons[0][0].callback_data)
+        o = await one(d, orders, orders.c.ref != ordinary["ref"])
+        token = gift_token(o)
+        with pytest.raises(HTTPException):
+            await receive_gift(d, a, token, confirm=True)
+        for _ in range(2):
+            await stars(d, u.tg, o.ref, 100, "XTR", "gift")
+        for who, key in [(u, token), (b, token + "a")]:
+            with pytest.raises(HTTPException):
+                await receive_gift(d, who, key, confirm=True)
+        assert token in (await page(d, u, "order:" + o.ref))[1]
+        await page(d, a, "receive:" + token)
+        assert not await count(d, jobs, jobs.c.kind == "issue")
+
+    async def accept(user):
+        async with db.begin() as d:
+            try:
+                await page(d, user, "claim:" + token)
+                return user.id
+            except HTTPException:
+                return None
+
+    winners = [i for i in await asyncio.gather(accept(a), accept(b)) if i]
+    assert len(winners) == 1
+    async with db.begin() as d:
+        order = await one(d, orders, orders.c.id == o.id)
+        assert (
+            order.snapshot["vpn_request"]["body"]["external_user_id"]
+            == f"sba-{winners[0]}"
+        )
+        monkeypatch.setattr(
+            hexapi,
+            "issue",
+            AsyncMock(
+                return_value=dict(
+                    subscription_id="gift",
+                    subscription_url="https://example.invalid/gift",
+                    status="active",
+                    end_date="2031-02-01T00:00:00Z",
+                    devices=2,
+                    plan_uuid="plan",
+                    is_trial=False,
+                )
+            ),
+        )
+        await fulfill(d, order)
+        assert (await one(d, subs)).uid == winners[0]
+        assert token not in (await page(d, u, "order:" + o.ref))[1]
+        assert await count(d, jobs, jobs.c.kind == "issue") == 1
+
+
+async def test_wallet_gift(monkeypatch):
+    from backend.schema import wallet_entries
+    from backend.wallet import balance
+
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+        await add(d, providers, name="wallet", enabled=True)
+        await edit(d, tariffs, 1, prices={"wallet": 900})
+        await add(d, wallet_entries, uid=u.id, amount=1000, ref="test")
+        args = (d, u.id, 1, "wallet", "site")
+        preview = await checkout(*args, preview=True, gift=True)
+        with pytest.raises(HTTPException):
+            await checkout(*args, quote=preview["quote"])
+        for _ in range(2):
+            await checkout(*args, quote=preview["quote"], gift=True)
+        assert await balance(d, u.id) == 100
+        assert (await one(d, orders)).status == "gift"
+
+
+async def test_admin_menu(monkeypatch):
+    from backend.admin import resources
+    from bot.main import admin_dashboard
+
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+        assert (await admin_dashboard(d, u.tg))[1] is None
+        role = await add(d, roles, role="support")
+        await add(d, admins, uid=u.id, role_id=role, password="unused", otp="unused")
+        assert len((await admin_dashboard(d, u.tg))[1].inline_keyboard[0]) == 1
+        await edit(d, roles, role, role="owner")
+        _, markup = await admin_dashboard(d, u.tg)
+        assert len(markup.inline_keyboard) == 9
+        for row in markup.inline_keyboard:
+            for button in row:
+                assert button.url.split("=")[-1] in {*resources, "backup"}

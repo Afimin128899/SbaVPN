@@ -34,6 +34,7 @@ from backend.sales import (
     fulfill,
     owned,
     reconcile,
+    refresh_subscription,
     reward,
     stars,
     subvalues,
@@ -207,9 +208,7 @@ async def work(d, j, bot):
         return
     if k == "sync":
         s = await one(d, subs, subs.c.id == i, lock=True)
-        v = await hexapi.info(s.remote)
-        values = subvalues(v)
-        await edit(d, subs, i, **values)
+        values = await refresh_subscription(d, s)
         if j.key.startswith("hex:") and values["status"] != "frozen":
             await remind(
                 d,
@@ -267,6 +266,7 @@ async def work(d, j, bot):
             return
         cap = o.snapshot["extra_cap"]
         v = await hexapi.extra(s.remote, o.ref + "-extra", days, cap)
+        require(v["subscription_id"] == s.remote)
         await edit(d, subs, s.id, **subvalues(v))
         await edit(d, orders, i, cost=o.cost + cap)
         await add(d, events, oid=i, event="extra", detail=str(cap))
@@ -367,7 +367,15 @@ async def schedule():
                     (orders.c.method != "stars") | (orders.c.expires <= n),
                 ],
             ),
-            (subs, "sync", [subs.c.synced < n - 3600, subs.c.status != "expired"]),
+            (
+                subs,
+                "sync",
+                [
+                    subs.c.synced < n - 3600,
+                    # Catch renewals even if the provider webhook was missed.
+                    (subs.c.status != "expired") | (subs.c.synced < n - 86400),
+                ],
+            ),
         ]:
             busy = select(jobs.c.target).where(~jobs.c.done, jobs.c.kind == k)
             # Process the least recently checked records first, even with >300 pending orders.

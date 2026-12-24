@@ -46,6 +46,8 @@ export const labels = {
   usdt: "Crypto Pay · USDT",
   pending: "Ожидает оплаты",
   issued: "Выдано",
+  gift: "Подарок оплачен · ссылка в /gift в боте",
+  gift_sent: "Подарок принят",
   paid: "Выдаём подписку",
   expired: "Срок истёк",
   cancelled: "Отменено",

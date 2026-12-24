@@ -84,10 +84,53 @@ const actions = {
   admin: ["Администратор", { role_id: 1, enabled: false }],
   retry: ["Повтор задачи", {}],
 };
+const sections = {
+  users: "Пользователи",
+  subscriptions: "Подписки",
+  tariffs: "Тарифы",
+  orders: "Заказы",
+  payments: "Платежи",
+  payment_events: "События оплаты",
+  payment_providers: "Способы оплаты",
+  sbp_requests: "Заявки СБП",
+  wallet_entries: "Операции с балансом",
+  referrals: "Рефералы",
+  referral_rewards: "Вознаграждения",
+  promo_codes: "Промокоды",
+  promo_activations: "Активации промокодов",
+  balance_transactions: "Бонусы",
+  support_tickets: "Поддержка",
+  broadcasts: "Рассылки",
+  broadcast_deliveries: "Доставка рассылок",
+  admins: "Администраторы",
+  admin_roles: "Роли",
+  audit_logs: "Журнал действий",
+  api_logs: "Ошибки API",
+  settings: "Настройки",
+  assets: "Баннеры",
+  background_jobs: "Фоновые задачи",
+};
+const requested = new URLSearchParams(location.search).get("section") || "";
+const initialSection = Object.hasOwn(sections, requested)
+  ? requested
+  : "support_tickets";
+const defaults = {
+  tariffs: "tariffs",
+  promo_codes: "promo_codes",
+  settings: "content",
+  payment_providers: "provider",
+  referrals: "referral",
+  assets: "image",
+  admins: "admin",
+  subscriptions: "sync",
+  users: "notify",
+  broadcasts: "broadcast",
+  background_jobs: "retry",
+};
 export function Panel({ Ticket }) {
   const [sbp, selectSbp] = useState<any>();
   const [stats, S] = useState<any>(),
-    [name, N] = useState("support_tickets"),
+    [name, N] = useState(initialSection),
     [q, Q] = useState(""),
     [page, P] = useState(0),
     [list, L] = useState<any[]>([]),
@@ -97,7 +140,7 @@ export function Panel({ Ticket }) {
     [id, I] = useState(0),
     [data, D] = useState("{}"),
     [ticket, T] = useState<any>(),
-    [status, F] = useState(""),
+    [status, F] = useState(requested === "sbp_requests" ? "pending" : ""),
     [uid, U] = useState(""),
     [preview, V] = useState<any>();
   const load = async () =>
@@ -122,7 +165,21 @@ export function Panel({ Ticket }) {
       .catch(() => S({ resources: ["support_tickets"] }));
   useEffect(() => {
     dashboard();
+    if (defaults[initialSection]) choose(defaults[initialSection]);
   }, []);
+  useEffect(() => {
+    if (!stats || !requested) return;
+    if (!stats.resources?.includes(initialSection)) N("support_tickets");
+    const id =
+      requested === "backup"
+        ? "backup"
+        : requested === "payment_providers"
+          ? "providers"
+          : "records";
+    const target = document.getElementById(id);
+    target?.querySelector("details")?.setAttribute("open", "");
+    target?.scrollIntoView();
+  }, [!!stats]);
   useEffect(() => {
     load();
   }, [name, page, sort, asc, status]);
@@ -162,16 +219,20 @@ export function Panel({ Ticket }) {
         </button>
       )}
       {stats?.site_payments && (
-        <SitePaymentSetup
-          status={stats.site_payments}
-          refresh={async () => {
-            await dashboard();
-            await load();
-          }}
-        />
+        <div id="providers">
+          <SitePaymentSetup
+            status={stats.site_payments}
+            refresh={async () => {
+              await dashboard();
+              await load();
+            }}
+          />
+        </div>
       )}
       {stats?.backup && (
-        <DatabaseBackup backup={stats.backup} refresh={dashboard} />
+        <div id="backup">
+          <DatabaseBackup backup={stats.backup} refresh={dashboard} />
+        </div>
       )}
       <div className="cards">
         {Object.entries(stats || {})
@@ -205,11 +266,14 @@ export function Panel({ Ticket }) {
           {x.profit_minor ?? "—"}
         </article>
       ))}
+      <h3 id="records">{sections[name]}</h3>
       <div className="row">
         <select
           value={name}
           onChange={(e) => {
             N(e.target.value);
+            choose(defaults[e.target.value] || "import");
+            selectSbp(null);
             R("id");
             P(0);
             Q("");
@@ -219,7 +283,9 @@ export function Panel({ Ticket }) {
           }}
         >
           {stats?.resources?.map((k) => (
-            <option key={k}>{k}</option>
+            <option key={k} value={k}>
+              {sections[k] || k}
+            </option>
           ))}
         </select>
         <input
@@ -275,7 +341,23 @@ export function Panel({ Ticket }) {
                   else if (["tariffs", "promo_codes"].includes(name)) {
                     const { id, created, ...rest } = x;
                     choose(name, id, rest);
-                  } else if (name === "settings") choose(x.key, x.id, x.value);
+                  } else if (
+                    name === "settings" &&
+                    Object.hasOwn(actions, x.key)
+                  )
+                    choose(x.key, x.id, x.value);
+                  else if (name === "payment_providers")
+                    choose("provider", x.id, {
+                      name: x.name,
+                      enabled: x.enabled,
+                    });
+                  else if (name === "assets")
+                    choose("image", x.id, { section: x.section, file: x.file });
+                  else if (name === "admins")
+                    choose("admin", x.id, {
+                      role_id: x.role_id,
+                      enabled: x.enabled,
+                    });
                   else I(x.id);
                 }}
               >
@@ -360,6 +442,32 @@ export function Panel({ Ticket }) {
       {stats?.resources?.length > 1 && (
         <article>
           <h3>Операция</h3>
+          <div className="row">
+            {[
+              "content",
+              "referral",
+              "rates",
+              "provider",
+              "image",
+              "broadcast",
+            ].map((k) => (
+              <button
+                key={k}
+                onClick={async () => {
+                  if (["content", "referral", "rates"].includes(k)) {
+                    const items = await api("admin/settings");
+                    const item = items.find((x) => x.key === k);
+                    choose(k, item?.id || 0, {
+                      ...actions[k][1],
+                      ...item?.value,
+                    });
+                  } else choose(k);
+                }}
+              >
+                {String(actions[k][0])}
+              </button>
+            ))}
+          </div>
           <select value={op} onChange={(e) => choose(e.target.value)}>
             {Object.entries(actions).map(([k, v]) => (
               <option key={k} value={k}>

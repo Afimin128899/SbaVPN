@@ -433,6 +433,12 @@ try {
   await button(/xRocket/).waitFor();
   await check("payments");
   assert.equal(await page.locator(".site-methods button").count(), 3);
+  const boxes = await page
+    .locator(".site-methods button")
+    .evaluateAll((items) => items.map((i) => i.getBoundingClientRect()));
+  assert.equal(boxes[0].y, boxes[1].y);
+  assert.ok(boxes[1].x > boxes[0].x && boxes[2].y > boxes[0].y);
+  await page.getByRole("checkbox", { name: "Подарить подписку" }).check();
   assert.match(await button(/Crypto Pay/).innerText(), /1,14 USDT/);
   for (const [label, m] of [
     [/Crypto Pay/, "usdt"],
@@ -443,6 +449,7 @@ try {
     await button("Рассчитать стоимость").click();
     await button("Оформить заказ").waitFor();
     assert.equal(orders.at(-1).method, m);
+    assert.equal(orders.at(-1).gift, true);
   }
   await page.setViewportSize({ width: 1024, height: 820 });
   await page.goto("https://app.test/admin/");

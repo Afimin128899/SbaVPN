@@ -20,7 +20,7 @@ from backend.core import (
 )
 from backend.integrations.hexpartners import hexapi
 from backend.integrations.payments import currencies
-from backend.sales import checkout, credit, subvalues
+from backend.sales import checkout, credit, refresh_subscription
 from backend.schema import (
     admins,
     assets,
@@ -327,7 +327,7 @@ async def act(op: str, b: Action, d=D, u=A):
         s = await one(d, subs, subs.c.id == i, lock=True)
         if op != "sync":
             await hexapi.change(s.remote, op)
-        await edit(d, subs, i, **subvalues(await hexapi.info(s.remote)))
+        await refresh_subscription(d, s)
     elif op == "broadcast":
         x = Cast(**v)
         require(

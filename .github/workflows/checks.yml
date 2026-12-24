@@ -26,8 +26,9 @@ jobs:
       - run: bash scripts/test.sh
       - run: |
           cp .env.example .env
-          sed -i "s/^DOMAIN=$/DOMAIN=ci.invalid/;s/^POSTGRES_PASSWORD=$/POSTGRES_PASSWORD=$(openssl rand -hex 24)/" .env
+          sed -i "s/^DOMAIN=.*/DOMAIN=ci.invalid/;s/^POSTGRES_PASSWORD=$/POSTGRES_PASSWORD=$(openssl rand -hex 24)/" .env
           docker compose config --quiet
+          bash scripts/shared-https.sh --check
           docker compose build migrate
   web:
     runs-on: ubuntu-24.04

@@ -501,8 +501,9 @@ function App() {
   const checkoutData = () => ({
     quote: quote?.quote || "",
     tid: choice.id,
+    ...(choice.gift ? { gift: true } : {}),
     method,
-    code: choice.trial ? "" : code.trim(),
+    code: choice.trial || choice.gift ? "" : code.trim(),
     renew: choice.renew,
   });
   // Only preview the terms when opening checkout. A separate tap creates the order.
@@ -1104,6 +1105,28 @@ function App() {
                 <p>Устройств: {choice.devices}</p>
                 {!choice.trial && (
                   <>
+                    {!choice.renew && (
+                      <label className="gift-toggle">
+                        <input
+                          type="checkbox"
+                          checked={!!choice.gift}
+                          disabled={sending}
+                          onChange={(e) => {
+                            C({ ...choice, gift: e.target.checked });
+                            Q(null);
+                            E("");
+                          }}
+                        />
+                        Подарить подписку
+                      </label>
+                    )}
+                    {choice.gift && (
+                      <p>
+                        После оплаты вы получите одноразовую ссылку. Срок
+                        начнётся после активации в Telegram. Промокоды для
+                        подарков не применяются.
+                      </p>
+                    )}
                     <SiteMethods
                       prices={choice.prices}
                       discount={choice.discount}
@@ -1115,16 +1138,18 @@ function App() {
                         E("");
                       }}
                     />
-                    <input
-                      placeholder="Промокод"
-                      maxLength={64}
-                      disabled={sending}
-                      value={code}
-                      onChange={(e) => {
-                        K(e.target.value);
-                        Q(null);
-                      }}
-                    />
+                    {!choice.gift && (
+                      <input
+                        placeholder="Промокод"
+                        maxLength={64}
+                        disabled={sending}
+                        value={code}
+                        onChange={(e) => {
+                          K(e.target.value);
+                          Q(null);
+                        }}
+                      />
+                    )}
                   </>
                 )}
                 {method === "wallet" && (
@@ -1164,6 +1189,32 @@ function App() {
               </h3>
             )}
             {!mini && labels[order?.method] && <p>{labels[order.method]}</p>}
+            {order?.gift_url && (
+              <section>
+                <p>
+                  Отправьте ссылку лично получателю. Активировать подарок можно
+                  только один раз.
+                </p>
+                <input
+                  readOnly
+                  aria-label="Ссылка на подарок"
+                  value={order.gift_url}
+                  onFocus={(e) => e.target.select()}
+                />
+                <button
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(order.gift_url);
+                      S({ ...order, copied: true });
+                    } catch {
+                      E("Выделите ссылку и скопируйте вручную.");
+                    }
+                  }}
+                >
+                  {order.copied ? "Скопировано" : "Скопировать ссылку"}
+                </button>
+              </section>
+            )}
             {order?.status === "pending" && (
               <p>
                 {order.expires * 1000 < Date.now()

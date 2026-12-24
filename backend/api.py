@@ -31,10 +31,11 @@ from backend.sales import (
     catalog,
     checkout,
     credit,
+    gift_link,
     owned,
     reconcile,
+    refresh_subscription,
     restore_subscriptions,
-    subvalues,
     used_trials,
 )
 from backend.schema import (
@@ -270,6 +271,7 @@ async def create_topup(b: Topup, d=D, u=U):
 
 
 class Buy(BaseModel):
+    gift: bool = False
     quote: str = Field("", max_length=40)
     tid: int
     method: str
@@ -288,13 +290,16 @@ async def status(ref: str, d=D, u=U):
     o = await one(d, orders, orders.c.uid == u.id, orders.c.ref == ref)
     require(o)
     return dict(
-        status=o.status,
+        gift_url=gift_link(o) if o.status == "gift" else None,
+        status="gift_sent" if o.snapshot.get("recipient") else o.status,
         amount=o.amount,
         currency=o.currency,
         name=o.snapshot.get("name", ""),
         expires=o.expires,
         number=o.id,
-        issued=o.issued if o.status == "issued" else None,
+        issued=o.issued
+        if o.status == "issued" and not o.snapshot.get("gift")
+        else None,
         method=o.method,
         url=o.url
         if o.status == "pending"
@@ -409,7 +414,7 @@ async def manage(sid: int, action: str, device: int = 0, d=D, u=U):
             return {"activated": False}
     else:
         require(action == "sync")
-    await edit(d, subs, s.id, **subvalues(await hexapi.info(s.remote)))
+    await refresh_subscription(d, s)
     return {}
 
 
