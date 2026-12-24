@@ -286,6 +286,36 @@ try {
         rubEnabled = data.enabled;
         return json({ enabled: rubEnabled });
       }
+      if (path === "/api/admin/analytics")
+        return json({
+          registered_users: 0,
+          from_date: "2026-12-01",
+          to_date: "2026-12-07",
+          total: {
+            registrations: 0, visitors: 0, trials: 0, converted: 0,
+            purchases: 0, renewals: 0, traffic: 0, upgrades: 0,
+            referrals: 0, referral_commission: 0, referral_bonus: 0,
+            referral_payout: 0, revenue: {}, topups: {},
+          },
+          previous_total: {
+            registrations: 0, visitors: 0, trials: 0, converted: 0,
+            purchases: 0, renewals: 0, traffic: 0, upgrades: 0,
+            referrals: 0, referral_commission: 0, referral_bonus: 0,
+            referral_payout: 0, revenue: {}, topups: {},
+          },
+          series: [{
+            date: "2026-12-07", registrations: 0, visitors: 0, trials: 0,
+            converted: 0, purchases: 0, renewals: 0, traffic: 0, upgrades: 0,
+            referrals: 0, referral_commission: 0, referral_bonus: 0,
+            referral_payout: 0, revenue: {}, topups: {},
+          }],
+          fx: null,
+          forecast: {
+            balance_usd_cent: null, observed_days: 0, observed_spend_usd_cent: 0,
+            estimated_days_left: null, additional_7d_usd_cent: null,
+            additional_30d_usd_cent: null,
+          },
+        });
       if (path === "/api/admin/dashboard")
         return json({
           resources: ["support_tickets", "tariffs"],
