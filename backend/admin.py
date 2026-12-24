@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import String, cast, delete, func, or_, select
 
+from backend.channel import router as channel_router
 from backend.core import (
     add,
     cache,
@@ -20,6 +21,7 @@ from backend.core import (
 )
 from backend.integrations.hexpartners import hexapi
 from backend.integrations.payments import currencies
+from backend.metrics import overview
 from backend.sales import checkout, credit, refresh_subscription
 from backend.schema import (
     admins,
@@ -55,6 +57,7 @@ from .site_pricing import SitePricing, payment_status, publish_prices
 from .wallet import review
 
 panel = APIRouter()
+panel.include_router(channel_router)
 tables = [
     topups,
     wallet_entries,
@@ -162,6 +165,7 @@ async def stats(d=D, u=A):
             time=latest.created if latest else 0,
         ),
         site_payments=await payment_status(d),
+        today=await overview(d),
         pending_sbp=await count(d, topups, topups.c.status == "pending"),
         users=n,
         new24h=await count(d, users, users.c.created >= now() - 86400),

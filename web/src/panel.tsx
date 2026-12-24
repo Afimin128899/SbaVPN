@@ -1,3 +1,4 @@
+import { ChannelPost } from "./ChannelPost";
 import React, { useEffect, useState } from "react";
 import { api, labels } from "./shared";
 import { SitePaymentSetup } from "./sitePayments";
@@ -171,11 +172,13 @@ export function Panel({ Ticket }) {
     if (!stats || !requested) return;
     if (!stats.resources?.includes(initialSection)) N("support_tickets");
     const id =
-      requested === "backup"
-        ? "backup"
-        : requested === "payment_providers"
-          ? "providers"
-          : "records";
+      requested === "channel"
+        ? "channel"
+        : requested === "backup"
+          ? "backup"
+          : requested === "payment_providers"
+            ? "providers"
+            : "records";
     const target = document.getElementById(id);
     target?.querySelector("details")?.setAttribute("open", "");
     target?.scrollIntoView();
@@ -203,6 +206,43 @@ export function Panel({ Ticket }) {
   return (
     <>
       <h2>Управление</h2>
+      {stats?.today && (
+        <section>
+          <h3>Сегодня · МСК</h3>
+          <div className="cards">
+            {Object.entries({
+              "Пробных активаций": stats.today.activated,
+              "Оплаченных заказов": stats.today.purchases,
+              Покупателей: stats.today.buyers,
+              Продлений: stats.today.renewals,
+              "Подарков куплено": stats.today.gifts,
+              Регистраций: stats.today.joined,
+              "Сумма оплат": stats.today.revenue.join(" · ") || "0",
+            }).map(([label, value]) => (
+              <article key={label}>
+                <small>{label}</small>
+                <h3>{String(value)}</h3>
+              </article>
+            ))}
+          </div>
+          <h3>Подписки сейчас</h3>
+          <div className="cards">
+            {Object.entries({
+              "Активные без пробных": stats.today.regular,
+              "Активные пробные": stats.today.trials,
+              Подписчиков: stats.today.subscribers,
+              "Истекут за 24 ч": stats.today.ending,
+              Заморожено: stats.today.frozen,
+            }).map(([label, value]) => (
+              <article key={label}>
+                <small>{label}</small>
+                <h3>{String(value)}</h3>
+              </article>
+            ))}
+          </div>
+        </section>
+      )}
+      {stats?.site_payments && <ChannelPost />}
       {stats?.backup && (
         <button
           onClick={() => {
@@ -244,12 +284,22 @@ export function Panel({ Ticket }) {
                 "sales",
                 "backup",
                 "site_payments",
+                "today",
               ].includes(k),
           )
           .map(([k, v]) => (
             <article key={k}>
               <small>
                 {{
+                  users: "Пользователи",
+                  new24h: "Новые за 24 ч",
+                  conversion_bp: "Конверсия, базисные пункты",
+                  active: "Всего активных подписок",
+                  expired: "Истекшие подписки",
+                  pending: "Задачи в очереди",
+                  errors: "Ошибки за 24 ч",
+                  worker: "Обработчик",
+                  scheduler: "Планировщик",
                   balance: "Депозит HexPartners",
                   usd_rub: "USD / RUB · ЦБ РФ",
                   pending_sbp: "Проверка СБП",

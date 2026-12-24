@@ -131,6 +131,14 @@ try {
             },
           ],
         });
+      if (path === "/api/admin/channel/preview")
+        return json({
+          ...route.request().postDataJSON(),
+          channel: "@SbaVPNOfficial",
+          token: "test",
+        });
+      if (path === "/api/admin/channel/publish/test")
+        return json({ link: "https://t.me/SbaVPNOfficial/48" });
       if (path === "/api/admin/site-prices") {
         const data = route.request().postDataJSON();
         assert.equal(data.markup, 30);
@@ -455,6 +463,15 @@ try {
   }
   await page.setViewportSize({ width: 1024, height: 820 });
   await page.goto("https://app.test/admin/");
+  await page.getByText(/Пост в канал/).click();
+  await page.getByLabel("Текст поста").fill("Новость");
+  await page.getByLabel("Текст кнопки").fill("Читать");
+  await page.getByLabel("Ссылка кнопки").fill("https://t.me/example");
+  await button("Предпросмотр поста").click();
+  await page.getByText("Читать ↗").waitFor();
+  page.once("dialog", (dialog) => dialog.accept());
+  await button("Опубликовать в канале").click();
+  await page.getByText(/Открыть опубликованный пост/).waitFor();
   await page.getByText(/Оплата на сайте/).click();
   assert.ok(
     await page.getByRole("checkbox", { name: /Lave Pay/ }).isDisabled(),

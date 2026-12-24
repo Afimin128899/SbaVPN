@@ -1015,6 +1015,7 @@ async def test_screen_artwork():
 
     for key, prefix in dict(
         support="22",
+        membership="59",
         settings="24",
         promo="21",
         server="19",
@@ -1679,6 +1680,8 @@ async def test_trial_only_publication_and_new_user(monkeypatch):
 
     from aiogram import Bot
 
+    from bot import icons
+
     check = AsyncMock(return_value=SimpleNamespace(status="left"))
     monkeypatch.setattr(Bot, "get_chat_member", check)
     from scripts.tariffs import setup as publish
@@ -1724,7 +1727,11 @@ async def test_trial_only_publication_and_new_user(monkeypatch):
         assert not await count(d, orders)
         check.assert_not_awaited()
         key = rows[0][0].callback_data
-        _, _, prompt = await page(d, fresh, key)
+        section, _, prompt = await page(d, fresh, key)
+        assert section == "membership"
+        monkeypatch.setattr(icons, "ids", {"check": "123", "card": "456"})
+        assert icons.decorate(prompt)[1][0].icon_custom_emoji_id == "123"
+        assert icons.decorate(prompt, False)[1][0].text == "✅ Проверить и активировать"
         check.assert_awaited_once_with(
             chat_id="@SbaVPNOfficial", user_id=fresh.tg, request_timeout=5
         )
@@ -2075,7 +2082,117 @@ async def test_admin_menu(monkeypatch):
         assert len((await admin_dashboard(d, u.tg))[1].inline_keyboard[0]) == 1
         await edit(d, roles, role, role="owner")
         _, markup = await admin_dashboard(d, u.tg)
-        assert len(markup.inline_keyboard) == 9
-        for row in markup.inline_keyboard:
+        from bot import icons
+
+        monkeypatch.setattr(
+            icons, "ids", {key: str(i + 1) for i, key in enumerate(icons.symbols)}
+        )
+        assert len(markup.inline_keyboard) == 12
+        for row in icons.decorate(markup.inline_keyboard):
             for button in row:
-                assert button.url.split("=")[-1] in {*resources, "backup"}
+                assert button.icon_custom_emoji_id
+                if button.callback_data:
+                    assert button.callback_data in {
+                        "report:1",
+                        "report:7",
+                        "report:30",
+                        "report:0",
+                    }
+                    continue
+                assert button.url.split("=")[-1] in {*resources, "backup", "channel"}
+
+
+async def test_channel_post(monkeypatch):
+    from types import SimpleNamespace
+
+    from aiogram import Bot
+    from fastapi import Response
+
+    from backend.auth import session
+
+    send = AsyncMock(return_value=SimpleNamespace(message_id=48))
+    monkeypatch.setattr(Bot, "send_message", send)
+    async with db.begin() as d:
+        cookies = {}
+        for tg, role in enumerate(("owner", "support"), 1):
+            user = await register(d, tg, role)
+            rid = await add(d, roles, role=role)
+            await add(d, admins, uid=user.id, role_id=rid, password="x", otp="x")
+            response = Response()
+            await session(d, response, user.id, "admin")
+            cookies[role] = response.headers["set-cookie"].split(";")[0]
+    async with client("admin") as c:
+        await cache.set("icons:12345", json.dumps({"check": "999"}), ex=10)
+        data = dict(
+            body="Новости", button="Открыть", url="https://t.me/example", icon="check"
+        )
+        path = "/api/admin/channel/"
+        c.headers["cookie"] = cookies["owner"]
+        assert (
+            await c.post(path + "preview", json=dict(data, url="http://example.org"))
+        ).status_code == 400
+        draft = (await c.post(path + "preview", json=data)).json()
+        publish = path + "publish/" + draft["token"]
+        c.headers["cookie"] = cookies["support"]
+        assert (await c.post(publish)).status_code == 403
+        send.assert_not_awaited()
+        c.headers["cookie"] = cookies["owner"]
+        assert (await c.post(publish)).json()[
+            "link"
+        ] == "https://t.me/SbaVPNOfficial/48"
+        assert (await c.post(publish)).status_code == 409
+        send.assert_awaited_once()
+        args = send.await_args.kwargs
+        assert args["chat_id"] == "@SbaVPNOfficial" and args["text"] == data["body"]
+        button = args["reply_markup"].inline_keyboard[0][0]
+        assert button.icon_custom_emoji_id == "999"
+        assert (button.text, button.url) == (data["button"], data["url"])
+
+
+async def test_owner_metrics(monkeypatch):
+    from backend.metrics import overview
+    from backend.schema import events
+
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+        t = await add(d, tariffs, plan="trial", name="Пробный", trial=True)
+        for tid, end in [(1, now() + 3600), (t, now() + 86401), (t, now() - 1)]:
+            await add(
+                d,
+                subs,
+                uid=u.id,
+                tid=tid,
+                remote=str(uuid4()),
+                status="active",
+                end=end,
+            )
+        oid = await add(
+            d,
+            orders,
+            uid=u.id,
+            tid=t,
+            ref="trial",
+            method="free",
+            status="issued",
+            currency="FREE",
+            snapshot={"trial": True},
+        )
+        for _ in range(2):
+            await add(d, events, oid=oid, event="issued")
+        v = await checkout(d, u.id, 1, "stars", "mini")
+        await stars(d, u.tg, v["ref"], 100, "XTR", "charge")
+        stats = await overview(d)
+        assert (
+            stats["trials"]
+            == stats["regular"]
+            == stats["subscribers"]
+            == stats["ending"]
+            == 1
+        )
+        assert stats["activated"] == stats["purchases"] == stats["buyers"] == 1
+        assert stats["revenue"] == ["100 XTR"]
+        await d.execute(
+            events.update().where(events.c.oid == oid).values(created=now() - 86400)
+        )
+        assert not (await overview(d))["activated"]
+        assert (await overview(d, 7))["activated"] == 1

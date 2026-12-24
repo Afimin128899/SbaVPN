@@ -40,6 +40,7 @@ from backend.core import (
     setting,
 )
 from backend.integrations.hexpartners import ProviderError
+from backend.metrics import PERIODS, overview
 from backend.sales import (
     available_trial,
     catalog,
@@ -436,7 +437,7 @@ async def page(d, u, key):
                 row(B(text="Подписаться на канал", url=CHANNEL_URL))
             row(button("Проверить и активировать", key))
             row(button("Главное меню", "menu"))
-            return "plans", escape(exc.detail), buttons
+            return "membership", escape(exc.detail), buttons
         except HTTPException as exc:
             if not code or "промокод" not in str(exc.detail).lower():
                 raise
@@ -726,6 +727,21 @@ async def pre(q: PreCheckoutQuery):
     await q.answer(ok=True)
 
 
+@dp.callback_query(F.data.startswith("report:"))
+async def report_click(q: CallbackQuery):
+    if (
+        not isinstance(q.message, Message)
+        or q.message.chat.type != "private"
+        or str(q.from_user.id) not in env("ADMIN_IDS", "").replace(" ", "").split(",")
+    ):
+        return await q.answer("Нет доступа")
+    days = next((k for k in PERIODS if q.data == f"report:{k}"), None)
+    if days is None:
+        return await q.answer("Неизвестный период")
+    await q.answer("Обновляю статистику")
+    await show_admin(q.message, q.from_user.id, days, editing=True)
+
+
 @dp.callback_query()
 async def click(q: CallbackQuery):
     await q.answer()
@@ -742,7 +758,7 @@ def is_admin(m):
     ).replace(" ", "").split(",")
 
 
-async def admin_dashboard(d, tg):
+async def admin_dashboard(d, tg, days=1):
     role = await d.scalar(
         select(roles.c.role)
         .select_from(users.join(admins).join(roles))
@@ -754,7 +770,21 @@ async def admin_dashboard(d, tg):
     summary = f"SbaVPN · Управление\n\nОткрытых обращений · {await count(d, tickets, ~tickets.c.closed)}"
     links = [("Поддержка", "support_tickets")]
     if role == "owner":
-        summary += f"\nПользователей · {await count(d, users)}\nАктивных подписок · {await count(d, subs, subs.c.status == 'active', subs.c.end > now())}\nЗаявок СБП · {await count(d, topups, topups.c.status == 'pending')}\nПодарков к активации · {await count(d, orders, orders.c.status == 'gift')}"
+        m = await overview(d, days)
+        summary = (
+            f"SbaVPN · {PERIODS[days]} · МСК\n"
+            f"Новых пользователей · {m['joined']}\n"
+            f"Пробников активировано · {m['activated']}\n"
+            f"Оплачено заказов · {m['purchases']} у {m['buyers']} покупателей\n"
+            f"Новых · {m['purchases'] - m['renewals'] - m['gifts']}  ·  Продлений · {m['renewals']}  ·  Подарков · {m['gifts']}\n"
+            f"Сумма оплат · {', '.join(m['revenue']) or '0'}\n\n"
+            f"Сейчас · {m['total_users']} пользователей\n"
+            f"Активных подписок · {m['regular'] + m['trials']} у {m['subscribers']} пользователей\n"
+            f"Без пробных · {m['regular']}  ·  Пробных · {m['trials']}\n"
+            f"Истекут за 24 ч · {m['ending']}  ·  Заморожено · {m['frozen']}\n"
+            f"Подарков к активации · {await count(d, orders, orders.c.status == 'gift')}\n"
+            f"Заявок СБП · {await count(d, topups, topups.c.status == 'pending')}  ·  Обращений · {await count(d, tickets, ~tickets.c.closed)}"
+        )
         links += [
             ("Заявки СБП", "sbp_requests"),
             ("Пользователи", "users"),
@@ -767,6 +797,7 @@ async def admin_dashboard(d, tg):
             ("Баланс", "wallet_entries"),
             ("Рефералы", "referrals"),
             ("Рассылки", "broadcasts"),
+            ("Пост в канал", "channel"),
             ("Настройки", "settings"),
             ("Баннеры", "assets"),
             ("Администраторы", "admins"),
@@ -775,6 +806,15 @@ async def admin_dashboard(d, tg):
             ("Резервные копии", "backup"),
         ]
     buttons = [B(text=label, url=url + "?section=" + key) for label, key in links]
+    if role == "owner":
+        buttons = [
+            B(
+                text=label,
+                callback_data=f"report:{period}",
+                style="primary" if period == days else None,
+            )
+            for period, label in PERIODS.items()
+        ] + buttons
     return (
         summary + "\n\nВыберите раздел. Для изменения настроек войдите в веб-панель.",
         K(inline_keyboard=[buttons[i : i + 2] for i in range(0, len(buttons), 2)]),
@@ -785,9 +825,25 @@ async def admin_dashboard(d, tg):
 async def admin_command(m: Message):
     if not is_admin(m):
         return
+    await show_admin(m, m.from_user.id)
+
+
+async def show_admin(m, tg, days=1, editing=False):
     async with db.begin() as d:
-        text, markup = await admin_dashboard(d, m.from_user.id)
-    await m.answer(text, reply_markup=markup, protect_content=True)
+        text, markup = await admin_dashboard(d, tg, days)
+
+    async def send(rows, custom):
+        kb = K(inline_keyboard=rows) if rows else None
+        if editing:
+            try:
+                return await m.edit_text(text, reply_markup=kb)
+            except TelegramBadRequest as exc:
+                if "message is not modified" not in exc.message.lower():
+                    raise
+                return
+        return await m.answer(text, reply_markup=kb, protect_content=True)
+
+    await icons.with_icons(markup.inline_keyboard if markup else [], send)
 
 
 @dp.message(Command("version"))
