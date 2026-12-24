@@ -428,7 +428,8 @@ th {
 }
 .site-methods {
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  min-width: 0;
   gap: 9px;
 }
 .site-methods legend {
@@ -439,10 +440,16 @@ th {
 .site-methods button {
   text-align: left;
   justify-content: start;
-  padding: 15px;
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  grid-template-rows: 1fr auto;
+  align-items: center;
+  padding: 10px;
+  min-width: 0;
+  overflow-wrap: anywhere;
   min-height: 60px;
   background: #101010;
-  gap: 12px;
+  gap: 6px;
 }
 .site-methods button + button {
   margin-top: 0;
@@ -452,7 +459,7 @@ th {
   background: linear-gradient(115deg, #313131, #1b1b1b);
 }
 .site-methods strong {
-  margin-left: auto;
+  grid-column: 1 / -1;
   text-align: right;
   font-size: 15px;
 }
@@ -745,3 +752,16 @@ th {
 .bot-editor-preview p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .bot-editor-preview img { width: 100%; max-height: 240px; object-fit: contain; }
 .bot-editor-preview span { border: 1px solid #52586a; border-radius: 8px; padding: .3rem .6rem; }
+
+.gift-toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+}
+.gift-toggle input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: white;
+}

@@ -15,10 +15,12 @@ from sqlalchemy import String, or_, select
 from backend.admin import Action, apply_action
 from backend.analytics import report as analytics_report
 from backend.core import cache, count, env, now, one, require, setting
+from backend.metrics import overview
 from backend.offers import active as active_offer
 from backend.schema import admins, audit, roles, subs, topups, users
 from backend.security import admin_step_up
 from backend.wallet import balance, display
+from bot import icons
 
 STATE = "adm:state:"
 STATE_TTL = 300
@@ -75,11 +77,9 @@ async def is_owner(d, user):
 
 
 async def send(m, text, rows):
-    await m.answer(
-        escape(text)[:4000],
-        reply_markup=rows_of(rows),
-        protect_content=True,
-    )
+    async def deliver(buttons, custom):
+        await m.answer(escape(text)[:4000], reply_markup=rows_of(buttons), protect_content=True)
+    await icons.with_icons(rows, deliver)
 
 
 async def home(d):
@@ -101,7 +101,14 @@ async def home(d):
         f"планировщик: {'на связи' if scheduler else 'нет сигнала'}\n"
         f"Автоматические предложения: {'включены' if offers else 'выключены'}"
     )
+    metrics = await overview(d)
+    text += (
+        f"\n\nСегодня · МСК\nПробных активаций · {metrics['activated']}  ·  Оплат · {metrics['purchases']}"
+        f"\nАктивных без пробных · {metrics['regular']}  ·  Пробных · {metrics['trials']}"
+    )
+    url = env("ADMIN_URL") or f"https://{env('DOMAIN')}/admin/"
     rows = [
+        [btn("По периодам","report:open"),B(text="Пост в канал",url=url+"?section=channel")],
         [btn("Сводка", "adm:home"), btn("Аналитика", "adm:stats:30")],
         [btn(f"Заявки СБП · {pending}", "adm:topups:0"), btn("Пользователи", "adm:users:0")],
         [btn("Найти пользователя", "adm:search"), btn("Автопредложения", "adm:offer_toggle")],

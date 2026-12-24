@@ -43,6 +43,7 @@ from backend.schema import (
 from .funding import credits
 from .integrations.hexpartners import ProviderError, hexapi, purchase, sandbox
 from .integrations.payments import adapters, amount, configured, currencies, match
+from .trial import require_membership
 from .wallet import credit_topup, current_rate, debit
 
 
@@ -173,7 +174,13 @@ async def restore_subscriptions(d, u):
     user = await one(d, users, users.c.id == u.id, lock=True)
     require(user and not user.blocked and user.tg)
     require(
-        not await count(d, orders, orders.c.uid == user.id, orders.c.status == "paid"),
+        not await count(
+            d,
+            orders,
+            (orders.c.uid == user.id)
+            | (orders.c.snapshot["recipient"].as_integer() == user.id),
+            orders.c.status == "paid",
+        ),
         "Дождитесь выдачи оплаченного заказа.",
     )
     tids = {
@@ -249,6 +256,7 @@ async def checkout(
     quote=None,
     expected_end=None,
     automation_key=None,
+    gift=False,
 ):
     u = await one(d, users, users.c.id == uid, lock=True)
     require(u and not u.blocked)
@@ -264,6 +272,7 @@ async def checkout(
             require(
                 previous.tid == tid and previous.renew == renew, "Заказ уже создан", 409
             )
+            require(bool(previous.snapshot.get("gift")) == gift)
             return dict(
                 ref=previous.ref,
                 amount=previous.amount,
@@ -312,7 +321,7 @@ async def checkout(
             "Откройте актуальный тариф «Навсегда»",
             409,
         )
-    if method == "stars" and not t.trial and not manual:
+    if method == "stars" and not t.trial and not manual and not gift:
         require(not await rub_catalog(d), "Выберите тариф заново", 409)
     prepaid = method == "prepaid"
     if prepaid:
@@ -330,7 +339,7 @@ async def checkout(
     if prepaid:
         method = "prepaid"
     p = None
-    if not code and price >= 100 and currency == "RUB" and not t.trial and not manual and not automation_key:
+    if not gift and not code and price >= 100 and currency == "RUB" and not t.trial and not manual and not automation_key:
         from .offers import active
 
         personal = await active(d, uid)
@@ -376,6 +385,13 @@ async def checkout(
         remote=s.remote if s else "",
         extra=p.extra if p else 0,
     )
+    if gift:
+        require(method != "prepaid" and not automation_key)
+        require(
+            not (manual or t.trial or renew or code) and price > 0,
+            "Подарок доступен только для платного тарифа без промокода.",
+        )
+        snap["gift"] = True
     result = dict(amount=price, currency=currency, extra=snap["extra"])
 
     # Bind the reviewed price and service parameters to the user and channel.
@@ -403,7 +419,7 @@ async def checkout(
     if preview:
         expiry = now() + 600
         answer = dict(result, quote=f"{expiry}.{sign(expiry)}")
-        if method == "wallet" and price:
+        if not gift and method == "wallet" and price:
             from .automatic import offer
 
             answer.update(await offer(d, uid, tid, renew, code, channel, answer))
@@ -435,6 +451,9 @@ async def checkout(
             orders.c.renew == renew,
             orders.c.method == method,
             orders.c.snapshot["extra"].as_integer() == snap["extra"],
+            orders.c.snapshot["gift"].as_boolean().is_(True)
+            if gift
+            else orders.c.snapshot["gift"].as_boolean().is_not(True),
             orders.c.amount == price,
             orders.c.status == "pending",
             orders.c.expires > now(),
@@ -469,6 +488,8 @@ async def checkout(
             "Недостаточно единиц SbaVPN. Пополните баланс.",
             409,
         )
+    if t.trial:
+        await require_membership(u.tg)
     data = await hexapi.plans()
     plan = (
         data.get("trial")
@@ -539,7 +560,8 @@ async def checkout(
     ref = replay_ref if quote else str(uuid4())
     if automation_key:
         snap["automation_key"] = automation_key
-    snap["vpn_request"] = purchase(ref, uid, cost, snap, u.tg)
+    if not gift:
+        snap["vpn_request"] = purchase(ref, uid, cost, snap, u.tg)
     oid = await add(
         d,
         orders,
@@ -630,6 +652,17 @@ async def paid(d, o, charge, value, currency, fee=None):
             f"Баланс пополнен на {label}.",
         )
         return
+    if o.snapshot.get("gift"):
+        await edit(d, orders, o.id, status="gift")
+        await notify(
+            d,
+            o.uid,
+            "pay:" + o.ref,
+            "Подарок оплачен. Откройте /gift и выберите заказ №"
+            + str(o.id)
+            + ", чтобы скопировать ссылку.",
+        )
+        return
     await edit(d, orders, o.id, status="paid")
     await enqueue(d, "issue", o.id)
     from .operations import emit, money
@@ -642,6 +675,44 @@ async def paid(d, o, charge, value, currency, fee=None):
         + f" · {o.snapshot.get('name', 'VPN')} · {money(o.amount, o.currency)}",
     )
     await notify(d, o.uid, "pay:" + o.ref, "Оплата получена. Подготавливаем подписку.")
+
+
+def gift_token(o):
+    return f"{o.id}_" + digest(f"gift:{o.id}:{o.ref}")[:32]
+
+
+def gift_link(o):
+    return f"https://t.me/{env('BOT_USERNAME')}?start=gift_{gift_token(o)}"
+
+
+async def receive_gift(d, user, token, *, confirm=False):
+    number, _, signature = token.partition("_")
+    invalid = "Ссылка недействительна или подарок уже активирован."
+    require(
+        number.isascii()
+        and number.isdigit()
+        and len(number) <= 18
+        and signature.isascii(),
+        invalid,
+    )
+    o = await one(d, orders, orders.c.id == int(number), lock=confirm)
+    require(
+        o
+        and o.status == "gift"
+        and o.snapshot.get("gift")
+        and hmac.compare_digest(token, gift_token(o)),
+        invalid,
+    )
+    require(
+        user.id != o.uid and not user.blocked, "Передайте ссылку другому пользователю."
+    )
+    if confirm:
+        snap = dict(o.snapshot, recipient=user.id, accepted=now())
+        snap["vpn_request"] = purchase(o.ref, user.id, o.cost, snap, user.tg)
+        await edit(d, orders, o.id, status="paid", snapshot=snap)
+        await add(d, events, oid=o.id, event="gift_claimed")
+        await enqueue(d, "issue", o.id)
+    return o.snapshot["name"]
 
 
 async def stars(d, tg, ref, total, currency, charge=None):
@@ -690,6 +761,20 @@ async def cancel(d, o, status):
     await edit(d, orders, o.id, status=status)
     await add(d, events, oid=o.id, event=status)
     await d.execute(delete(uses).where(uses.c.oid == o.id))
+
+
+async def refresh_subscription(d, s):
+    """Update a locked subscription from the provider's current record."""
+    v = await hexapi.info(s.remote)
+    if v.get("subscription_id") != s.remote:
+        raise ProviderError("invalid_response")
+    values = subvalues(v, remote=s.remote)
+    if v.get("plan_uuid"):
+        tariff = await one(d, tariffs, tariffs.c.plan == v["plan_uuid"])
+        if tariff:
+            values["tid"] = tariff.id
+    await edit(d, subs, s.id, **values)
+    return values
 
 
 def subvalues(v, *, remote=None):
@@ -797,9 +882,11 @@ async def refund_on_confirmed_failure(d, o, error):
 async def fulfill(d, o):
     if o.status != "paid":
         return
+    if o.snapshot.get("gift"):
+        require(o.snapshot.get("recipient") and o.snapshot.get("vpn_request"))
     if o.renew:
         await owned(d, o.uid, o.renew, True)
-    if sandbox() and now() - o.created >= 7 * 86400:
+    if sandbox() and now() - o.snapshot.get("accepted", o.created) >= 7 * 86400:
         raise ProviderError("sandbox_history_expired", 3600)
     try:
         v = await hexapi.issue(o)
@@ -811,7 +898,10 @@ async def fulfill(d, o):
     if o.renew:
         require(sid == o.snapshot["remote"])
         await edit(d, subs, o.renew, **subvalues(v))
-    i = o.renew or await add(d, subs, uid=o.uid, tid=o.tid, remote=sid, **subvalues(v))
+    recipient = o.snapshot.get("recipient", o.uid)
+    i = o.renew or await add(
+        d, subs, uid=recipient, tid=o.tid, remote=sid, **subvalues(v)
+    )
     actual = v.get("_charge", o.cost)
     require(type(actual) is int and 0 <= actual <= o.cost)
     await edit(d, orders, o.id, status="issued", issued=i, cost=actual)
@@ -828,7 +918,7 @@ async def fulfill(d, o):
     await add(d, events, oid=o.id, event="issued")
     await notify(
         d,
-        o.uid,
+        recipient,
         "issue:" + o.ref,
         "Подписка "
         + ("продлена" if o.renew else "активирована")

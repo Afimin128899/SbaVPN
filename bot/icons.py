@@ -59,8 +59,13 @@ async def load_icons(bot, owner=None):
 
 
 actions = dict(
+    report="clock",
     buy="crown",
     trial="gift",
+    gift="gift",
+    present="gift",
+    sendgift="card",
+    claim="gift",
     terms="clock",
     category="layers",
     term="layers",
@@ -138,6 +143,8 @@ def decorate(rows, custom=True):
     def icon(b):
         action = (b.callback_data or "").split(":")[0]
         key = actions.get(action)
+        if action == "adm":
+            key = {"home":"home","stats":"signal","users":"profile","search":"profile","topups":"wallet","cancel":"cross","offer_toggle":"promo"}.get(b.callback_data.split(":")[1],"settings")
         if b.web_app:
             key = apps.get(b.web_app.url.split("?page=")[-1].split("&", 1)[0])
         if b.copy_text:
@@ -152,6 +159,29 @@ def decorate(rows, custom=True):
                 if b.text in ("Подключиться", "Страница подключения · QR")
                 else "bell"
             )
+        if b.url and "?section=" in b.url:
+            section = b.url.split("?section=")[-1]
+            key = {
+                "support_tickets": "support",
+                "sbp_requests": "wallet",
+                "users": "profile",
+                "subscriptions": "key",
+                "tariffs": "layers",
+                "promo_codes": "promo",
+                "orders": "check",
+                "payments": "card",
+                "payment_providers": "settings",
+                "wallet_entries": "wallet",
+                "referrals": "gift",
+                "broadcasts": "bell",
+                "channel": "signal",
+                "settings": "settings",
+                "assets": "layers",
+                "admins": "crown",
+                "audit_logs": "clock",
+                "background_jobs": "arrows",
+                "backup": "server",
+            }.get(section, "settings")
         if action == "category":
             name = b.text.partition(" · ")[0].casefold()
             key = {"премиум": "crown", "про": "bolt"}.get(name, "layers")
@@ -161,7 +191,7 @@ def decorate(rows, custom=True):
             key = "signal"
         if b.text == "Продлить":
             key = "arrows"
-        if b.text == "Активировать":
+        if b.text in ("Активировать", "Проверить и активировать"):
             key = "check"
         if b.text.startswith("Назад"):
             key = "arrows"

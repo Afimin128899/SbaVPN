@@ -4,6 +4,7 @@ import { Operations } from "./Operations";
 import { Activity } from "./Activity";
 import { Analytics } from "./Analytics";
 import { Campaigns } from "./Campaigns";
+import {ChannelPost} from "./ChannelPost";
 import React, { useEffect, useState } from "react";
 import { api, dt, labels } from "./shared";
 import { SitePaymentSetup, TelegramPaymentSetup } from "./sitePayments";
@@ -203,6 +204,17 @@ export function Panel({ Ticket }) {
     dashboard();
   }, []);
   useEffect(() => {
+    const section = new URLSearchParams(location.search).get("section");
+    if (!section || !stats?.resources) return;
+    if (stats.resources.includes(section)) {
+      N(section);
+      if (section === "sbp_requests") F("pending");
+    }
+    const target = document.getElementById(section === "channel" || section === "backup" ? section : "records");
+    if (section === "backup") target?.querySelector("details")?.setAttribute("open", "");
+    target?.scrollIntoView();
+  }, [!!stats]);
+  useEffect(() => {
     load();
   }, [name, page, sort, asc, status]);
   function choose(k, i = 0, v = actions[k][1]) {
@@ -238,6 +250,43 @@ export function Panel({ Ticket }) {
         </div>
         <img src="/assets/37_server.png?v=graphite" alt="" width="80" height="80" />
       </div>
+      {stats?.today && (
+        <section>
+          <h3>Сегодня · МСК</h3>
+          <div className="cards">
+            {Object.entries({
+              "Пробных активаций": stats.today.activated,
+              "Оплаченных заказов": stats.today.purchases,
+              Покупателей: stats.today.buyers,
+              Продлений: stats.today.renewals,
+              "Подарков куплено": stats.today.gifts,
+              Регистраций: stats.today.joined,
+              "Сумма оплат": stats.today.revenue.join(" · ") || "0",
+            }).map(([label, value]) => (
+              <article key={label}>
+                <small>{label}</small>
+                <h3>{String(value)}</h3>
+              </article>
+            ))}
+          </div>
+          <h3>Подписки сейчас</h3>
+          <div className="cards">
+            {Object.entries({
+              "Активные без пробных": stats.today.regular,
+              "Активные пробные": stats.today.trials,
+              Подписчиков: stats.today.subscribers,
+              "Истекут за 24 ч": stats.today.ending,
+              Заморожено: stats.today.frozen,
+            }).map(([label, value]) => (
+              <article key={label}>
+                <small>{label}</small>
+                <h3>{String(value)}</h3>
+              </article>
+            ))}
+          </div>
+        </section>
+      )}
+      {stats?.site_payments && <ChannelPost />}
       {stats?.resources?.includes("tariffs") && (
         <>
           <Operations />
@@ -287,7 +336,7 @@ export function Panel({ Ticket }) {
         />
       )}
       {stats?.backup && (
-        <DatabaseBackup backup={stats.backup} refresh={dashboard} />
+        <div id="backup"><DatabaseBackup backup={stats.backup} refresh={dashboard} /></div>
       )}
       <div className="cards">
         {Object.entries(stats || {})
@@ -298,6 +347,7 @@ export function Panel({ Ticket }) {
                 "resources",
                 "sales",
                 "backup",
+                "today",
                 "site_payments",
                 "telegram_payments",
                 "referral",
@@ -331,7 +381,7 @@ export function Panel({ Ticket }) {
             </article>
           ))}
       </div>
-      <h2 className="admin-section-title">Данные сервиса</h2>
+      <h2 id="records" className="admin-section-title">Данные сервиса</h2>
       <div className="row admin-filters">
         <select
           aria-label="Раздел данных"

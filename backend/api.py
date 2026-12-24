@@ -42,6 +42,7 @@ from backend.referrals import referral_info, request_payout, statistics
 from backend.sales import (
     catalog,
     checkout,
+    gift_link,
     methods,
     owned,
     reconcile,
@@ -449,6 +450,7 @@ async def fund(b: Funding, d=D, u=U):
 
 
 class Buy(BaseModel):
+    gift: bool = False
     quote: str = Field("", max_length=40)
     tid: int
     method: str
@@ -467,7 +469,8 @@ async def status(ref: str, d=D, u=U):
     o = await one(d, orders, orders.c.uid == u.id, orders.c.ref == ref)
     require(o)
     return dict(
-        status=o.status,
+        gift_url=gift_link(o) if o.status == "gift" else None,
+        status="gift_sent" if o.snapshot.get("recipient") and o.status != "refunded" else o.status,
         amount=o.amount,
         currency=o.currency,
         name=o.snapshot.get("name", ""),
@@ -479,7 +482,9 @@ async def status(ref: str, d=D, u=U):
         else None,
         expires=o.expires,
         number=o.id,
-        issued=o.issued if o.status == "issued" else None,
+        issued=o.issued
+        if o.status == "issued" and not o.snapshot.get("gift")
+        else None,
         method=o.method,
         url=o.url
         if o.status == "pending"

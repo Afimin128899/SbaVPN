@@ -23,7 +23,7 @@ cleanup() {
 trap cleanup EXIT
 password=$(openssl rand -hex 24)
 cp .env.example .env
-sed -i "s/^DOMAIN=$/DOMAIN=ci.invalid/;s/^APP_ENV=production$/APP_ENV=test/;s/^APP_SECRET=$/APP_SECRET=$(openssl rand -hex 32)/;s/^BOT_TOKEN=$/BOT_TOKEN=12345:$(openssl rand -hex 22)/;s/^BOT_USERNAME=$/BOT_USERNAME=CiTestBot/;s/^POSTGRES_PASSWORD=$/POSTGRES_PASSWORD=$password/;s|postgres:5432/sba$|postgres:5432/sba_test|" .env
+sed -i "s/^DOMAIN=.*/DOMAIN=ci.invalid/;s/^APP_ENV=production$/APP_ENV=test/;s/^APP_SECRET=$/APP_SECRET=$(openssl rand -hex 32)/;s/^BOT_TOKEN=$/BOT_TOKEN=12345:$(openssl rand -hex 22)/;s/^BOT_USERNAME=$/BOT_USERNAME=CiTestBot/;s/^POSTGRES_PASSWORD=$/POSTGRES_PASSWORD=$password/;s|postgres:5432/sba$|postgres:5432/sba_test|" .env
 docker compose config --quiet
 docker compose build migrate website
 docker compose up -d --wait --wait-timeout 120 postgres redis

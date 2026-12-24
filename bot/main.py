@@ -50,20 +50,35 @@ from backend.core import (
 from backend.diagnostics import refresh_status
 from backend.funding import PACKS, credits, funding
 from backend.integrations.hexpartners import ProviderError
+from backend.metrics import PERIODS, overview
 from backend.referrals import referral_info, request_payout
 from backend.sales import (
     available_trial,
     catalog,
     checkout,
+    gift_link,
     methods,
     owned,
+    receive_gift,
     restore_subscriptions,
     rub_catalog,
     stars,
     trial_consumed,
     used_trials,
 )
-from backend.schema import admins, audit, orders, refs, roles, subs, tariffs, users
+from backend.schema import (
+    admins,
+    audit,
+    orders,
+    refs,
+    roles,
+    subs,
+    tariffs,
+    tickets,
+    topups,
+    users,
+)
+from backend.trial import CHANNEL_URL, TrialMembershipError
 from backend.wallet import display as wallet_amount
 from backend.wallet import summary
 from bot import admin_panel, icons, invites, presentation, rubles
@@ -87,6 +102,7 @@ commands = dict(
     balance="Баланс и оплата",
     fund="Пополнить баланс",
     buy="Купить подписку",
+    gift="Подарить подписку",
     trial="Пробный период",
     subscriptions="Подписки",
     help="Инструкция",
@@ -103,6 +119,7 @@ def mini(text, path):
 def menu():
     return [
         [B(text="Купить VPN", callback_data="buy", style="primary")],
+        [button("Подарить подписку", "gift")],
         [mini("Открыть приложение", "home")],
         [button("Мои подписки", "subscriptions"), button("Баланс и оплата", "balance")],
         [button("Промокод", "promo"), button("Пригласить друзей", "referral")],
@@ -156,7 +173,7 @@ async def page(d, u, key):
         w = await summary(d, u.id)
         home = menu()
         if await rubles.enabled(d):
-            home[2][1] = button("Пополнить баланс", "fund")
+            home[3][1] = button("Пополнить баланс", "fund")
             w["text"] = rubles.rub(w["kopecks"])
         units = await credits(d, u.id)
         if units:
@@ -178,7 +195,105 @@ async def page(d, u, key):
             ),
             home,
         )
-    if p == "trial":
+    if p == "gift":
+        title = "🎁 Подарить подписку"
+        text = "Выберите тариф. После оплаты пришлите другу одноразовую ссылку. Срок начнётся после активации."
+        offset = int(args[0]) if args and args[0].isdigit() and len(args[0]) < 9 else 0
+        gifts = await rows(
+            d,
+            select(orders)
+            .where(orders.c.uid == u.id, orders.c.status == "gift")
+            .order_by(orders.c.id.desc())
+            .offset(offset)
+            .limit(6),
+        )
+        for g in gifts[:5]:
+            row(
+                button(
+                    f"Ссылка №{g['id']} · {g['snapshot']['name'][:32]}",
+                    "order:" + g["ref"],
+                )
+            )
+        if len(gifts) > 5:
+            row(button("Ещё подарки", f"gift:{offset + 5}"))
+        if offset:
+            row(button("К новым подаркам", "gift"))
+        plans = [
+            t
+            for t in await catalog(d, "gift")
+            if not t["trial"] and t["prices"].get("stars")
+        ]
+        start = (
+            int(args[1])
+            if len(args) > 1 and args[1].isdigit() and len(args[1]) < 9
+            else 0
+        )
+        for t in plans[start : start + 8]:
+            row(
+                button(
+                    f"{t['name'][:25]} · {period(t['days'])} · {t['prices']['stars'] * (100 - t['discount']) // 100} ⭐",
+                    f"present:{t['id']}",
+                )
+            )
+        if start or start + 8 < len(plans):
+            row(
+                *(
+                    [button("← Тарифы", f"gift:{offset}:{max(start - 8, 0)}")]
+                    if start
+                    else []
+                ),
+                *(
+                    [button("Ещё тарифы →", f"gift:{offset}:{start + 8}")]
+                    if start + 8 < len(plans)
+                    else []
+                ),
+            )
+        if not plans:
+            text = "Сейчас нет тарифов для покупки в подарок через Stars."
+        p = "buy"
+    elif p in ("present", "sendgift"):
+        require(
+            len(args) == (1 if p == "present" else 2)
+            and args[0].isdigit()
+            and len(args[0]) < 10
+        )
+        tid = int(args[0])
+        v = await checkout(
+            d,
+            u.id,
+            tid,
+            "stars",
+            "mini",
+            preview=p == "present",
+            quote=args[1] if p == "sendgift" else None,
+            gift=True,
+        )
+        if p == "sendgift":
+            return await page(d, u, "order:" + v["ref"])
+        t = await one(d, tariffs, tariffs.c.id == tid)
+        title = "🎁 Проверьте подарок"
+        text = f"{t.name} · {period(t.days)}\n{details(t)}\n\nСсылку получит покупатель. Активировать её может один другой пользователь."
+        row(
+            button(
+                f"Оплатить подарок · {v['amount']} ⭐", f"sendgift:{tid}:{v['quote']}"
+            )
+        )
+        p, back = "plans", "gift"
+    elif p in ("receive", "claim"):
+        require(len(args) == 1)
+        name = await receive_gift(d, u, args[0], confirm=p == "claim")
+        title = "🎁 Вам подарили подписку"
+        text = name
+        if p == "receive":
+            text += (
+                "\n\nАктивировать подписку на этом аккаунте? Ссылка сработает один раз."
+            )
+            row(button("Активировать подарок", "claim:" + args[0]))
+        else:
+            text += "\n\nПодарок принят. Сообщим, когда подписка будет готова."
+            row(button("Мои подписки", "subscriptions"))
+        p = "success"
+    elif p == "trial":
         trial = await available_trial(d, u.id)
         if trial:
             return await page(d, u, f"plan:{trial.id}")
@@ -760,6 +875,12 @@ async def page(d, u, key):
                 preview=p == "plan",
                 quote=args[2] if p != "plan" else None,
             )
+        except TrialMembershipError as exc:
+            if exc.status_code == 403:
+                row(B(text="Подписаться на канал", url=CHANNEL_URL))
+            row(button("Проверить и активировать", key))
+            row(button("Главное меню", "menu"))
+            return "membership", escape(exc.detail), buttons
         except HTTPException as exc:
             if not code or "промокод" not in str(exc.detail).lower():
                 raise
@@ -850,6 +971,7 @@ async def page(d, u, key):
                     "issued": "Готово",
                     "paid": "Оплачено",
                     "pending": "К оплате",
+                    "gift": "Подарок",
                     "credited": "Зачислено",
                     "refunded": "Возврат",
                     "cancelled": "Отмена",
@@ -876,6 +998,22 @@ async def page(d, u, key):
     elif p == "order":
         o = await one(d, orders, orders.c.ref == args[0], orders.c.uid == u.id)
         require(o)
+        if o.status == "gift":
+            link = gift_link(o)
+            return (
+                "success",
+                f"<b>🎁 Подарок №{o.id} · {escape(o.snapshot['name'])}</b>\n\nПередайте ссылку лично получателю. Она действует один раз.\n\n{link}",
+                [
+                    [B(text="Скопировать ссылку", copy_text=CopyTextButton(text=link))],
+                    [button("Мои подарки", "gift"), button("Меню", "menu")],
+                ],
+            )
+        if o.snapshot.get("recipient") and o.status != "refunded":
+            return (
+                "success",
+                "🎁 Получатель принял подарок.",
+                [[button("Мои подарки", "gift"), button("Меню", "menu")]],
+            )
         if o.status == "issued" and o.issued:
             s = await owned(d, u.id, o.issued)
             if s.status == "active" and s.end > now():
@@ -1064,7 +1202,7 @@ async def render(m, u, key, editing):
             r"start (renew|packs|sub|diagnose|devices)_([1-9][0-9]{0,9})", key
         )
         open_plans = key == "start plans"
-        key = key.split()[0]
+        key = "receive:" + key[11:] if key.startswith("start gift_") else key.split()[0]
         if key in ("start", "menu") and not editing:
             from backend.activity import visit
 
@@ -1262,6 +1400,21 @@ async def pre(q: PreCheckoutQuery):
     await q.answer(ok=True)
 
 
+@dp.callback_query(F.data.startswith("report:"))
+async def report_click(q: CallbackQuery):
+    if (
+        not isinstance(q.message, Message)
+        or q.message.chat.type != "private"
+        or str(q.from_user.id) not in env("ADMIN_IDS", "").replace(" ", "").split(",")
+    ):
+        return await q.answer("Нет доступа")
+    days = 1 if q.data == "report:open" else next((k for k in PERIODS if q.data == f"report:{k}"), None)
+    if days is None:
+        return await q.answer("Неизвестный период")
+    await q.answer("Обновляю статистику")
+    await show_admin(q.message, q.from_user.id, days, editing=q.data != "report:open")
+
+
 @dp.callback_query()
 async def click(q: CallbackQuery):
     await q.answer()
@@ -1294,6 +1447,69 @@ async def bot_owner(d, m):
     )
 
 
+async def admin_dashboard(d, tg, days=1):
+    role = await d.scalar(
+        select(roles.c.role)
+        .select_from(users.join(admins).join(roles))
+        .where(users.c.tg == tg, ~users.c.blocked, admins.c.enabled)
+    )
+    if role not in ("owner", "support"):
+        return "Нет активной учётной записи администратора.", None
+    url = env("ADMIN_URL") or f"https://{env('DOMAIN')}/admin/"
+    summary = f"SbaVPN · Управление\n\nОткрытых обращений · {await count(d, tickets, ~tickets.c.closed)}"
+    links = [("Поддержка", "support_tickets")]
+    if role == "owner":
+        m = await overview(d, days)
+        summary = (
+            f"SbaVPN · {PERIODS[days]} · МСК\n"
+            f"Новых пользователей · {m['joined']}\n"
+            f"Пробников активировано · {m['activated']}\n"
+            f"Оплачено заказов · {m['purchases']} у {m['buyers']} покупателей\n"
+            f"Новых · {m['purchases'] - m['renewals'] - m['gifts']}  ·  Продлений · {m['renewals']}  ·  Подарков · {m['gifts']}\n"
+            f"Сумма оплат · {', '.join(m['revenue']) or '0'}\n\n"
+            f"Сейчас · {m['total_users']} пользователей\n"
+            f"Активных подписок · {m['regular'] + m['trials']} у {m['subscribers']} пользователей\n"
+            f"Без пробных · {m['regular']}  ·  Пробных · {m['trials']}\n"
+            f"Истекут за 24 ч · {m['ending']}  ·  Заморожено · {m['frozen']}\n"
+            f"Подарков к активации · {await count(d, orders, orders.c.status == 'gift')}\n"
+            f"Заявок СБП · {await count(d, topups, topups.c.status == 'pending')}  ·  Обращений · {await count(d, tickets, ~tickets.c.closed)}"
+        )
+        links += [
+            ("Заявки СБП", "sbp_requests"),
+            ("Пользователи", "users"),
+            ("Подписки", "subscriptions"),
+            ("Тарифы", "tariffs"),
+            ("Промокоды", "promo_codes"),
+            ("Заказы", "orders"),
+            ("Платежи", "payments"),
+            ("Способы оплаты", "payment_providers"),
+            ("Баланс", "wallet_entries"),
+            ("Рефералы", "referrals"),
+            ("Рассылки", "broadcasts"),
+            ("Пост в канал", "channel"),
+            ("Настройки", "settings"),
+            ("Баннеры", "assets"),
+            ("Администраторы", "admins"),
+            ("Журнал", "audit_logs"),
+            ("Задачи", "background_jobs"),
+            ("Резервные копии", "backup"),
+        ]
+    buttons = [B(text=label, url=url + "?section=" + key) for label, key in links]
+    if role == "owner":
+        buttons = [
+            B(
+                text=label,
+                callback_data=f"report:{period}",
+                style="primary" if period == days else None,
+            )
+            for period, label in PERIODS.items()
+        ] + buttons
+    return (
+        summary + "\n\nВыберите раздел. Для изменения настроек войдите в веб-панель.",
+        K(inline_keyboard=[buttons[i : i + 2] for i in range(0, len(buttons), 2)]),
+    )
+
+
 @dp.message(Command("admin"))
 async def admin_command(m: Message):
     async with db.begin() as d:
@@ -1302,6 +1518,24 @@ async def admin_command(m: Message):
             return
         user = await one(d, users, users.c.id == actor)
         await admin_panel.render(m, user, "adm:home", d)
+
+
+async def show_admin(m, tg, days=1, editing=False):
+    async with db.begin() as d:
+        text, markup = await admin_dashboard(d, tg, days)
+
+    async def send(rows, custom):
+        kb = K(inline_keyboard=rows) if rows else None
+        if editing:
+            try:
+                return await m.edit_text(text, reply_markup=kb)
+            except TelegramBadRequest as exc:
+                if "message is not modified" not in exc.message.lower():
+                    raise
+                return
+        return await m.answer(text, reply_markup=kb, protect_content=True)
+
+    await icons.with_icons(markup.inline_keyboard if markup else [], send)
 
 
 @dp.message(Command("version"))
@@ -1428,7 +1662,10 @@ async def main():
         if url.startswith("https://"):
             try:
                 current = await bot.get_chat_menu_button()
-                if not isinstance(current, MenuButtonWebApp):
+                if (
+                    not isinstance(current, MenuButtonWebApp)
+                    or current.web_app.url != url
+                ):
                     await bot.set_chat_menu_button(
                         menu_button=MenuButtonWebApp(
                             text="Открыть", web_app=WebAppInfo(url=url)

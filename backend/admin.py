@@ -5,6 +5,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import String, cast, delete, func, or_, select
 
+from backend.channel import router as channel_router
 from backend.core import (
     add,
     cache,
@@ -19,8 +20,9 @@ from backend.core import (
 )
 from backend.integrations.hexpartners import hexapi
 from backend.integrations.payments import currencies
+from backend.metrics import overview
 from backend.referrals import review_payout
-from backend.sales import checkout, credit, methods, subvalues
+from backend.sales import checkout, credit, methods, refresh_subscription
 from backend.schema import (
     admins,
     assets,
@@ -60,6 +62,7 @@ from .wallet import current_rate, review
 
 panel = APIRouter()
 panel.include_router(analytics_router)
+panel.include_router(channel_router)
 tables = [
     fund_rewards,
     topups,
@@ -249,6 +252,7 @@ async def stats(d=D, u=A):
         funding=await setting(d, "funding"),
         site_payments=await payment_status(d),
         telegram_payments=await telegram_payments(d),
+        today=await overview(d),
         pending_sbp=await count(d, topups, topups.c.status == "pending"),
         users=n,
         new24h=await count(d, users, users.c.created >= now() - 86400),
@@ -537,7 +541,7 @@ async def apply_action(op: str, b: Action, d, u):
         s = await one(d, subs, subs.c.id == i, lock=True)
         if op != "sync":
             await hexapi.change(s.remote, op)
-        await edit(d, subs, i, **subvalues(await hexapi.info(s.remote)))
+        await refresh_subscription(d, s)
     elif op == "broadcast":
         x = Cast(**v)
         require(

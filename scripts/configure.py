@@ -34,9 +34,16 @@ def configure():
         )
         return
     values = {}
-    values["DOMAIN"] = read(
-        "Домен без https://", r"(?:[a-zA-Z0-9][a-zA-Z0-9-]*\.)+[a-zA-Z]{2,}"
-    ).lower()
+    values["DOMAIN"] = (
+        read(
+            "Домен без схемы и порта [sbandsub.space]",
+            r"(?:[a-zA-Z0-9][a-zA-Z0-9-]*\.)+[a-zA-Z]{2,}",
+            optional=True,
+        ).lower()
+        or "sbandsub.space"
+    )
+    if values["DOMAIN"] == "bot.sbandsub.space":
+        values["DOMAIN"] = "sbandsub.space"
     values["ACME_EMAIL"] = read("Email для сертификата", r"[^\s@]+@[^\s@]+\.[^\s@]+")
     values["BOT_USERNAME"] = read("Имя бота без @", r"[A-Za-z0-9_]{5,32}")
     values["BOT_TOKEN"] = read("BotFather token", r"\d+:[A-Za-z0-9_-]+", secret=True)

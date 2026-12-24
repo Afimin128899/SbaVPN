@@ -993,7 +993,7 @@ async def test_silver_pack(monkeypatch):
     await icons.load_icons(bot)
     bot.create_new_sticker_set.assert_awaited_once()
     rows = icons.decorate(menu())
-    assert [len(r) for r in rows] == [1, 1, 2, 2, 2]
+    assert [len(r) for r in rows] == [1, 1, 1, 2, 2, 2]
     assert rows[0][0].style == "primary" and rows[0][0].icon_custom_emoji_id == "14"
     assert all(b.icon_custom_emoji_id for row in rows for b in row)
     assert icons.decorate(menu(), False)[0][0].text == "👑 Купить VPN"
@@ -1078,6 +1078,7 @@ async def test_screen_artwork():
 
     for key, prefix in dict(
         support="22",
+        membership="59",
         settings="24",
         promo="21",
         server="19",
@@ -1595,6 +1596,12 @@ async def test_storefront_term(monkeypatch):
 
 
 async def test_trial_card(monkeypatch):
+    from types import SimpleNamespace
+
+    from aiogram import Bot
+
+    check = AsyncMock(return_value=SimpleNamespace(status="member"))
+    monkeypatch.setattr(Bot, "get_chat_member", check)
     from sqlalchemy import literal, select
 
     from backend.api import profile
@@ -1778,6 +1785,14 @@ async def test_bot_category_catalog_and_return(monkeypatch):
 
 
 async def test_trial_only_publication_and_new_user(monkeypatch):
+    from types import SimpleNamespace
+
+    from aiogram import Bot
+
+    from bot import icons
+
+    check = AsyncMock(return_value=SimpleNamespace(status="left"))
+    monkeypatch.setattr(Bot, "get_chat_member", check)
     from scripts.tariffs import setup as publish
 
     monkeypatch.setenv("ADMIN_IDS", "1")
@@ -1819,7 +1834,28 @@ async def test_trial_only_publication_and_new_user(monkeypatch):
             and rows[0][0].text == "Активировать"
         )
         assert not await count(d, orders)
-        await page(d, fresh, rows[0][0].callback_data)
+        check.assert_not_awaited()
+        key = rows[0][0].callback_data
+        section, _, prompt = await page(d, fresh, key)
+        assert section == "membership"
+        monkeypatch.setattr(icons, "ids", {"check": "123", "card": "456"})
+        assert icons.decorate(prompt)[1][0].icon_custom_emoji_id == "123"
+        assert icons.decorate(prompt, False)[1][0].text == "✅ Проверить и активировать"
+        check.assert_awaited_once_with(
+            chat_id="@SbaVPNOfficial", user_id=fresh.tg, request_timeout=5
+        )
+        assert prompt[0][0].url == "https://t.me/SbaVPNOfficial"
+        assert prompt[1][0].callback_data == key
+        for channel in ("site", "mini"):
+            with pytest.raises(HTTPException) as exc:
+                await checkout(d, fresh.id, int(key.split(":")[1]), "free", channel)
+            assert exc.value.status_code == 403
+        check.side_effect = TimeoutError()
+        assert "Не удалось" in (await page(d, fresh, key))[1]
+        assert not await count(d, orders)
+        check.side_effect = None
+        check.return_value = SimpleNamespace(status="administrator")
+        await page(d, fresh, prompt[1][0].callback_data)
         _, _, home = await page(d, fresh, "menu")
         assert not any(b.callback_data == "trial" for row in home for b in row)
         assert "уже активировали" in (await page(d, fresh, "trial"))[1]
@@ -3971,3 +4007,212 @@ async def test_branded_link_recovers_after_device_removal_and_renewal(monkeypatc
         hidden = await public.get(url, headers=browser)
         assert hidden.status_code == 404 and "SbaVPN" not in hidden.text
         assert partner.await_count == 3
+
+
+async def test_gift_claim(monkeypatch):
+    import asyncio
+
+    from backend.sales import gift_token, receive_gift
+
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+        a = await register(d, 3, "A")
+        b = await register(d, 4, "B")
+        ordinary = await checkout(d, u.id, 1, "stars", "mini")
+        _, _, buttons = await page(d, u, "present:1")
+        await page(d, u, buttons[0][0].callback_data)
+        o = await one(d, orders, orders.c.ref != ordinary["ref"])
+        token = gift_token(o)
+        with pytest.raises(HTTPException):
+            await receive_gift(d, a, token, confirm=True)
+        for _ in range(2):
+            await stars(d, u.tg, o.ref, 100, "XTR", "gift")
+        for who, key in [(u, token), (b, token + "a")]:
+            with pytest.raises(HTTPException):
+                await receive_gift(d, who, key, confirm=True)
+        assert token in (await page(d, u, "order:" + o.ref))[1]
+        await page(d, a, "receive:" + token)
+        assert not await count(d, jobs, jobs.c.kind == "issue")
+
+    async def accept(user):
+        async with db.begin() as d:
+            try:
+                await page(d, user, "claim:" + token)
+                return user.id
+            except HTTPException:
+                return None
+
+    winners = [i for i in await asyncio.gather(accept(a), accept(b)) if i]
+    assert len(winners) == 1
+    async with db.begin() as d:
+        order = await one(d, orders, orders.c.id == o.id)
+        assert (
+            order.snapshot["vpn_request"]["body"]["external_user_id"]
+            == f"sba-{winners[0]}"
+        )
+        monkeypatch.setattr(
+            hexapi,
+            "issue",
+            AsyncMock(
+                return_value=dict(
+                    subscription_id="gift",
+                    subscription_url="https://example.invalid/gift",
+                    status="active",
+                    end_date="2031-02-01T00:00:00Z",
+                    devices=2,
+                    plan_uuid="plan",
+                    is_trial=False,
+                )
+            ),
+        )
+        await fulfill(d, order)
+        assert (await one(d, subs)).uid == winners[0]
+        assert token not in (await page(d, u, "order:" + o.ref))[1]
+        assert await count(d, jobs, jobs.c.kind == "issue") == 1
+
+
+async def test_wallet_gift(monkeypatch):
+    from backend.schema import wallet_entries
+    from backend.wallet import balance
+
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+        await add(d, providers, name="wallet", enabled=True)
+        await edit(d, tariffs, 1, prices={"wallet": 900})
+        await add(d, wallet_entries, uid=u.id, amount=1000, ref="test")
+        args = (d, u.id, 1, "wallet", "site")
+        preview = await checkout(*args, preview=True, gift=True)
+        with pytest.raises(HTTPException):
+            await checkout(*args, quote=preview["quote"])
+        for _ in range(2):
+            await checkout(*args, quote=preview["quote"], gift=True)
+        assert await balance(d, u.id) == 100
+        assert (await one(d, orders)).status == "gift"
+
+
+async def test_admin_menu(monkeypatch):
+    from backend.admin import resources
+    from bot.main import admin_dashboard
+
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+        assert (await admin_dashboard(d, u.tg))[1] is None
+        role = await add(d, roles, role="support")
+        await add(d, admins, uid=u.id, role_id=role, password="unused", otp="unused")
+        assert len((await admin_dashboard(d, u.tg))[1].inline_keyboard[0]) == 1
+        await edit(d, roles, role, role="owner")
+        _, markup = await admin_dashboard(d, u.tg)
+        from bot import icons
+
+        monkeypatch.setattr(
+            icons, "ids", {key: str(i + 1) for i, key in enumerate(icons.symbols)}
+        )
+        assert len(markup.inline_keyboard) == 12
+        for row in icons.decorate(markup.inline_keyboard):
+            for button in row:
+                assert button.icon_custom_emoji_id
+                if button.callback_data:
+                    assert button.callback_data in {
+                        "report:1",
+                        "report:7",
+                        "report:30",
+                        "report:0",
+                    }
+                    continue
+                assert button.url.split("=")[-1] in {*resources, "backup", "channel"}
+
+
+async def test_channel_post(monkeypatch):
+    from types import SimpleNamespace
+
+    from aiogram import Bot
+    from fastapi import Response
+
+    from backend.auth import session
+
+    send = AsyncMock(return_value=SimpleNamespace(message_id=48))
+    monkeypatch.setattr(Bot, "send_message", send)
+    async with db.begin() as d:
+        cookies = {}
+        for tg, role in enumerate(("owner", "support"), 1):
+            user = await register(d, tg, role)
+            rid = await add(d, roles, role=role)
+            await add(d, admins, uid=user.id, role_id=rid, password="x", otp="x")
+            response = Response()
+            await session(d, response, user.id, "admin")
+            cookies[role] = response.headers["set-cookie"].split(";")[0]
+    async with client("admin") as c:
+        await cache.set("icons:12345", json.dumps({"check": "999"}), ex=10)
+        data = dict(
+            body="Новости", button="Открыть", url="https://t.me/example", icon="check"
+        )
+        path = "/api/admin/channel/"
+        c.headers["cookie"] = cookies["owner"]
+        assert (
+            await c.post(path + "preview", json=dict(data, url="http://example.org"))
+        ).status_code == 400
+        draft = (await c.post(path + "preview", json=data)).json()
+        publish = path + "publish/" + draft["token"]
+        c.headers["cookie"] = cookies["support"]
+        assert (await c.post(publish)).status_code == 403
+        send.assert_not_awaited()
+        c.headers["cookie"] = cookies["owner"]
+        assert (await c.post(publish)).json()[
+            "link"
+        ] == "https://t.me/SbaVPNOfficial/48"
+        assert (await c.post(publish)).status_code == 409
+        send.assert_awaited_once()
+        args = send.await_args.kwargs
+        assert args["chat_id"] == "@SbaVPNOfficial" and args["text"] == data["body"]
+        button = args["reply_markup"].inline_keyboard[0][0]
+        assert button.icon_custom_emoji_id == "999"
+        assert (button.text, button.url) == (data["button"], data["url"])
+
+
+async def test_owner_metrics(monkeypatch):
+    from backend.metrics import overview
+    from backend.schema import events
+
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+        t = await add(d, tariffs, plan="trial", name="Пробный", trial=True)
+        for tid, end in [(1, now() + 3600), (t, now() + 86401), (t, now() - 1)]:
+            await add(
+                d,
+                subs,
+                uid=u.id,
+                tid=tid,
+                remote=str(uuid4()),
+                status="active",
+                end=end,
+            )
+        oid = await add(
+            d,
+            orders,
+            uid=u.id,
+            tid=t,
+            ref="trial",
+            method="free",
+            status="issued",
+            currency="FREE",
+            snapshot={"trial": True},
+        )
+        for _ in range(2):
+            await add(d, events, oid=oid, event="issued")
+        v = await checkout(d, u.id, 1, "stars", "mini")
+        await stars(d, u.tg, v["ref"], 100, "XTR", "charge")
+        stats = await overview(d)
+        assert (
+            stats["trials"]
+            == stats["regular"]
+            == stats["subscribers"]
+            == stats["ending"]
+            == 1
+        )
+        assert stats["activated"] == stats["purchases"] == stats["buyers"] == 1
+        assert stats["revenue"] == ["100 XTR"]
+        await d.execute(
+            events.update().where(events.c.oid == oid).values(created=now() - 86400)
+        )
+        assert not (await overview(d))["activated"]
+        assert (await overview(d, 7))["activated"] == 1

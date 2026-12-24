@@ -360,6 +360,14 @@ try {
         });
         return json({ id: 88 });
       }
+      if (path === "/api/admin/channel/preview")
+        return json({
+          ...route.request().postDataJSON(),
+          channel: "@SbaVPNOfficial",
+          token: "test",
+        });
+      if (path === "/api/admin/channel/publish/test")
+        return json({ link: "https://t.me/SbaVPNOfficial/48" });
       if (path === "/api/admin/site-prices") {
         const data = route.request().postDataJSON();
         assert.equal(data.markup, 30);
@@ -1108,6 +1116,10 @@ try {
   await button(/xRocket/).waitFor();
   await check("payments");
   assert.equal(await page.locator(".site-methods button").count(), 4);
+  const boxes = await page.locator(".site-methods button").evaluateAll(items => items.map(i => i.getBoundingClientRect()));
+  assert.equal(boxes[0].y, boxes[1].y);
+  assert.ok(boxes[1].x > boxes[0].x && boxes[2].y > boxes[0].y);
+  await page.getByRole("checkbox", { name: "Подарить подписку" }).check();
   assert.match(await button(/Crypto Pay/).innerText(), /1,14 USDT/);
   for (const [label, m] of [
     [/Рубли/, "wallet"],
@@ -1119,6 +1131,7 @@ try {
     await button("Рассчитать стоимость").click();
     await button("Оформить заказ").waitFor();
     assert.equal(orders.at(-1).method, m);
+    assert.equal(orders.at(-1).gift, true);
   }
   await page.goto("https://app.test/#profile");
   await page.locator(".wallet").waitFor();
@@ -1176,6 +1189,15 @@ try {
   await button("Включить рублёвые операции").click();
   await button("Отключить рублёвые операции").waitFor();
   assert.equal(rubEnabled, true);
+  await page.getByText(/Пост в канал/).click();
+  await page.getByLabel("Текст поста").fill("Новость");
+  await page.getByLabel("Текст кнопки").fill("Читать");
+  await page.getByLabel("Ссылка кнопки").fill("https://t.me/example");
+  await button("Предпросмотр поста").click();
+  await page.getByText("Читать ↗").waitFor();
+  page.once("dialog", (dialog) => dialog.accept());
+  await button("Опубликовать в канале").click();
+  await page.getByText(/Открыть опубликованный пост/).waitFor();
   await page.getByText(/Оплата на сайте/).click();
   assert.ok(
     await page.getByRole("checkbox", { name: /Lave Pay/ }).isDisabled(),
