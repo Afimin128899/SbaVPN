@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 import pytest_asyncio
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from backend.api import app
@@ -26,6 +26,9 @@ async def device_flow(monkeypatch):
     monkeypatch.setattr("backend.auth.db", engine)
     monkeypatch.setattr(cache, "incr", AsyncMock(return_value=2))
     monkeypatch.setattr(cache, "get", AsyncMock(return_value=None))
+    monkeypatch.setattr(cache, "delete", AsyncMock())
+    monkeypatch.setattr(cache, "eval", AsyncMock())
+    monkeypatch.setattr(cache, "set", AsyncMock())
     monkeypatch.setenv("DOMAIN", "test.local")
     monkeypatch.setenv("VPN_API_KEY", "sb_mock")
     monkeypatch.setenv("HEXPARTNERS_API_URL", "https://api.relayhub.surf")
@@ -40,6 +43,11 @@ async def device_flow(monkeypatch):
     partner = HexPartnersClient(httpx.MockTransport(upstream))
     monkeypatch.setattr(hexapi, "devices", partner.devices)
     monkeypatch.setattr(hexapi, "remove", partner.remove)
+
+    async def subscription(**kw):
+        async with engine.begin() as d:
+            await d.execute(update(subs).values(**kw))
+
     try:
         async with engine.begin() as d:
             await d.run_sync(md.create_all)
@@ -53,7 +61,7 @@ async def device_flow(monkeypatch):
                     digest=digest(token),
                     expires=now() + 300,
                 )
-            tid = await add(d, tariffs, name="Тариф", plan="test")
+            tid = await add(d, tariffs, name="Тариф", plan="test", days=30)
             sid = await add(
                 d, subs, uid=1, tid=tid, remote="mine", status="active", end=now() + 600
             )
@@ -71,13 +79,13 @@ async def device_flow(monkeypatch):
             base_url="https://test.local",
             headers={"Origin": "https://test.local", "X-Sba": "site"},
         ) as client:
-            yield client, expected, mirrored, f"/api/sub/{sid}"
+            yield client, expected, mirrored, f"/api/sub/{sid}", subscription
     finally:
         await engine.dispose()
 
 
 async def test_device_list_restricted_and_private(device_flow):
-    client, expected, mirrored, path = device_flow
+    client, expected, mirrored, path, _ = device_flow
     assert (await client.post(f"{path}/devices")).status_code == 401
     client.cookies.set("__Host-sbasite", OTHER_TOKEN)
     assert (await client.post(f"{path}/devices")).status_code == 404
@@ -127,7 +135,7 @@ async def test_device_list_restricted_and_private(device_flow):
 
 
 async def test_device_list_does_not_hide_provider_failure(device_flow):
-    client, expected, mirrored, path = device_flow
+    client, expected, mirrored, path, _ = device_flow
     client.cookies.set("__Host-sbasite", OWNER_TOKEN)
     for upstream, data, status in (
         (409, {"error_code": "unsupported_for_product", "error": "PRIVATE"}, 409),
@@ -144,7 +152,7 @@ async def test_device_list_does_not_hide_provider_failure(device_flow):
 
 
 async def test_device_removal_is_owner_only_and_refreshes_list(device_flow):
-    client, expected, mirrored, path = device_flow
+    client, expected, mirrored, path, _ = device_flow
     client.cookies.set("__Host-sbasite", OTHER_TOKEN)
     assert (await client.post(f"{path}/remove?device=8")).status_code == 404
     client.cookies.set("__Host-sbasite", OWNER_TOKEN)
@@ -159,3 +167,39 @@ async def test_device_removal_is_owner_only_and_refreshes_list(device_flow):
     assert not await mirrored()
     assert (await client.post(f"{path}/devices")).json() == []
     assert not expected
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        {"status": "expired"},
+        {"status": "frozen"},
+        {"status": "unknown"},
+        {"end": 0},
+        {"end": 1},
+    ],
+)
+async def test_device_management_requires_current_access(
+    device_flow, monkeypatch, state
+):
+    client, expected, mirrored, path, change = device_flow
+    client.cookies.set("__Host-sbasite", OWNER_TOKEN)
+    await change(**state, transition=True)
+    calls = AsyncMock(side_effect=AssertionError("must not reach supplier"))
+    for name in ("change", "devices", "remove"):
+        monkeypatch.setattr(hexapi, name, calls)
+    for action in ("devices", "remove?device=8", "invite", "confirm"):
+        reply = await client.post(f"{path}/{action}")
+        assert reply.status_code == 409, reply.text
+    calls.assert_not_awaited()
+    assert await mirrored() == [dict(remote=8, name="Старая запись")]
+
+
+async def test_transition_device_list_is_read_only(device_flow):
+    client, expected, mirrored, path, change = device_flow
+    client.cookies.set("__Host-sbasite", OWNER_TOKEN)
+    await change(transition=True)
+    expected.append(("", "GET", 200, {"devices": [{"id": 8, "name": "Устройство"}]}))
+    assert (await client.post(f"{path}/devices")).status_code == 200
+    assert (await client.post(f"{path}/remove?device=8")).status_code == 409
+    assert await mirrored() == [dict(remote=8, name="Устройство")]

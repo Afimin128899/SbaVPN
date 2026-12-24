@@ -18,7 +18,7 @@ ids = {}
 
 async def load_icons(bot, owner=None):
     username = (await bot.me()).username
-    name = "SbaSilver_by_" + username
+    name = "SbaGraphite_by_" + username
     try:
         pack = await bot.get_sticker_set(name)
     except TelegramBadRequest as exc:
@@ -35,7 +35,7 @@ async def load_icons(bot, owner=None):
         await bot.create_new_sticker_set(
             user_id=owner,
             name=name,
-            title="SbaVPN · Silver",
+            title="SbaVPN · Graphite",
             sticker_type="custom_emoji",
             stickers=[
                 InputSticker(
@@ -101,6 +101,9 @@ actions = dict(
     refstats="signal",
     reflist="profile",
     devices="devices",
+    subqr="layers",
+    diagnose="signal",
+    guide="devices",
     unlink="cross",
     unlinkyes="check",
     profile="profile",
@@ -122,7 +125,12 @@ actions = dict(
     clear="cross",
 )
 apps = dict(
-    home="logo", plans="layers", connect="devices", support="support", history="card"
+    home="logo",
+    plans="layers",
+    connect="devices",
+    support="support",
+    history="card",
+    fund="wallet",
 )
 
 
@@ -138,6 +146,8 @@ def decorate(rows, custom=True):
             key = (
                 "card"
                 if b.text.startswith("Оплатить")
+                else "devices"
+                if b.text.startswith("Установить")
                 else "signal"
                 if b.text in ("Подключиться", "Страница подключения · QR")
                 else "bell"
@@ -159,7 +169,9 @@ def decorate(rows, custom=True):
         custom_id = b.icon_custom_emoji_id or ids.get(key)
         if custom and custom_id:
             return b.model_copy(update={"icon_custom_emoji_id": custom_id})
-        return b.model_copy(update={"icon_custom_emoji_id": None, "text": symbols[key] + " " + b.text})
+        return b.model_copy(
+            update={"icon_custom_emoji_id": None, "text": symbols[key] + " " + b.text}
+        )
 
     return [[icon(b) for b in row] for row in rows]
 
@@ -171,13 +183,15 @@ def glyph(key):
     return symbol
 
 
-async def with_icons(rows, send, *, caption=''):
+async def with_icons(rows, send, *, caption=""):
     """Retry only rejected requests, never ambiguous network failures."""
     try:
         return await send(decorate(rows), True)
     except TelegramBadRequest:
-        if not ids and "<tg-emoji" not in caption and not any(
-            b.icon_custom_emoji_id for row in rows for b in row
+        if (
+            not ids
+            and "<tg-emoji" not in caption
+            and not any(b.icon_custom_emoji_id for row in rows for b in row)
         ):
             raise
         return await send(decorate(rows, False), False)

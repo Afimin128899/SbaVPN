@@ -5,10 +5,11 @@ from datetime import UTC, date, datetime, time
 from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal, InvalidOperation
 
 from redis.exceptions import RedisError
-from sqlalchemy import text
+from sqlalchemy import func, select, text
 
 from .core import cache, now, require
 from .integrations.hexpartners import sandbox
+from .schema import users
 
 DAY = 86400
 TODAY = "UTC"
@@ -247,6 +248,58 @@ async def provider_forecast(d, ts):
     return output
 
 
+def apply_row(out, row, fx):
+    if row.metric == "revenue":
+        out["revenue"][row.dim] = sales_metrics(row, fx)
+    elif row.metric == "topups":
+        out["topups"][row.dim] = dict(count=row.n, amount_kopecks=int(row.amount))
+    else:
+        out[row.metric] = int(row.amount) if row.dim == "RUB" else row.n
+
+
+def csv_export(data):
+    import csv
+    from io import StringIO
+
+    out = StringIO()
+    out.write("\ufeff")
+    writer = csv.writer(out, delimiter=";")
+    writer.writerow(
+        [
+            "Дата (UTC)",
+            "Новые аккаунты",
+            "Уникальные со входом",
+            "Пробники",
+            "Купили после пробника",
+            "Покупки",
+            "Продления",
+            "Выручка RUB, ₽",
+            "Продаж RUB",
+            "Пополнений, шт",
+            "Пополнено, ₽",
+        ]
+    )
+    for day in data.get("series", []):
+        revenue = (day.get("revenue") or {}).get("RUB") or {}
+        topups = day.get("topups") or {}
+        writer.writerow(
+            [
+                day["date"],
+                day.get("registrations", 0),
+                day.get("visitors", 0),
+                day.get("trials", 0),
+                day.get("converted", 0),
+                day.get("purchases", 0),
+                day.get("renewals", 0),
+                f"{int(revenue.get('gross_minor') or 0) / 100:.2f}",
+                int(revenue.get("sales") or 0),
+                sum(int(item.get("count") or 0) for item in topups.values()),
+                f"{sum(int(item.get('amount_kopecks') or 0) for item in topups.values()) / 100:.2f}",
+            ]
+        )
+    return out.getvalue()
+
+
 async def report(d, days=30, start=None, end=None):
     ts = now()
     since, until = bounds(days, start, end, ts)
@@ -255,18 +308,20 @@ async def report(d, days=30, start=None, end=None):
     total = blank()
     for row in await d.execute(text(ANALYTICS), dict(since=since, until=until)):
         out = total if row.day is None else by_day[row.day]
-        if row.metric == "revenue":
-            out["revenue"][row.dim] = sales_metrics(row, fx)
-        elif row.metric == "topups":
-            out["topups"][row.dim] = dict(count=row.n, amount_kopecks=int(row.amount))
-        else:
-            out[row.metric] = int(row.amount) if row.dim == "RUB" else row.n
+        apply_row(out, row, fx)
+    previous = blank()
+    span = until - since
+    for row in await d.execute(text(ANALYTICS), dict(since=since - span, until=since)):
+        if row.day is None:
+            apply_row(previous, row, fx)
     return dict(
+        registered_users=await d.scalar(select(func.count()).select_from(users)),
         from_date=datetime.fromtimestamp(since, UTC).date(),
         to_date=datetime.fromtimestamp(until - 1, UTC).date(),
         timezone=TODAY,
         fx=fx,
         total=total,
+        previous_total=previous,
         series=[
             dict(date=datetime.fromtimestamp(day * DAY, UTC).date(), **value)
             for day, value in by_day.items()

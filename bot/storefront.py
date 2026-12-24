@@ -1,12 +1,12 @@
-from datetime import UTC, datetime
 from decimal import Decimal
 from html import escape
 
 from aiogram.types import CopyTextButton, WebAppInfo
 from aiogram.types import InlineKeyboardButton as B
 
-from backend.connect import connect_url
-from backend.core import env, now, reveal
+from backend.access import access_open, deadline, renewable
+from backend.connect import profile_links
+from backend.core import env, now
 
 
 def period(days):
@@ -210,6 +210,22 @@ def shop(plans, days=None, *, category=None):
     )
 
 
+def link_buttons(sid, link, *, include_guide=True, allow_qr=True):
+    if not link:
+        return []
+    rows = []
+    controls = []
+    if len(link) <= 256:
+        rows.append([B(text="Скопировать ссылку", copy_text=CopyTextButton(text=link))])
+    if allow_qr and len(link.encode()) <= 1024:
+        controls.append(B(text="Мой QR-код", callback_data=f"subqr:{sid}"))
+    if include_guide:
+        controls.append(B(text="Инструкция", callback_data=f"guide:{sid}"))
+    if controls:
+        rows.append(controls)
+    return rows
+
+
 def activation(s, t, renew, *, allow_traffic=False):
     title = (
         "Подписка продлена"
@@ -218,18 +234,15 @@ def activation(s, t, renew, *, allow_traffic=False):
         if t.trial
         else "Подписка активирована"
     )
-    until = (
-        datetime.fromtimestamp(s.end, UTC).strftime("%d.%m.%Y %H:%M UTC")
-        if t.days
-        else "Бессрочно"
-    )
+    until = deadline(s.end) if t.days else "Бессрочно"
     rows = []
+    active = access_open(s.status, s.end, now())
     lead = "Откройте раздел устройств для настройки подключения."
     if s.transition:
         lead = "Для перехода обновите профиль по прежней ссылке в VPN-приложении. Затем нажмите «Подключить VPN», чтобы проверить переход."
-    elif s.link and s.status == "active" and s.end > now():
+    elif s.link and active:
         lead = "Выберите Happ, INCY или v2RayTun на экране подключения. Там же вы увидите привязанные устройства."
-    if s.transition or (s.link and s.status == "active" and s.end > now()):
+    if active and (s.transition or s.link):
         rows.append(
             [
                 B(
@@ -241,30 +254,21 @@ def activation(s, t, renew, *, allow_traffic=False):
                 )
             ]
         )
-    if s.link and s.status == "active" and s.end > now():
-        branded = connect_url(s.id, s.link)
-        link = branded or reveal(s.link)
-        if len(link) <= 256:
-            rows.append(
-                [B(text="Скопировать ссылку", copy_text=CopyTextButton(text=link))]
-            )
+    if s.link and active:
+        link, branded = profile_links(s.id, s.link)
+        rows.extend(link_buttons(s.id, link))
         if branded:
             rows.append([B(text="Страница подключения · QR", url=branded)])
-    if s.status == "active" and not s.transition and s.end > now():
+    if active and not s.transition:
         rows.append([B(text="Устройства", callback_data=f"devices:{s.id}")])
     if t.trial:
         rows.append([B(text="Выбрать тариф", callback_data="buy")])
     elif not s.transition:
-        if t.days:
+        if renewable(s.status, s.end, t, s.transition):
             rows.append(
                 [B(text="Продлить подписку", callback_data=f"plan:{s.tid}:{s.id}")]
             )
-        if (
-            allow_traffic
-            and (s.traffic_cap or t.traffic)
-            and s.status == "active"
-            and s.end > now()
-        ):
+        if allow_traffic and (s.traffic_cap or t.traffic) and active:
             rows.append(
                 [B(text="Докупить ГБ · Белые списки", callback_data=f"packs:{s.id}")]
             )

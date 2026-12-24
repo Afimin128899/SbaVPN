@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { ArrowRight, ChevronLeft, ChevronRight } from "lucide-react";
-import { dt, money, tg } from "./shared";
+import { dt, money, tg, deadline } from "./shared";
 
 export type Plan = {
   id: number;
@@ -23,11 +23,14 @@ type Access = Pick<
   end: number;
   used: number;
   transition: boolean;
+  link?: string;
+  access_notice?: string;
 };
 
 type Account = {
   user: { name: string; tg: number; bonus: number; created: number };
   wallet: { kopecks: number };
+  can_pay?: boolean;
   invited: number;
   subscriptions: Access[];
   used_trials?: number[];
@@ -35,6 +38,17 @@ type Account = {
 
 const silver: Record<string, string> = {
   home: "33_home",
+  server: "37_server",
+  fund: "39_wallet",
+  login: "35_profile",
+  contacts: "42_support",
+  privacy: "46_key",
+  terms: "30_layers",
+  refund: "34_arrows",
+  about: "28_logo",
+  faq: "42_support",
+  success: "43_check",
+  error: "44_cross",
   subscriptions: "46_key",
   connect: "31_signal",
   profile: "35_profile",
@@ -52,11 +66,32 @@ const silver: Record<string, string> = {
   clock: "45_clock",
   devices: "47_devices",
 };
+export const Artwork = React.createContext<Record<string, string>>({});
+export function Cover({ page, title }: { page: string; title: string }) {
+  const images = React.useContext(Artwork);
+  return (
+    <div
+      className="screen-cover"
+      style={{
+        backgroundImage:
+          'linear-gradient(95deg,#111e,#0004),url("/assets/' +
+          (images.wave || "50_wave.png") +
+          '")',
+      }}
+    >
+      <strong>{title}</strong>
+      <Silver name={page} />
+    </div>
+  );
+}
 export function Silver({ name }: { name: string }) {
+  const images = React.useContext(Artwork);
+  const asset = silver[name] || silver.about;
+  const file = images["icon_" + asset.slice(3)] || asset + ".png";
   return (
     <img
       className="silverIcon"
-      src={"/assets/" + silver[name] + ".png"}
+      src={"/assets/" + file + "?v=graphite"}
       alt=""
       width={32}
       height={32}
@@ -133,7 +168,9 @@ export function MiniFrame({
     if (page === "home") stack.length = 0;
     else if (existing !== -1) stack.splice(existing);
     // A completed checkout must never be reached via Back from a payment.
-    if (page === "order" && stack.at(-1) === "buy") stack.pop();
+    if (page === "order") {
+      while (["buy", "fund", "order"].includes(stack.at(-1))) stack.pop();
+    }
     stack.push(page);
   }, [page]);
 
@@ -165,11 +202,12 @@ export function MiniFrame({
               </button>
               <button
                 className="mini-funds"
-                onClick={() => go("profile")}
-                aria-label="Баланс в профиле"
+                onClick={() => go("fund")}
+                aria-label="Пополнить баланс"
               >
                 <Silver name="wallet" />
-                {(me.wallet.kopecks / 100).toLocaleString("ru")} ₽
+                {(me.wallet.kopecks / 100).toLocaleString("ru")} ₽{" "}
+                <span aria-hidden="true">+</span>
               </button>
             </>
           ) : (
@@ -199,13 +237,15 @@ export function MiniFrame({
           )}
         </div>
         <div key={page} className="enter mini-page">
-          {banner && (
+          {banner ? (
             <img
               className="mini-banner"
               alt=""
               src={banner}
               fetchPriority="high"
             />
+          ) : (
+            <Cover page={page} title={title} />
           )}
           {children}
         </div>
@@ -245,12 +285,14 @@ function Shortcuts({ items }: { items: [string, string][] }) {
 
 export function MiniHome({
   active,
+  now,
   me,
   plans,
   pick,
   connect,
 }: {
   active: Access[];
+  now: number;
   me: Account;
   plans: Plan[];
   pick: PickPlan;
@@ -284,18 +326,13 @@ export function MiniHome({
               </div>
             )}
             <h2>{current.name}</h2>
-            <div className="account-strip">
-              <Silver name="wallet" />
-              <a href="#profile">
-                Баланс · {(me.wallet.kopecks / 100).toLocaleString("ru")} ₽
-              </a>
-              <ChevronRight />
-            </div>
             <div className="mini-stats">
               <div>
                 <span>Срок действия</span>
                 <strong>
-                  {current.days ? "до " + dt(current.end) : "Навсегда"}
+                  {current.days
+                    ? deadline(current.end).split(",")[0]
+                    : "Навсегда"}
                 </strong>
               </div>
               <div>
@@ -317,24 +354,32 @@ export function MiniHome({
                 <span>
                   Осталось{" "}
                   {daysText(
-                    Math.max(
-                      0,
-                      Math.ceil((current.end - Date.now() / 1000) / 86400),
-                    ),
+                    Math.max(0, Math.ceil((current.end - now) / 86400)),
                   )}
                 </span>
                 <progress
                   aria-label="Оставшийся срок"
                   max={Math.max(1, current.end - current.created)}
-                  value={Math.max(0, current.end - Date.now() / 1000)}
+                  value={Math.max(0, current.end - now)}
                 />
               </div>
             )}
-            <button className="primary" onClick={() => connect(current.id)}>
-              <Silver name="connect" />
-              {current.transition ? "Завершить переход" : "Подключить VPN"}
-              <ArrowRight />
-            </button>
+            {current.access_notice && (
+              <div className="access-notice" role="status">
+                {current.access_notice}
+              </div>
+            )}
+            {current.transition || current.link ? (
+              <button className="primary" onClick={() => connect(current.id)}>
+                <Silver name="connect" />
+                {current.transition ? "Завершить переход" : "Подключить VPN"}
+                <ArrowRight />
+              </button>
+            ) : (
+              <a className="primary" href="#subscriptions">
+                Проверить подписку <ArrowRight />
+              </a>
+            )}
           </>
         ) : (
           <>
@@ -392,6 +437,12 @@ export function MiniHome({
           </a>
         )}
       </section>
+      <a className="fund-quick" href="#fund">
+        <Silver name="wallet" />
+        <span>Пополнить баланс</span>
+        <b>{(me.wallet.kopecks / 100).toLocaleString("ru")} ₽</b>
+        <ChevronRight />
+      </a>
       <div className="mini-shortcuts">
         <a href="#promo">
           <Silver name="promo" />
@@ -422,7 +473,9 @@ export function MiniPlans({
   change,
   category,
   showAll,
+  starRate,
 }: {
+  starRate?: number;
   plans: Plan[];
   pick: PickPlan;
   selected: number | null;
@@ -430,6 +483,12 @@ export function MiniPlans({
   showAll: () => void;
   change: (n: number) => void;
 }) {
+  const displayPrice = (t: Plan, amount = price(t)) =>
+    t.prices.wallet
+      ? money(amount, "RUB")
+      : starRate
+        ? "≈ " + money(amount * starRate, "RUB")
+        : money(amount, "XTR");
   const paid = plans.filter((t) => !t.trial);
   const trials = plans.filter((t) => t.trial);
   const focus = paid.find((t) => t.days > 0 && t.id === category);
@@ -478,9 +537,7 @@ export function MiniPlans({
                 {t.traffic > 0 && " · " + trafficText(t.traffic)}
               </span>
             </span>
-            <span className="mini-price">
-              {money(price(t), t.prices.wallet ? "RUB" : "XTR")}
-            </span>
+            <span className="mini-price">{displayPrice(t)}</span>
             <ChevronRight />
           </button>
         ))}
@@ -565,13 +622,10 @@ export function MiniPlans({
                 <span className="mini-price">
                   {t.discount > 0 && (
                     <del>
-                      {money(
-                        t.prices.wallet || t.prices.stars,
-                        t.prices.wallet ? "RUB" : "XTR",
-                      )}
+                      {displayPrice(t, t.prices.wallet || t.prices.stars)}
                     </del>
                   )}
-                  {money(price(t), t.prices.wallet ? "RUB" : "XTR")}
+                  {displayPrice(t)}
                 </span>
                 <ChevronRight />
               </button>
@@ -616,7 +670,9 @@ export function MiniPlans({
 }
 
 export function MiniCheckout({
-  insufficient,
+  balance,
+  canPay,
+  fund,
   choice,
   quote,
   code,
@@ -624,12 +680,22 @@ export function MiniCheckout({
   sending,
 }: {
   choice: Plan & { renew?: number };
-  insufficient?: boolean;
-  quote?: { amount: number; currency: string; extra: number };
+  balance: number;
+  canPay: boolean;
+  fund: () => void;
+  quote?: {
+    amount: number;
+    currency: string;
+    extra: number;
+    intent?: string;
+    rub?: number;
+  };
   code: string;
   setCode: (v: string) => void;
   sending: boolean;
 }) {
+  const wallet = !!choice.prices.wallet && !choice.trial;
+  const insufficient = wallet && (quote?.intent || quote?.amount > balance);
   return (
     <>
       <div className="mini-item">
@@ -669,9 +735,15 @@ export function MiniCheckout({
             </dd>
           </div>
         )}
+        {wallet && (
+          <div>
+            <dt>На балансе</dt>
+            <dd>{balance ? money(balance, "RUB") : "0 ₽"}</dd>
+          </div>
+        )}
         {quote?.extra > 0 && (
           <div>
-            <dt>Бонус</dt>
+            <dt>Дополнительные дни</dt>
             <dd>+{daysText(quote.extra)}</dd>
           </div>
         )}
@@ -697,18 +769,44 @@ export function MiniCheckout({
             : money(price(choice), choice.prices.wallet ? "RUB" : "XTR")}
         </strong>
       </div>
-      <button className="primary" disabled={sending || insufficient}>
-        {sending
-          ? "Подождите…"
-          : !quote
-            ? !choice.trial && code.trim()
-              ? "Применить промокод"
-              : "Проверить заказ"
-            : quote.amount
-              ? "Оформить заказ"
-              : "Активировать"}
-        <ArrowRight />
-      </button>
+      {wallet && !canPay ? (
+        <p role="status">Покупка с рублёвого баланса в Mini App отключена.</p>
+      ) : insufficient ? (
+        <button
+          className="primary"
+          type="button"
+          disabled={sending}
+          onClick={fund}
+        >
+          {quote.intent
+            ? "Пополнить на " + quote.rub + " ₽ и купить"
+            : "Пополнить баланс"}
+          <ArrowRight />
+        </button>
+      ) : (
+        <button className="primary" disabled={sending}>
+          {sending
+            ? "Подождите…"
+            : !quote
+              ? !choice.trial && code.trim()
+                ? "Применить промокод"
+                : "Проверить заказ"
+              : quote.amount
+                ? "Оформить заказ"
+                : "Активировать"}
+          <ArrowRight />
+        </button>
+      )}
+      {wallet && (
+        <button
+          type="button"
+          onClick={() => {
+            location.hash = "plans";
+          }}
+        >
+          Вернуться к тарифам
+        </button>
+      )}
       <a className="mini-foot-link" href="#terms">
         Условия использования
         <ChevronRight />
@@ -755,7 +853,6 @@ export function MiniProfile({
           ["support", "Поддержка"],
         ]}
       />
-      <p className="mini-note">Бонусы · {me.user.bonus}</p>
     </>
   );
 }

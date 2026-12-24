@@ -232,7 +232,10 @@ class HexPartnersClient:
         return await self.call("balance")
 
     async def info(self, sid):
-        return (await self.call("subscriptions/" + sid))["subscription"]
+        sub = (await self.call("subscriptions/" + sid)).get("subscription")
+        if not isinstance(sub, dict) or sub.get("subscription_id") != sid:
+            raise ProviderError("invalid_response")
+        return sub
 
     async def operation(self, ref):
         return await self.call("operations/" + ref)
@@ -272,8 +275,9 @@ class HexPartnersClient:
         )
 
     async def devices(self, sid):
-        items = (await self.call(f"subscriptions/{sid}/devices")).get("devices")
-        if not isinstance(items, list):
+        response = await self.call(f"subscriptions/{sid}/devices")
+        items = response.get("devices")
+        if response.get("subscription_id", sid) != sid or not isinstance(items, list):
             raise ProviderError("invalid_response")
         return items
 

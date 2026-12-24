@@ -1655,9 +1655,11 @@ async def test_trial_card(monkeypatch):
         )
         assert rows[0][0].web_app.url == env("MINI_APP_URL") + "?page=connect&sid=1"
         assert rows[1][0].copy_text.text == "https://example.invalid/s"
-        assert rows[2][0].callback_data == "devices:1"
-        assert rows[3][0].callback_data == "buy"
-        assert rows[4][0].callback_data == "subscriptions"
+        assert [b.callback_data for b in rows[2]] == ["subqr:1", "guide:1"]
+        assert rows[3][0].callback_data == "devices:1"
+        assert rows[4][0].callback_data == "buy"
+        assert rows[5][0].callback_data == "subscriptions"
+        assert not any((b.callback_data or "").startswith(("plan:", "packs:")) for row in rows for b in row)
         monkeypatch.setenv("SUBSCRIPTION_CONNECT_PAGE", "1")
         monkeypatch.setenv("SUBSCRIPTION_PUBLIC_ORIGIN", "https://vpn.test")
         monkeypatch.setenv("SUBSCRIPTION_UPSTREAM_HOSTS", "example.invalid")
@@ -1692,6 +1694,9 @@ async def test_mini_links_keep_silver_icons_and_catalog(monkeypatch):
             end=now() + 3600,
             devices=2,
         )
+        _, _, rows = await page(d, u, "sub:1")
+        assert not any(b.web_app or b.copy_text for row in rows for b in row)
+        await edit(d, subs, 1, link=seal("https://provider.invalid/sub/fixture"))
         _, _, rows = await page(d, u, "sub:1")
         button = next(b for row in icons.decorate(rows) for b in row if b.web_app)
         assert button.web_app.url.endswith("?page=connect&sid=1")
@@ -2762,7 +2767,7 @@ async def test_payment_setup_selected(monkeypatch, capsys):
                 amount_target(await cache.getdel("input:2"), "77", 10) == method + ":77"
             )
         assert all(
-            label in info for label in ("СБП через администратора", "xRocket", "@send")
+            label in info for label in ("СБП, вручную", "xRocket", "@send")
         )
         buttons = (await page(d, u, "sum:10"))[2]
         for key in ("sbprub", "fx", "fu"):
@@ -3275,6 +3280,10 @@ async def test_mini_stars_finishes_specific_order_once(monkeypatch):
             await c.post("/api/order?preview=true", json={"tid": 1, "method": "wallet"})
         ).json()
         assert offer["rub"] == 10 and offer["amount"] == 13000
+        for rub in (9,100000):
+            response = await c.post("/api/funding",json=dict(method="stars",rub=rub))
+            assert response.status_code in (400,422)
+        assert (await c.post("/api/funding",json=dict(method="stars",rub=99999))).status_code == 200
         body = {"method": "stars", "intent": offer["intent"], "rub": 11}
         wrong = (await c.post("/api/funding", json=body)).json()
         assert (
@@ -3307,6 +3316,11 @@ async def test_mini_stars_finishes_specific_order_once(monkeypatch):
     async with client("mini") as c:
         assert (await c.post("/api/login", json={"data": signed()})).status_code == 200
         assert (await c.post("/api/funding", json=body)).json() == invoice
+        result = (await c.get("/api/order/" + invoice["ref"])).json()
+        assert result["status"] == "credited" and result["deposit"] == 1040
+        assert result["purchase"]["status"] == "paid"
+        assert result["purchase"]["ref"] != invoice["ref"]
+        assert result["url"] == ""
 
 
 async def test_site_wallet_renewal_quote_and_concurrent_confirmation(monkeypatch):
@@ -3448,3 +3462,512 @@ async def test_auto_renew_handles_outage_and_stale_consent(monkeypatch, scenario
         assert await count(d, payments) == int(scenario == "catchup")
         if scenario == "already_renewed":
             assert await one(d, jobs, jobs.c.key == "renew-sync:" + j.key)
+
+
+@pytest.mark.parametrize("method", ["crypto", "sbp_link"])
+async def test_mini_payment_request_and_private_status(monkeypatch, method):
+    from backend.automatic import execute
+    from backend.wallet import balance, issue_invoice, request_topup, review
+
+    async with db.begin() as d:
+        other = await chat_payments(d, monkeypatch)
+        role = await add(d, roles, role="owner")
+        await add(d, admins, uid=1, role_id=role, password="x", otp="x")
+        u = await register(d, 123, "Mini fixture")
+        private = await request_topup(d, other.id, 1000, method)
+    async with client("mini") as c:
+        assert (await c.post("/api/login", json={"data": signed()})).status_code == 200
+        details = (await c.get("/api/me")).json()
+        assert (
+            details["can_pay"] and details["manual_crypto"] and details["sbp_enabled"]
+        )
+        assert {"stars", "lave", "usdt", "xrocket", "ton"} <= set(details["funding"])
+        assert details["wallet"]["minimum"] == 10
+        assert (await c.get(f"/api/topups/{private}")).status_code == 404
+        assert (
+            await c.post("/api/topups", json={"amount": 999, "method": method})
+        ).status_code == 400
+        assert (
+            await c.post("/api/topups", json={"amount": 1000, "method": "wallet"})
+        ).status_code == 422
+        offer = (
+            await c.post("/api/order?preview=true", json={"tid": 1, "method": "wallet"})
+        ).json()
+        body = dict(intent=offer["intent"], amount=offer["rub"] * 100, method=method)
+        response = (await c.post("/api/topups", json=body)).json()
+        assert (await c.post("/api/topups", json=body)).json() == response
+        rid = response["id"]
+        path = f"/api/topups/{rid}"
+        assert not (await c.get(path)).json()["url"]
+        async with db.begin() as d:
+            await issue_invoice(d, 1, rid, "https://payments.invalid/private")
+            assert await balance(d, u.id) == 0
+        waiting = (await c.get(path)).json()
+        assert (
+            waiting["status"] == "pending"
+            and waiting["url"] == "https://payments.invalid/private"
+        )
+        assert "ref" not in waiting and not waiting["purchase"]
+        async with db.begin() as d:
+            await review(d, 1, rid, True, "fixture-001", "")
+            assert await balance(d, u.id) == 13000
+        result = (await c.get(path)).json()
+        assert (
+            result["status"] == "approved"
+            and result["url"] == ""
+            and result["purchase"] == {"status": "queued"}
+        )
+        async with db.begin() as d:
+            j = await one(d, jobs, jobs.c.kind == "finish_purchase")
+            await execute(d, j)
+            await execute(d, j)
+            assert await balance(d, u.id) == 0
+        done = (await c.get(path)).json()["purchase"]
+        assert done["status"] == "paid" and done["ref"]
+        assert (await c.get("/api/order/" + done["ref"])).json()["method"] == "wallet"
+
+
+async def test_mini_payment_off_and_preferences(monkeypatch):
+    async with db.begin() as d:
+        await chat_payments(d, monkeypatch)
+        cfg = await one(d, settings, settings.c.key == "rub_catalog")
+        await edit(d, settings, cfg.id, value={**cfg.value, "bot": False})
+    async with client("mini") as c:
+        assert (await c.post("/api/login", json={"data": signed()})).status_code == 200
+        p = (await c.get("/api/me")).json()
+        assert not p["can_pay"] and not p["funding"]
+        assert (await c.post("/api/topups", json={"amount": 1000})).status_code == 403
+        assert (
+            await c.post("/api/funding", json={"method": "stars", "rub": 10})
+        ).status_code == 403
+        assert (
+            await c.post("/api/preferences?access_alerts=false", json={})
+        ).status_code == 200
+        user = (await c.get("/api/me")).json()["user"]
+        assert (
+            user["alerts"]
+            and not user["access_alerts"]
+            and user["traffic_alerts"]
+            and not user["marketing"]
+        )
+        assert (
+            await c.post("/api/preferences?blocked=false", json={})
+        ).status_code == 400
+
+
+async def test_bot_private_qr_is_same_link_edited_in_place(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from backend.connect import profile_links
+    from bot import invites
+    from bot.main import render
+
+    monkeypatch.setenv("SBA_LINKS_SERVICE", "1")
+    monkeypatch.setenv("SUBSCRIPTION_PUBLIC_ORIGIN", "https://connect.example.invalid")
+    monkeypatch.setenv("SUBSCRIPTION_CONNECT_PAGE", "1")
+    monkeypatch.setenv("SUBSCRIPTION_UPSTREAM_HOSTS", "provider.invalid")
+    monkeypatch.setenv("SUBSCRIPTION_PROVIDER_IMPORT", "0")
+    encrypted = seal("https://provider.invalid/sub/fixture")
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+        sid = await add(
+            d,
+            subs,
+            uid=u.id,
+            tid=1,
+            remote="fixture",
+            status="active",
+            end=now() + 3600,
+            link=encrypted,
+        )
+        _, _, buttons = await page(d, u, f"sub:{sid}")
+    expected = profile_links(sid, encrypted)[0]
+    assert expected.startswith("https://connect.example.invalid/sub/")
+    assert (
+        next(b.copy_text.text for row in buttons for b in row if b.copy_text)
+        == expected
+    )
+    encode = Mock(wraps=invites.qr_image)
+    monkeypatch.setattr(invites, "qr_image", encode)
+    editor = AsyncMock()
+    msg = SimpleNamespace(
+        bot=SimpleNamespace(id=89, edit_message_media=editor),
+        chat=SimpleNamespace(id=u.tg),
+        message_id=555,
+    )
+    user = SimpleNamespace(id=u.tg, first_name="Sample", username="test")
+    await render(msg, user, f"subqr:{sid}", True)
+    encode.assert_called_once_with(expected)
+    params = editor.await_args.kwargs
+    assert params["message_id"] == 555 and params["chat_id"] == u.tg
+    media = params["media"]
+    assert media.media.data.startswith(b"\x89PNG") and expected not in media.caption
+    assert params["reply_markup"].inline_keyboard[0][0].callback_data == f"sub:{sid}"
+    await render(msg, user, f"sub:{sid}", True)
+    assert (
+        editor.await_count == 2
+        and isinstance(editor.await_args.kwargs["media"].media, type(media.media))
+        is False
+    )
+    async with db.begin() as d:
+        await edit(d, subs, sid, end=now() - 60)
+    await render(msg, user, f"subqr:{sid}", True)
+    assert (
+        encode.call_count == 1
+        and "Истекла" in editor.await_args.kwargs["media"].caption
+    )
+
+
+@pytest.mark.parametrize(
+    "path", ["explicit", "full", "outage", "expired", "off", "free", "mismatch"]
+)
+async def test_gateway_notification_and_private_read_only_review(monkeypatch, path):
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    from backend.access import notice_key, report_denial
+    from backend.workers.main import deliver, work
+
+    end = now() + 86400
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+        sid = await add(
+            d,
+            subs,
+            uid=u.id,
+            tid=1,
+            remote="fixture",
+            devices=1,
+            status="active",
+            end=end,
+        )
+        if path == "off":
+            await edit(d, users, u.id, access_alerts=False)
+    item = SimpleNamespace(
+        id=sid, uid=u.id, end=end, days=30, alerts=True, access_alerts=path != "off"
+    )
+    key = notice_key(sid, end)
+    await cache.delete(
+        key,
+        f"access-checks:{now() // 60}",
+        f"throttle:access:{sid}:{end}:limit",
+        f"send:{u.id}",
+    )
+    data = dict(
+        subscription_id="fixture",
+        status="active",
+        end_date=datetime.fromtimestamp(end, UTC).isoformat(),
+        devices=1,
+        external_user_id=f"sba-{u.id}",
+    )
+    if path == "expired":
+        data.update(
+            status="expired",
+            end_date=datetime.fromtimestamp(now() - 60, UTC).isoformat(),
+        )
+    if path == "mismatch":
+        data.update(telegram_id=555)
+    info = AsyncMock(return_value=data)
+    if path == "outage":
+        info.side_effect = ProviderError("upstream_unavailable")
+    devices = AsyncMock(
+        return_value=[]
+        if path == "free"
+        else [{"id": 9, "hwid": "private-hwid", "ip": "private-ip"}]
+    )
+    monkeypatch.setattr(hexapi, "info", info)
+    monkeypatch.setattr(hexapi, "devices", devices)
+    bot = SimpleNamespace(id=500, send_message=AsyncMock())
+    reason = "limit" if path == "explicit" else "refused"
+    for _ in range(2):
+        await report_denial(item, reason)
+    info.assert_not_called()
+    async with db.begin() as d:
+        if path != "explicit":
+            assert await count(d, jobs, jobs.c.kind == "check_access") == 1
+            j = await one(d, jobs, jobs.c.kind == "check_access")
+            await work(d, j, bot)
+            info.assert_awaited_once()
+        if path == "off":
+            assert await count(d, notes, notes.c.key.like("access:%")) == 0
+        else:
+            assert (
+                await count(
+                    d,
+                    notes,
+                    notes.c.uid == u.id,
+                    notes.c.key.like("expire:%" if path == "expired" else "access:%"),
+                )
+                == 1
+            )
+            n = await one(
+                d,
+                notes,
+                notes.c.key.like("expire:%" if path == "expired" else "access:%"),
+            )
+            job = await one(d, jobs, jobs.c.kind == "notify", jobs.c.target == n.id)
+            await deliver(d, bot, job)
+            await deliver(d, bot, job)
+            bot.send_message.assert_awaited_once()
+            args = bot.send_message.await_args
+            text = args.args[1]
+            assert "private" not in text and "403" not in text
+            action = args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data
+            if path in ("full", "explicit"):
+                assert action == f"devices:{sid}"
+                assert await cache.get(key) == ("full" if path == "full" else "limit")
+            elif path == "expired":
+                assert (await one(d, subs, subs.c.id == sid)).status == "expired"
+                devices.assert_not_called()
+            else:
+                assert action == f"diagnose:{sid}"
+                assert "лимит" not in text.lower()
+    await cache.delete(key, f"send:{u.id}")
+
+
+async def test_device_removal_or_fresh_slots_cancel_obsolete_limit_warning(monkeypatch):
+    from types import SimpleNamespace
+
+    from backend.access import notice_key, recent_notices, report_denial
+    from backend.devices import list_devices, remove_device
+    from backend.workers.main import deliver
+
+    end = now() + 7499
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+        sid = await add(
+            d,
+            subs,
+            uid=u.id,
+            tid=1,
+            remote="fixture",
+            devices=2,
+            status="active",
+            end=end,
+        )
+    key = notice_key(sid, end)
+    await cache.delete(key, f"throttle:access:{sid}:{end}:limit", f"send:{u.id}")
+    await report_denial(
+        SimpleNamespace(id=sid, uid=u.id, end=end, access_alerts=True), "limit"
+    )
+    bot = SimpleNamespace(id=500, send_message=AsyncMock())
+    async with db.begin() as d:
+        sub = await one(d, subs, subs.c.id == sid)
+        assert sid in await recent_notices([sub])
+        n = await one(d, notes, notes.c.key.like("access:%"))
+        j = await one(d, jobs, jobs.c.kind == "notify", jobs.c.target == n.id)
+        monkeypatch.setattr(hexapi, "remove", AsyncMock())
+        monkeypatch.setattr(hexapi, "devices", AsyncMock(return_value=[{"id": 1}]))
+        await remove_device(d, sub, 2)
+        assert not await recent_notices([sub])
+        await deliver(d, bot, j)
+        from backend.access import REASONS, remember_slots
+
+        await remember_slots(sub, 2)
+        assert (await recent_notices([sub], include_slots=True))[sid] == REASONS["full"]
+        assert not await recent_notices([sub])
+        await remember_slots(sub, 1)
+        assert not await recent_notices([sub], include_slots=True)
+        bot.send_message.assert_not_awaited()
+        for value in ("full", "limit", "refused", "hwid"):
+            await cache.set(key, value, ex=30)
+            await list_devices(d, sub)
+            assert await cache.get(key) == (
+                None if value in ("full", "limit") else value
+            )
+        await cache.delete(key)
+
+
+async def test_subscription_alerts_rechecked_before_send(monkeypatch):
+    from types import SimpleNamespace
+
+    from backend.core import notify
+    from backend.operations import quota
+    from backend.workers.main import deliver
+
+    bot = SimpleNamespace(id=500, send_message=AsyncMock())
+    end = now() + 17000
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+        sid = await add(
+            d,
+            subs,
+            uid=u.id,
+            tid=1,
+            remote="fixture",
+            devices=2,
+            status="active",
+            end=end,
+            traffic_cap=10 * 2**30,
+            used=9 * 2**30,
+        )
+        await quota(d, await one(d, subs, subs.c.id == sid))
+        await notify(d, u.id, f"expire:{sid}:{end}:1", "old")
+        await edit(d, users, u.id, traffic_alerts=False, alerts=False)
+
+        async def send():
+            for kind in ("quota:", "expire:"):
+                n = await one(d, notes, notes.c.key.like(kind + "%"))
+                j = await one(d, jobs, jobs.c.kind == "notify", jobs.c.target == n.id)
+                await deliver(d, bot, j)
+                bot.send_message.assert_not_awaited()
+
+        await send()
+        await edit(d, users, u.id, traffic_alerts=True, alerts=True)
+        await edit(d, subs, sid, end=end + 30 * 86400, traffic_cap=20 * 2**30)
+        await send()
+
+
+async def test_mini_incorrect_exchange_rate_disables_only_fx_payment(monkeypatch):
+    async with db.begin() as d:
+        await chat_payments(d, monkeypatch)
+        await add(d, roles, role="owner")
+    try:
+        async with client("mini") as c:
+            assert (
+                await c.post("/api/login", json={"data": signed()})
+            ).status_code == 200
+            for raw in (
+                "{",
+                "null",
+                json.dumps(dict(rate="0", updated=now())),
+                json.dumps(dict(rate="NaN", updated=now())),
+                json.dumps(dict(rate="88", updated=now() - 86400)),
+            ):
+                await cache.set("usd:rub", raw, ex=60)
+                me = await c.get("/api/me")
+                assert me.status_code == 200, me.text
+                assert (
+                    me.json()["funding"] == ["stars"]
+                    and me.json()["wallet"]["fx"] is None
+                )
+                assert (
+                    await c.post("/api/funding", json=dict(method="usdt", rub=10))
+                ).status_code == 400
+    finally:
+        await cache.delete("usd:rub")
+
+
+async def test_branded_link_recovers_after_device_removal_and_renewal(monkeypatch):
+    """Signed SbaVPN URL, real cache + queue, private worker and owner account."""
+    from datetime import UTC, datetime
+
+    from fastapi import Response
+
+    from backend.access import notice_key, slots_key
+    from backend.connect import profile_links
+    from backend.gateway import app as gateway
+    from backend.workers.main import work
+
+    origin = "https://sub.example.invalid"
+    for key, value in dict(
+        SUBSCRIPTION_CONNECT_PAGE="1",
+        SBA_LINKS_SERVICE="1",
+        SUBSCRIPTION_PROVIDER_IMPORT="0",
+        SUBSCRIPTION_PUBLIC_ORIGIN=origin,
+        SUBSCRIPTION_UPSTREAM_HOSTS="provider.example.invalid",
+    ).items():
+        monkeypatch.setenv(key, value)
+    raw = "https://provider.example.invalid/sub/private-test-only"
+    encrypted = seal(raw)
+    end = now() + 98655
+    async with db.begin() as d:
+        u = await setup(d, monkeypatch)
+        sid = await add(
+            d,
+            subs,
+            uid=u.id,
+            tid=1,
+            remote="fixture",
+            devices=1,
+            status="active",
+            end=end,
+            link=encrypted,
+        )
+    await cache.delete(
+        notice_key(sid, end), slots_key(sid, end), f"access-checks:{now() // 60}"
+    )
+    url = profile_links(sid, encrypted)[0]
+    assert url.startswith(origin + f"/sub/{sid}-")
+    info = AsyncMock(
+        return_value=dict(
+            subscription_id="fixture",
+            devices=1,
+            status="active",
+            telegram_id=u.tg,
+            external_user_id=f"sba-{u.id}",
+            plan_uuid="plan",
+            end_date=datetime.fromtimestamp(end, UTC).isoformat(),
+        )
+    )
+    remove = AsyncMock()
+    monkeypatch.setattr(hexapi, "info", info)
+    monkeypatch.setattr(
+        hexapi, "devices", AsyncMock(return_value=[dict(id=123, name="Test")])
+    )
+    monkeypatch.setattr(hexapi, "remove", remove)
+    partner = AsyncMock(
+        side_effect=[Response(status_code=403), Response(b"ok"), Response(b"updated")]
+    )
+    monkeypatch.setattr("backend.connect.forward", partner)
+    browser = {"accept": "text/html", "user-agent": "Mozilla/5.0"}
+    device = {"user-agent": "Happ/4", "x-hwid": "test-only"}
+    async with (
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=gateway)) as public,
+        client() as owner,
+    ):
+        assert (
+            await owner.post("/api/login", json={"data": await code_for(u.id)})
+        ).status_code == 200
+        first = await public.get(url, headers=browser)
+        assert url in first.text and raw not in first.text
+        denied = await public.get(url, headers=device)
+        assert (
+            denied.status_code == 403 and denied.headers["profile-web-page-url"] == url
+        )
+        info.assert_not_called()
+        async with db.begin() as d:
+            await work(d, await one(d, jobs, jobs.c.kind == "check_access"), None)
+        blocked = await public.get(url, headers=browser)
+        assert (
+            "Лимит устройств" in blocked.text
+            and "Управлять устройствами" in blocked.text
+        )
+        assert (
+            url not in blocked.text
+            and raw not in blocked.text
+            and "happ://" not in blocked.text
+        )
+        assert (await public.get(url, headers=device)).content == b"ok"
+        before = (await owner.get("/api/me")).json()["subscriptions"][0]
+        assert before["link"] == url and "Все места заняты" in before["access_notice"]
+        assert (
+            await owner.post(f"/api/sub/{sid}/remove?device=123")
+        ).status_code == 200
+        remove.assert_awaited_once_with("fixture", 123)
+        assert not (await owner.get("/api/me")).json()["subscriptions"][0][
+            "access_notice"
+        ]
+        assert url in (await public.get(url, headers=browser)).text
+        async with db.begin() as d:
+            await edit(d, subs, sid, end=now() - 60)
+        expired = await public.get(url, headers=browser)
+        assert (
+            "Подписка истекла" in expired.text and f"start=renew_{sid}" in expired.text
+        )
+        assert "happ://" not in expired.text and url not in expired.text
+        assert (await public.get(url, headers=device)).status_code == 404
+        assert partner.await_count == 2
+        async with db.begin() as d:
+            await edit(d, subs, sid, end=end + 86400)
+        renewed = await public.get(url, headers=device)
+        assert (
+            renewed.content == b"updated"
+            and renewed.headers["profile-web-page-url"] == url
+        )
+        async with db.begin() as d:
+            await edit(d, users, u.id, blocked=True)
+        hidden = await public.get(url, headers=browser)
+        assert hidden.status_code == 404 and "SbaVPN" not in hidden.text
+        assert partner.await_count == 3

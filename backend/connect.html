@@ -27,6 +27,7 @@ dl{display:flex;gap:18px 36px;flex-wrap:wrap;margin:0 0 22px}
 dt{font-size:13px;color:#bbb}
 dd{font-weight:600;margin:2px 0 0;text-shadow:0 1px 5px #000}
 nav{flex-wrap:wrap}
+.notice{padding:14px 16px;border-left:3px solid #d0d0d0;background:#111e;color:#fff;border-radius:4px 12px 12px 4px}
 a,button{display:block;text-decoration:none;text-align:center;padding:13px 18px;border-radius:14px;font:inherit;font-weight:620;font-size:15px;cursor:pointer;border:1px solid #464646;color:white;background:#202020}
 a:hover,button:hover{filter:brightness(1.14)}
 .primary{background:linear-gradient(120deg,#bbb,white 45%,#ccc);border:none;color:#080808}
@@ -44,7 +45,11 @@ details{margin-top:20px}
 code{display:block;overflow-wrap:anywhere;user-select:all;line-height:1.5;margin:12px 0}
 footer{text-align:center;margin-top:22px}
 @media(max-width:700px){main{padding-top:16px}header{margin-bottom:16px}section,.plan{padding:21px;border-radius:20px}.grid{grid-template-columns:1fr}nav a{flex:auto;font-size:14px;padding:12px}dl{gap:14px 22px}.wave{opacity:.42}.qr img{width:186px}}
-label[for=os]{display:block;margin-top:16px;color:#bababa;font-size:14px}select{color-scheme:dark;background:#222;color:white;width:100%;padding:12px;border:1px solid #444;border-radius:12px;font:inherit;margin-top:5px}h3{margin:22px 0 6px;font-size:17px}#copy{margin-top:8px}#download{border:1px solid #444}</style>
+.platforms{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin:12px 0}
+.platforms button{font-size:14px;padding:12px 0;background:#191919;font-weight:600}
+.platforms button[aria-pressed=true]{background:linear-gradient(120deg,#fff,#ccc);color:#101010}
+@media(max-width:380px){.platforms{grid-template-columns:repeat(2,minmax(0,1fr))}}
+</style>
 </head>
 <body>
 <main>
@@ -54,13 +59,13 @@ label[for=os]{display:block;margin-top:16px;color:#bababa;font-size:14px}select{
 <small>МОЯ ПОДПИСКА</small>
 <h1>__TITLE__</h1>
 <dl><div><dt>Срок действия</dt><dd>__UNTIL__</dd></div><div><dt>Устройств</dt><dd>__DEVICES__</dd></div>__TRAFFIC__</dl>
-__TRANSITION__<nav>__ACTIONS__</nav>
+__NOTICE____TRANSITION__<nav>__ACTIONS__</nav>
 </div>
 <div class="grid">
 <section>
 <h2>Установка</h2>
-<label for="os">Устройство</label>
-<select id="os"><option value="">Выберите устройство</option><option>Android</option><option>iOS</option><option>Windows</option><option>macOS</option><option>Linux</option><option>Android TV</option></select>
+<p>На каком устройстве нужен VPN?</p>
+<div id="os" class="platforms" role="group" aria-label="Устройство"></div>
 <div class="apps" role="group" aria-label="Приложение">
 <button type="button" aria-pressed="true" data-app="Happ">Happ</button><button type="button" aria-pressed="false" data-app="INCY">INCY</button><button type="button" aria-pressed="false" data-app="v2RayTun">v2RayTun</button>
 </div>
@@ -88,49 +93,7 @@ __IMPORT_NOTE__
 <footer><small>Ссылка и QR-код дают доступ к вашей подписке. Не пересылайте их другим людям.</small></footer>
 </main>
 <script nonce="__NONCE__">
-const happSite = "https://happ.info/ru/";
-const happDesktop = "https://github.com/Happ-proxy/happ-desktop#readme";
-const happPlay = "https://play.google.com/store/apps/details?id=com.happproxy";
-const incySite = "https://incy.cc/#downloads";
-const incyDesktop = "https://github.com/INCY-DEV/incy-platforms#downloads";
-const incyPlay = "https://play.google.com/store/apps/details?id=llc.itdev.incy";
-const incyApple = "https://apps.apple.com/app/incy/id6756943388";
-const tunSite = "https://v2raytun.com/";
-const tunPlay = "https://play.google.com/store/apps/details?id=com.v2raytun.android";
-const choices = {
-  Happ: {
-    "": [happSite, "Выберите свою версию Happ на сайте разработчика."],
-    Android: [happPlay, "Установите Happ из Google Play на телефон или планшет."],
-    iOS: [happSite, "На сайте Happ откройте «Скачать», выберите iOS и App Store для вашего региона."],
-    Windows: [happDesktop, "Скачайте установщик Happ для Windows под вашу архитектуру: x64 или ARM64."],
-    macOS: [happDesktop, "Выберите версию Happ для macOS: App Store или официальный DMG."],
-    Linux: [happDesktop, "Выберите сборку Happ под вашу архитектуру: DEB для Debian и Ubuntu, RPM для Fedora, PKG для Arch."],
-    "Android TV": [happPlay, "Установите Happ из Google Play на телевизор и телефон."],
-  },
-  INCY: {
-    "": [incySite, "Выберите свою версию INCY на сайте разработчика."],
-    Android: [incyPlay, "Установите INCY из Google Play на телефон или планшет."],
-    iOS: [incyApple, "Установите INCY из App Store на iPhone или iPad."],
-    Windows: [incyDesktop, "В разделе Desktop выберите Setup для Windows x64 или ARM64."],
-    macOS: [incyDesktop, "В разделе Desktop выберите DMG для своего Mac: Apple Silicon или Intel."],
-    Linux: [incyDesktop, "Выберите сборку INCY под вашу архитектуру и дистрибутив: DEB, RPM или Arch."],
-    "Android TV": [incyPlay, "Установите INCY из Google Play на телевизор и телефон."],
-  },
-  v2RayTun: {
-    "": [tunSite, "Проверьте доступность v2RayTun для вашего устройства на сайте разработчика."],
-    Android: [tunPlay, "Установите v2RayTun из Google Play на телефон или планшет."],
-    iOS: [null, "Рабочую ссылку на установку v2RayTun для iPhone не подтвердили. Если приложение уже стоит, можете попробовать импорт. Для новой установки выберите Happ или INCY."],
-    Windows: [tunSite, "На сайте v2RayTun откройте раздел загрузок и выберите установщик для Windows."],
-    macOS: [null, "Рабочую ссылку на установку v2RayTun для Mac не подтвердили. Если приложение уже стоит, можете попробовать импорт. Для новой установки выберите Happ или INCY."],
-    Linux: [null, "Публичную сборку v2RayTun для Linux не подтвердили. Выберите Happ или INCY."],
-    "Android TV": [tunPlay, "На телевизоре откройте Google Play и проверьте доступность v2RayTun."],
-  },
-};
-const tvGuides = {
-  Happ: "На телефоне добавьте подписку в Happ. Подключите телефон и телевизор к одной сети. Начните импорт в Happ на телевизоре и отсканируйте показанный телевизором код в Happ на телефоне.",
-  INCY: "На телефоне добавьте подписку в INCY. В INCY на телевизоре включите получение подписки. В INCY на телефоне выберите отправку на ТВ и отсканируйте код с телевизора или введите код сопряжения.",
-  v2RayTun: "Если в версии v2RayTun на телевизоре есть импорт ссылки, вставьте туда личную ссылку. Если пункта нет, выберите Happ или INCY: у них есть проверенная по документации передача с телефона.",
-};
+const {choices,tvGuides} = __GUIDE__;
 const $ = (selector) => document.querySelector(selector);
 const os = $("#os"), download = $("#download"), guide = $("#guide");
 const copy = $("#copy"), copyStatus = $("#copy-status");
@@ -148,7 +111,7 @@ function detectOS() {
   return "";
 }
 function update() {
-  const platform = os.value;
+  for(const button of os.children) button.setAttribute("aria-pressed",String(button.textContent===platform));
   const [url, instructions] = choices[app][platform];
   const tv = platform === "Android TV";
   const unsupported = platform === "Linux" && app === "v2RayTun";
@@ -170,8 +133,13 @@ function update() {
     ? "Это QR подписки, а не код сопряжения телевизора. Добавьте подписку в приложение на телефоне перед передачей на ТВ."
     : "Откройте сканер QR в VPN-приложении на втором устройстве. После импорта оно загрузит свою копию профиля.";
 }
-os.value = detectOS();
-os.addEventListener("change", update);
+let platform = detectOS();
+for(const name of Object.keys(choices.Happ).filter(Boolean)){
+  const button = document.createElement("button");
+  button.type="button"; button.textContent=name;
+  button.addEventListener("click",()=>{platform=name;update()});
+  os.append(button);
+}
 for (const tab of tabs) tab.addEventListener("click", () => { app = tab.dataset.app; update(); });
 update();
 copy.addEventListener("click", async () => {

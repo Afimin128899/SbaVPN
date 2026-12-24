@@ -5,8 +5,8 @@ import { Activity } from "./Activity";
 import { Analytics } from "./Analytics";
 import { Campaigns } from "./Campaigns";
 import React, { useEffect, useState } from "react";
-import { api, labels } from "./shared";
-import { SitePaymentSetup } from "./sitePayments";
+import { api, dt, labels } from "./shared";
+import { SitePaymentSetup, TelegramPaymentSetup } from "./sitePayments";
 const actions = {
   import: ["Импортировать тарифы", {}],
   tariffs: [
@@ -87,6 +87,8 @@ const actions = {
   cancel: ["Отменить рассылку", {}],
   block: ["Блокировка", {}],
   unblock: ["Разблокировка", {}],
+  personal_offer: ["Персональная скидка · 24 часа", { percent: 10 }],
+  offer_settings: ["Автоматические предложения", { enabled: true }],
   credit: ["Бонусы", { amount: 0 }],
   grant: ["Выдача по ID пользователя", { tid: 0, renew: null }],
   notify: ["Сообщение", { body: "" }],
@@ -96,6 +98,57 @@ const actions = {
   admin: ["Администратор", { role_id: 1, enabled: false }],
   retry: ["Повтор задачи", {}],
 };
+const columnLabels: Record<string, string> = {
+  id: "ID",
+  uid: "Пользователь",
+  tg: "Telegram ID",
+  name: "Имя",
+  username: "Username",
+  created: "Создан",
+  end: "Действует до",
+  expires: "Истекает",
+  reviewed: "Проверено",
+  settled: "Зачислено",
+  status: "Статус",
+  method: "Способ",
+  amount: "Сумма",
+  currency: "Валюта",
+  blocked: "Заблокирован",
+  enabled: "Включено",
+  percent: "Процент",
+  code: "Код",
+  tid: "Тариф",
+  plan: "План",
+  days: "Дней",
+  devices: "Устройств",
+  traffic: "Трафик",
+  cost: "Себестоимость",
+  discount: "Скидка",
+  position: "Порядок",
+  trial: "Пробный",
+  public: "Публичный",
+  key: "Ключ",
+  value: "Значение",
+  bank_ref: "Номер операции",
+  comment: "Комментарий",
+  invoice_ready: "Счёт готов",
+  role: "Роль",
+  action: "Действие",
+  target: "Цель",
+  category: "Категория",
+};
+const timestampKeys = new Set(["created", "end", "expires", "reviewed", "settled", "updated", "due"]);
+function columnLabel(key: string) {
+  return columnLabels[key] || key.replace(/_/g, " ");
+}
+function formatCell(key: string, value: unknown) {
+  if (typeof value === "boolean") return value ? "Да" : "Нет";
+  if (value === null || value === undefined || value === "") return "—";
+  if (timestampKeys.has(key) && typeof value === "number" && value > 0) {
+    return dt(value);
+  }
+  return String(value);
+}
 export function Panel({ Ticket }) {
   const [sbp, selectSbp] = useState<any>();
   const [payout, selectPayout] = useState<any>();
@@ -114,22 +167,34 @@ export function Panel({ Ticket }) {
     [status, F] = useState(""),
     [uid, U] = useState(""),
     [preview, V] = useState<any>();
-  const load = async () =>
-    L(
-      await api(
-        "admin/" +
-          name +
-          "?" +
-          new URLSearchParams({
-            q,
-            page: String(page),
-            sort,
-            asc: String(asc),
-            status,
-            uid: uid || "0",
-          }),
-      ),
-    );
+  const [listLoading, setListLoading] = useState(false);
+  const [listError, setListError] = useState("");
+  const load = async () => {
+    setListLoading(true);
+    setListError("");
+    try {
+      L(
+        await api(
+          "admin/" +
+            name +
+            "?" +
+            new URLSearchParams({
+              q,
+              page: String(page),
+              sort,
+              asc: String(asc),
+              status,
+              uid: uid || "0",
+            }),
+        ),
+      );
+    } catch (e) {
+      L([]);
+      setListError(e.message || "Не удалось загрузить список");
+    } finally {
+      setListLoading(false);
+    }
+  };
   const dashboard = () =>
     api("admin/dashboard")
       .then(S)
@@ -145,7 +210,7 @@ export function Panel({ Ticket }) {
     I(i);
     D(
       JSON.stringify(
-        ["referral", "funding"].includes(k) ? { ...v, ...stats?.[k] } : v,
+        ["referral", "funding", "offer_settings"].includes(k) ? { ...v, ...stats?.[k] } : v,
         null,
         2,
       ),
@@ -164,8 +229,15 @@ export function Panel({ Ticket }) {
     URL.revokeObjectURL(a.href);
   }
   return (
-    <>
-      <h2>Управление</h2>
+    <section className="admin-panel">
+      <div className="admin-intro">
+        <div>
+          <p className="admin-eyebrow">SBAVPN / УПРАВЛЕНИЕ СЕРВИСОМ</p>
+          <h1>Панель управления</h1>
+          <p>Пользователи, подписки и финансы — в одном месте.</p>
+        </div>
+        <img src="/assets/37_server.png?v=graphite" alt="" width="80" height="80" />
+      </div>
       {stats?.resources?.includes("tariffs") && (
         <>
           <Operations />
@@ -199,6 +271,12 @@ export function Panel({ Ticket }) {
           }}
         />
       )}
+      {stats?.telegram_payments && (
+        <TelegramPaymentSetup
+          status={stats.telegram_payments}
+          refresh={dashboard}
+        />
+      )}
       {stats?.site_payments && (
         <SitePaymentSetup
           status={stats.site_payments}
@@ -221,8 +299,10 @@ export function Panel({ Ticket }) {
                 "sales",
                 "backup",
                 "site_payments",
+                "telegram_payments",
                 "referral",
                 "funding",
+                "offer_settings",
               ].includes(k),
           )
           .map(([k, v]) => (
@@ -232,14 +312,29 @@ export function Panel({ Ticket }) {
                   balance: "Депозит HexPartners",
                   usd_rub: "USD / RUB · ЦБ РФ",
                   pending_sbp: "Проверка пополнений",
+                  users: "Всего пользователей",
+                  new24h: "Новые за 24 часа",
+                  active: "Активные подписки",
+                  expired: "Истёкшие подписки",
+                  conversion_bp: "Конверсия в покупку",
+                  errors: "Ошибки за 24 часа",
+                  pending: "Фоновые задачи",
+                  worker: "Обработчик задач",
+                  scheduler: "Планировщик",
                 }[k] || k}
               </small>
-              <h3>{String(v ?? "—")}</h3>
+              <h3>{k === "conversion_bp" && typeof v === "number"
+                ? (v / 100).toLocaleString("ru-RU") + "%"
+                : ["worker", "scheduler"].includes(k)
+                  ? v ? "На связи" : "Нет сигнала"
+                  : String(v ?? "—")}</h3>
             </article>
           ))}
       </div>
-      <div className="row">
+      <h2 className="admin-section-title">Данные сервиса</h2>
+      <div className="row admin-filters">
         <select
+          aria-label="Раздел данных"
           value={name}
           onChange={(e) => {
             N(e.target.value);
@@ -259,21 +354,31 @@ export function Panel({ Ticket }) {
                 fund_rewards: "Доход с пополнений",
                 sbp_requests: "СБП и крипта",
                 tariffs: "Тарифы",
+                users: "Пользователи",
+                subscriptions: "Подписки",
+                orders: "Заказы",
+                payments: "Платежи",
+                promo_codes: "Промокоды и скидки",
+                support_tickets: "Обращения поддержки",
+                settings: "Настройки",
               }[k] || k}
             </option>
           ))}
         </select>
         <input
-          placeholder="Поиск"
+          aria-label="Поиск по таблице"
+          placeholder="Имя, код, ID или текст"
           value={q}
           onChange={(e) => Q(e.target.value)}
         />
         <input
+          aria-label="Фильтр по статусу"
           placeholder="Статус"
           value={status}
           onChange={(e) => F(e.target.value)}
         />
         <input
+          aria-label="ID пользователя"
           placeholder="ID пользователя"
           type="number"
           value={uid}
@@ -287,29 +392,58 @@ export function Panel({ Ticket }) {
         >
           Найти
         </button>
-        <button onClick={exportData}>Экспорт</button>
+        <button type="button" onClick={exportData}>
+          Экспорт JSON
+        </button>
       </div>
-      <div className="overflow-auto">
+      {listError && <p role="alert" className="admin-list-state">{listError}</p>}
+      <div className="overflow-auto admin-data-table" aria-busy={listLoading}>
         <table>
           <thead>
             <tr>
               {Object.keys(list[0] || {}).map((k) => (
                 <th
                   key={k}
-                  onClick={() => {
-                    R(k);
-                    H(!asc);
-                  }}
+                  scope="col"
+                  aria-sort={sort === k ? (asc ? "ascending" : "descending") : "none"}
                 >
-                  {k} ↕
+                  <button
+                    type="button"
+                    className="admin-sort"
+                    onClick={() => {
+                      R(k);
+                      H(sort === k ? !asc : false);
+                    }}
+                  >
+                    {columnLabel(k)}
+                    <span aria-hidden="true">
+                      {sort === k ? (asc ? " ↑" : " ↓") : " ↕"}
+                    </span>
+                  </button>
                 </th>
               ))}
             </tr>
           </thead>
           <tbody>
+            {listLoading && !list.length && (
+              <tr>
+                <td colSpan={Object.keys(list[0] || {}).length || 1}>
+                  <p role="status">Загружаем данные…</p>
+                </td>
+              </tr>
+            )}
+            {!listLoading && !list.length && (
+              <tr>
+                <td colSpan={Object.keys(list[0] || {}).length || 1}>
+                  <p>Нет записей. Измените запрос или сбросьте фильтры.</p>
+                </td>
+              </tr>
+            )}
             {list.map((x) => (
               <tr
-                key={x.id}
+                key={x.id ?? x.key}
+                tabIndex={0}
+                className="admin-row"
                 onClick={() => {
                   if (name === "sbp_requests") selectSbp(x);
                   else if (name === "support_tickets") T(x);
@@ -320,10 +454,16 @@ export function Panel({ Ticket }) {
                   } else if (name === "settings") choose(x.key, x.id, x.value);
                   else I(x.id);
                 }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    (e.currentTarget as HTMLElement).click();
+                  }
+                }}
               >
-                {Object.values(x).map((v, i) => (
-                  <td key={i}>
-                    {typeof v === "object" ? JSON.stringify(v) : String(v)}
+                {Object.entries(x).map(([k, v]) => (
+                  <td key={k}>
+                    {typeof v === "object" ? JSON.stringify(v) : formatCell(k, v)}
                   </td>
                 ))}
               </tr>
@@ -331,15 +471,28 @@ export function Panel({ Ticket }) {
           </tbody>
         </table>
       </div>
-      <div className="row">
-        <button disabled={!page} onClick={() => P(page - 1)}>
-          ←
+      <div className="row admin-pagination" aria-label="Страницы таблицы">
+        <button
+          disabled={!page || listLoading}
+          aria-label="Предыдущая страница"
+          onClick={() => P(page - 1)}
+        >
+          ← Назад
         </button>
-        {page + 1}
-        <button disabled={list.length < 50} onClick={() => P(page + 1)}>
-          →
+        <span>Страница {page + 1}</span>
+        <button
+          disabled={list.length < (name === "users" ? 100 : 50) || listLoading}
+          aria-label="Следующая страница"
+          onClick={() => P(page + 1)}
+        >
+          Далее →
         </button>
       </div>
+      {name === "users" && id > 0 && (
+        <button onClick={() => choose("personal_offer", id)}>
+          Выдать скидку пользователю #{id}
+        </button>
+      )}
       {name === "sbp_requests" && sbp && (
         <article key={sbp.id}>
           <h3>
@@ -515,7 +668,7 @@ export function Panel({ Ticket }) {
       )}
       {stats?.resources?.length > 1 && (
         <article>
-          <h3>Операция</h3>
+          <h3>Управление и настройки</h3>
           <select value={op} onChange={(e) => choose(e.target.value)}>
             {Object.entries(actions).map(([k, v]) => (
               <option key={k} value={k}>
@@ -540,6 +693,11 @@ export function Panel({ Ticket }) {
             op={op}
             files={stats.files}
           />
+          {op === "personal_offer" && (
+            <p>Укажите ID пользователя. Скидка действует 24 часа на одну рублёвую покупку.
+              Действующая скидка сохраняется, с промокодом не складывается.
+              Сообщение отправляется только при согласии на рассылку.</p>
+          )}
           <details open={op === "rates"}>
             <summary>JSON · дополнительные параметры</summary>
             <textarea
@@ -586,7 +744,7 @@ export function Panel({ Ticket }) {
           )}
         </article>
       )}
-    </>
+    </section>
   );
 }
 const fieldNames = {
@@ -675,7 +833,13 @@ function Fields({ data, onChange, op, files }) {
                 fieldNames[k] ||
                 k
               : fieldNames[k] || k}
-            {k === "prices" ? (
+            {op === "personal_offer" && k === "percent" ? (
+              <select value={v ?? "random"} onChange={(e) => set(k, e.target.value === "random" ? null : Number(e.target.value))}>
+                <option value="random">Случайно: 10% или 15%</option>
+                <option value="10">10%</option>
+                <option value="15">15%</option>
+              </select>
+            ) : k === "prices" ? (
               <div className="row">
                 {modes.map((m) => (
                   <label key={m}>

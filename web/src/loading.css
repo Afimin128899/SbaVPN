@@ -1,0 +1,69 @@
+.mini.mini-boot { padding: 0; }
+.brand-loader,
+.mini .brand-loader {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 100dvh;
+  width: 100%;
+  margin: 0;
+  padding: 32px 20px;
+  gap: 24px;
+  background: #080808;
+  color: #f3f3f3;
+  font-family: "Manrope Variable", Arial, sans-serif;
+}
+.brand-loader-mark {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 156px;
+  height: 156px;
+}
+.brand-loader-mark img {
+  width: 80px;
+  height: 80px;
+  object-fit: contain;
+  animation: brand-breathe 2.8s ease-in-out infinite;
+}
+.brand-loader-ring {
+  position: absolute;
+  inset: 0;
+  border: 1px solid #ffffff12;
+  border-top-color: #e4e4e4;
+  border-right-color: #777;
+  border-radius: 50%;
+  animation: brand-orbit 2.8s linear infinite;
+}
+.brand-loader-ring-inner {
+  inset: 12px;
+  border-top-color: #ffffff12;
+  border-bottom-color: #bdbdbd;
+  animation-direction: reverse;
+  animation-duration: 4.2s;
+}
+.brand-loader > strong {
+  font-size: 24px;
+  font-weight: 750;
+  letter-spacing: -0.05em;
+}
+.brand-loader-dots {
+  display: flex;
+  gap: 8px;
+}
+.brand-loader-dots i {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: #cecece;
+  animation: brand-breathe 1.4s ease-in-out infinite;
+}
+.brand-loader-dots i:nth-child(2) { animation-delay: 0.18s; }
+.brand-loader-dots i:nth-child(3) { animation-delay: 0.36s; }
+@keyframes brand-orbit { to { transform: rotate(360deg); } }
+@keyframes brand-breathe { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) {
+  .brand-loader *, .mini .brand-loader * { animation: none; }
+}

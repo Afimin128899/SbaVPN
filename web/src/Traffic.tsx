@@ -1,3 +1,4 @@
+import { confirmAction } from "./confirmAction";
 import React, { useState } from "react";
 import { api, money } from "./shared";
 
@@ -9,13 +10,13 @@ export function Traffic({ sid, reload }) {
     if (busy) return;
     if (
       p &&
-      !confirm(
+      !(await confirmAction(
         "Списать " +
           money(p.amount, "RUB") +
           " с баланса за " +
           p.gb +
           " ГБ для белых списков?",
-      )
+      ))
     )
       return;
     wait(true);

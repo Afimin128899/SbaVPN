@@ -285,11 +285,17 @@ async def test_real_reports(monkeypatch, isolated):
     async with client(support_token) as c:
         assert (await c.get("/api/admin/analytics")).status_code == 403
     async with client(owner_token) as c:
+        csv_response = await c.get("/api/admin/analytics.csv", params={"days": 7})
+        assert csv_response.status_code == 200
+        assert "text/csv" in csv_response.headers["content-type"]
+        assert "attachment" in csv_response.headers["content-disposition"]
+        assert "Дата (UTC)" in csv_response.text
         invalid = await c.get("/api/admin/analytics", params={"days": 120})
         assert invalid.status_code == 400
         response = await c.get("/api/admin/analytics", params={"days": 7})
         assert response.status_code == 200, response.text
         result = response.json()
+        assert result["registered_users"] == 4
         stats = result["total"]
         assert (stats["trials"], stats["converted"]) == (2, 1)
         assert (stats["visitors"], stats["purchases"], stats["renewals"]) == (1, 1, 1)

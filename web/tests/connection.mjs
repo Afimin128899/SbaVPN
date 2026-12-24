@@ -1,5 +1,6 @@
 /** Run from web/: PYTHON=python CHROMIUM=chromium node tests/connection.mjs */
 import assert from "node:assert/strict";
+import { mkdirSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { chromium } from "playwright";
 
@@ -10,10 +11,18 @@ const fixture = execFileSync(
     "-c",
     `import json, sys
 from types import SimpleNamespace
-from backend.connect import landing
+from backend.connect import landing, restriction_page, _BRAND
 from backend.core import now
 page = landing(sys.argv[1], SimpleNamespace(id=1, name="Тестовая подписка", end=now()+3600, days=30, devices=3, plan_devices=3, traffic=0, traffic_cap=0, trial=False, enabled=True))
-print(json.dumps(dict(body=page.body.decode(), headers=dict(page.headers))))`,
+import os,base64
+os.environ["BOT_USERNAME"]="SbaFixtureBot"
+def payload(response):
+    return dict(body=response.body.decode(),headers=dict(response.headers),status=response.status_code)
+item=SimpleNamespace(id=12,end=now()-60,days=30,trial=False,enabled=True,transition=False)
+pages={reason:payload(restriction_page(item,reason)) for reason in ("limit","full","expired","frozen")}
+item.trial=True
+pages["trial"]=payload(restriction_page(item,"expired"))
+print(json.dumps(dict(page=payload(page),pages=pages,marks={k:base64.b64encode(v).decode() for k,v in _BRAND.items()})))`,
     link,
   ],
   {
@@ -30,7 +39,7 @@ print(json.dumps(dict(body=page.body.decode(), headers=dict(page.headers))))`,
     maxBuffer: 8 * 1024 * 1024,
   },
 );
-const response = JSON.parse(fixture);
+const { page: response, pages, marks } = JSON.parse(fixture);
 const browser = await chromium.launch({
   executablePath: process.env.CHROMIUM || undefined,
 });
@@ -60,7 +69,7 @@ try {
       });
       await page.goto(link);
       assert.equal(
-        await page.getByLabel("Устройство", { exact: true }).inputValue(),
+        await page.locator('#os [aria-pressed="true"]').innerText(),
         platform,
       );
       assert.match(await page.locator("#install").textContent(), /Happ/);
@@ -112,15 +121,13 @@ try {
       }
       await tabs.getByRole("button", { name: "INCY" }).click();
       await page
-        .getByLabel("Устройство", { exact: true })
-        .selectOption("Android TV");
+        .getByRole("button", { name: "Android TV", exact: true })
+        .click();
       assert.match(
         await page.locator("#guide").textContent(),
         /код сопряжения/,
       );
-      await page
-        .getByLabel("Устройство", { exact: true })
-        .selectOption("Windows");
+      await page.getByRole("button", { name: "Windows", exact: true }).click();
       assert.match(
         await page.locator("#install").textContent(),
         /Setup для Windows/,
@@ -152,6 +159,83 @@ try {
     }
   }
   console.log("Public connection page: 6 platform/browser cases passed.");
+  const restricted = await browser.newPage({
+    viewport: { width: 390, height: 844 },
+  });
+  const failures = [];
+  restricted.on("pageerror", (error) => failures.push(error.message));
+  const short = "https://sub.example.invalid/sub/12-" + "e".repeat(64);
+  let current;
+  await restricted.route("**/*", (route) => {
+    const url = route.request().url();
+    if (url === short) return route.fulfill(pages[current]);
+    const mark = new URL(url).pathname.match(
+      /^\/api\/connect\/brand\/(logo|clock|key|devices)\.png$/,
+    );
+    if (mark && new URL(url).origin === new URL(short).origin) {
+      assert.equal(route.request().headers().referer, undefined);
+      return route.fulfill({
+        contentType: "image/png",
+        body: Buffer.from(marks[mark[1]], "base64"),
+      });
+    }
+    failures.push("unexpected request");
+    return route.abort();
+  });
+  const dir = process.env.SBA_SCREENSHOTS;
+  if (dir) mkdirSync(dir, { recursive: true });
+  for (const [reason, title, action] of [
+    ["limit", "Лимит устройств", "devices_12"],
+    ["full", "Лимит устройств", "devices_12"],
+    ["expired", "Подписка истекла", "renew_12"],
+    ["trial", "Подписка истекла", "plans"],
+    ["frozen", "Подписка неактивна", "diagnose_12"],
+  ]) {
+    current = reason;
+    const resp = await restricted.goto(short);
+    assert.equal(resp.status(), pages[current].status);
+    assert.equal(await restricted.locator("h1").innerText(), title);
+    assert.equal(
+      await restricted.locator("nav a").first().getAttribute("href"),
+      "https://t.me/SbaFixtureBot?start=" + action,
+    );
+    assert.equal(await restricted.locator("script,code,.qr,button").count(), 0);
+    assert.equal(
+      await restricted.evaluate(
+        () =>
+          Array.from(document.images).filter((img) => img.naturalWidth > 0)
+            .length,
+      ),
+      2,
+    );
+    assert.ok(!pages[current].body.includes(short));
+    for (const [width, height] of [
+      [320, 568],
+      [390, 844],
+      [1280, 800],
+    ]) {
+      await restricted.setViewportSize({ width, height });
+      assert.ok(
+        await restricted.evaluate(
+          () => document.documentElement.scrollWidth <= window.innerWidth,
+        ),
+      );
+      if (dir)
+        await restricted.screenshot({
+          path: dir + "/status-" + reason + "-" + width + ".png",
+        });
+    }
+    if (reason === "limit") {
+      current = "expired";
+      await restricted.getByRole("link", { name: "Проверить ещё раз" }).click();
+      await restricted.getByText("Подписка истекла", { exact: true }).waitFor();
+    }
+  }
+  assert.deepEqual(failures, []);
+  await restricted.close();
+  console.log(
+    "Signed status pages: 5 states, 3 widths, local marks and no configuration leaks OK",
+  );
 } finally {
   await browser.close();
 }

@@ -1,9 +1,9 @@
 from datetime import date
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Response
 from pydantic import BaseModel, Field
 
-from .analytics import report
+from .analytics import csv_export, report
 from .auth import A, D
 
 router = APIRouter()
@@ -61,3 +61,16 @@ async def campaign_spend(body: CampaignSpend, d=D, u=A):
     from .campaigns import set_spend
 
     return await set_spend(d, u.id, body.id, body.day, body.kopecks)
+
+
+@router.get("/analytics.csv")
+async def analytics_csv(
+    days: int = 30, start: date | None = None, end: date | None = None, d=D, u=A
+):
+    data = await report(d, days, start, end)
+    filename = f"sbavpn-analytics-{data['from_date']}_{data['to_date']}.csv"
+    return Response(
+        content=csv_export(data),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )

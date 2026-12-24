@@ -791,18 +791,19 @@
 }
 
 /* Device list and one-place setup for mobile and browser. */
-.device-panel, .connect-apps {
+.device-panel,
+.connect-apps {
   display: grid;
   min-width: 0;
   gap: 12px;
   padding: clamp(14px, 3.8vw, 22px);
-  border: 1px solid rgba(146, 174, 211, .24);
+  border: 1px solid #383838;
   border-radius: 20px;
-  background: #121b28;
-  color: #eef4ff;
+  background: #111;
+  color: #fafafa;
 }
 .connect-apps {
-  background: linear-gradient(140deg, #162a43, #121b28 73%);
+  background: linear-gradient(140deg, #202020, #111 73%);
 }
 .device-heading {
   display: flex;
@@ -818,7 +819,9 @@
   margin: 0;
   font-size: 1.1rem;
 }
-.device-heading svg, .device-panel > button svg, .connect-apps button svg,
+.device-heading svg,
+.device-panel > button svg,
+.connect-apps button svg,
 .connect-apps a svg {
   flex: none;
   width: 18px;
@@ -827,13 +830,19 @@
 .device-counter {
   border-radius: 999px;
   padding: 5px 10px;
-  background: #263d58;
-  color: #c9e6ff;
-  font-size: .79rem;
+  background: #333;
+  color: #eee;
+  font-size: 0.79rem;
   font-variant-numeric: tabular-nums;
 }
-.device-panel p, .connect-apps p, .connect-apps ol { margin: 0; }
-.device-panel .device-error { color: #ffc0ae; }
+.device-panel p,
+.connect-apps p,
+.connect-apps ol {
+  margin: 0;
+}
+.device-panel .device-error {
+  color: #fff;
+}
 .device-list {
   list-style: none;
   padding: 0;
@@ -846,23 +855,34 @@
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: 8px;
-  background: #1d2b3c;
+  background: #212121;
   border-radius: 14px;
   padding: 8px;
 }
-.device-list strong, .device-list small { overflow-wrap: anywhere; }
-.device-list small { display: block; color: #b0c2d8; }
+.device-list strong,
+.device-list small {
+  overflow-wrap: anywhere;
+}
+.device-list small {
+  display: block;
+  color: #bababa;
+}
 .device-icon {
   display: grid;
   place-items: center;
   width: 38px;
   height: 38px;
   border-radius: 11px;
-  color: #9dcaff;
-  background: #28415d;
+  color: #e5e5e5;
+  background: #343434;
 }
-.device-icon svg { width: 17px; height: 17px; }
-.device-panel button, .connect-apps a, .connect-apps button {
+.device-icon svg {
+  width: 17px;
+  height: 17px;
+}
+.device-panel button,
+.connect-apps a,
+.connect-apps button {
   min-height: 44px;
   justify-content: center;
 }
@@ -871,16 +891,91 @@
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
 }
-.connect-app-choice button { display: grid; justify-items: center; gap: 2px; padding-inline: 5px; }
-.connect-app-choice button[aria-pressed="true"] { border-color: #9dcaff; background: #294766; }
-.connect-app-choice small { font-size: .72rem; color: #cfdef2; }
-.connect-apps ol { padding-left: 1.25rem; }
-.connect-apps li { padding-block: 4px; }
-.connect-apps .connect-install { color: #b8dfff; }
-.connect-apps .mini-qr p { overflow-wrap: anywhere; }
-@media (max-width: 360px) {
-  .device-list li { grid-template-columns: auto minmax(0, 1fr); }
-  .device-list li > button { grid-column: 2; justify-self: start; }
+.connect-app-choice button {
+  display: grid;
+  justify-items: center;
+  gap: 2px;
+  padding-inline: 5px;
 }
-.mini .mini-status{background:linear-gradient(115deg,#161616 10%,#101010a8),url(/assets/50_wave.png) center/cover;border-color:#494949;box-shadow:inset 0 1px #ffffff22,0 12px 30px #0006}
-.mini .account-strip{display:flex;align-items:center;gap:10px;padding:12px 0;border-block:1px solid #ffffff24;font-weight:600}.mini .account-strip a{flex:1;color:white}.mini .account-strip img{width:24px;height:24px}.mini .mini-status button[aria-pressed=true]{background:#eee;color:#111}
+.connect-app-choice button[aria-pressed="true"] {
+  border-color: #e5e5e5;
+  background: #383838;
+}
+.connect-app-choice small {
+  font-size: 0.72rem;
+  color: #c9c9c9;
+}
+.connect-apps ol {
+  padding-left: 1.25rem;
+}
+.connect-apps li {
+  padding-block: 4px;
+}
+.connect-apps .connect-install {
+  color: #ddd;
+}
+.connect-apps .mini-qr p {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 360px) {
+  .device-list li {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .device-list li > button {
+    grid-column: 2;
+    justify-self: start;
+  }
+}
+.mini .mini-status {
+  background:
+    linear-gradient(115deg, #161616 10%, #101010a8),
+    url(/assets/50_wave.png) center/cover;
+  border-color: #494949;
+  box-shadow:
+    inset 0 1px #ffffff22,
+    0 12px 30px #0006;
+}
+.mini .account-strip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 0;
+  border-block: 1px solid #ffffff24;
+  font-weight: 600;
+}
+.mini .account-strip a {
+  flex: 1;
+  color: white;
+}
+.mini .account-strip img {
+  width: 24px;
+  height: 24px;
+}
+.mini .mini-status button[aria-pressed="true"] {
+  background: #eee;
+  color: #111;
+}
+
+@media (max-height: 700px) {
+  .mini .mini-checkout {
+    gap: 9px;
+    padding: 14px;
+  }
+  .mini .mini-receipt {
+    gap: 6px;
+    padding-block: 9px;
+  }
+  .mini .mini-item .silverIcon {
+    width: 36px;
+    height: 36px;
+  }
+  .mini .mini-item h2 {
+    font-size: 19px;
+  }
+  .mini .mini-item small {
+    font-size: 12px;
+  }
+  .mini .mini-checkout .mini-total strong {
+    font-size: 19px;
+  }
+}

@@ -61,6 +61,8 @@ users = table(
     c("invite", unique=True),
     flag("blocked"),
     flag("alerts", True),
+    c("traffic_alerts", Boolean, True, server_default="true"),
+    c("access_alerts", Boolean, True, server_default="true"),
     flag("marketing"),
     num("bonus"),
 )
@@ -329,6 +331,7 @@ refund_receipts = table(
 purchases_after_topup = table(
     "purchases_after_topup",
     fk("uid"),
+    fk("oid", "orders", True),
     c("source", unique=True),
     c("consent", unique=True),
     obj("terms"),

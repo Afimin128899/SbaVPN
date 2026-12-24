@@ -15,7 +15,12 @@ from backend.core import setting
 def control_key(b):
     if b.callback_data:
         action, _, rest = b.callback_data.partition(":")
-        if action == "toggle" and rest in ("alerts", "marketing"):
+        if action == "toggle" and rest in (
+            "alerts",
+            "traffic_alerts",
+            "access_alerts",
+            "marketing",
+        ):
             return f"cb:{action}:{rest}"
         return f"cb:{action}"
     if b.web_app:

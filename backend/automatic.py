@@ -211,7 +211,7 @@ async def execute(d, j):
                     "wallet_funding_pending", min(300, s.end - now() + 1)
                 )
             require(enough)
-            await checkout(
+            result = await checkout(
                 d,
                 uid,
                 tid,
@@ -257,7 +257,10 @@ async def execute(d, j):
         await notify(d, uid, "skip:" + j.key, msg)
     else:
         if p:
-            await edit(d, pending, p.id, status="ordered")
+            oid = await d.scalar(
+                select(orders.c.id).where(orders.c.uid == uid, orders.c.ref == result["ref"])
+            )
+            await edit(d, pending, p.id, status="ordered", oid=oid)
         if auto:
             await notify(
                 d,
