@@ -293,7 +293,9 @@ try {
   await button(/Навсегда.*75/).waitFor();
   await visit("?page=plans&days=90");
   await button(/Про.*320/).waitFor();
+  assert.equal(await page.getByText("@SbaVPNOfficial").count(), 0);
   await button(/Попробовать бесплатно/).click();
+  await page.getByRole("link", { name: "@SbaVPNOfficial" }).waitFor();
   await button("Активировать").waitFor();
   assert.equal(orders.at(-1).method, "free");
   await check("trial");

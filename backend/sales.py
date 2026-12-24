@@ -38,6 +38,7 @@ from backend.schema import (
 
 from .integrations.hexpartners import ProviderError, hexapi, purchase, sandbox
 from .integrations.payments import adapters, amount, configured, currencies, match
+from .trial import require_membership
 from .wallet import debit
 
 
@@ -335,6 +336,8 @@ async def checkout(
         )
         if pending and not code and not await count(d, uses, uses.c.oid == pending.id):
             return dict(result, ref=pending.ref)
+    if t.trial:
+        await require_membership(u.tg)
     data = await hexapi.plans()
     plan = (
         data.get("trial")

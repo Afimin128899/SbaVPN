@@ -63,6 +63,7 @@ from backend.schema import (
     topups,
     users,
 )
+from backend.trial import CHANNEL_URL, TrialMembershipError
 from backend.wallet import summary
 from bot import icons
 from bot.storefront import activation, details, period, shop, shop_caption, traffic
@@ -430,6 +431,12 @@ async def page(d, u, key):
                 preview=p == "plan",
                 quote=args[2] if p == "pay" else None,
             )
+        except TrialMembershipError as exc:
+            if exc.status_code == 403:
+                row(B(text="Подписаться на канал", url=CHANNEL_URL))
+            row(button("Проверить и активировать", key))
+            row(button("Главное меню", "menu"))
+            return "plans", escape(exc.detail), buttons
         except HTTPException as exc:
             if not code or "промокод" not in str(exc.detail).lower():
                 raise

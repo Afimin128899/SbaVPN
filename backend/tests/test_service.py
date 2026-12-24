@@ -1503,6 +1503,12 @@ async def test_storefront_term(monkeypatch):
 
 
 async def test_trial_card(monkeypatch):
+    from types import SimpleNamespace
+
+    from aiogram import Bot
+
+    check = AsyncMock(return_value=SimpleNamespace(status="member"))
+    monkeypatch.setattr(Bot, "get_chat_member", check)
     from sqlalchemy import literal, select
 
     from backend.api import profile
@@ -1669,6 +1675,12 @@ async def test_bot_category_catalog_and_return(monkeypatch):
 
 
 async def test_trial_only_publication_and_new_user(monkeypatch):
+    from types import SimpleNamespace
+
+    from aiogram import Bot
+
+    check = AsyncMock(return_value=SimpleNamespace(status="left"))
+    monkeypatch.setattr(Bot, "get_chat_member", check)
     from scripts.tariffs import setup as publish
 
     monkeypatch.setenv("ADMIN_IDS", "1")
@@ -1710,7 +1722,24 @@ async def test_trial_only_publication_and_new_user(monkeypatch):
             and rows[0][0].text == "Активировать"
         )
         assert not await count(d, orders)
-        await page(d, fresh, rows[0][0].callback_data)
+        check.assert_not_awaited()
+        key = rows[0][0].callback_data
+        _, _, prompt = await page(d, fresh, key)
+        check.assert_awaited_once_with(
+            chat_id="@SbaVPNOfficial", user_id=fresh.tg, request_timeout=5
+        )
+        assert prompt[0][0].url == "https://t.me/SbaVPNOfficial"
+        assert prompt[1][0].callback_data == key
+        for channel in ("site", "mini"):
+            with pytest.raises(HTTPException) as exc:
+                await checkout(d, fresh.id, int(key.split(":")[1]), "free", channel)
+            assert exc.value.status_code == 403
+        check.side_effect = TimeoutError()
+        assert "Не удалось" in (await page(d, fresh, key))[1]
+        assert not await count(d, orders)
+        check.side_effect = None
+        check.return_value = SimpleNamespace(status="administrator")
+        await page(d, fresh, prompt[1][0].callback_data)
         _, _, home = await page(d, fresh, "menu")
         assert not any(b.callback_data == "trial" for row in home for b in row)
         assert "уже активировали" in (await page(d, fresh, "trial"))[1]

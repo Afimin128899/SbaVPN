@@ -1084,6 +1084,25 @@ function App() {
               }
             }}
           >
+            {choice.trial && (
+              <p>
+                Для пробного доступа нужна подписка на{" "}
+                <a
+                  href="https://t.me/SbaVPNOfficial"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={(event) => {
+                    if (mini && tg()?.openTelegramLink) {
+                      event.preventDefault();
+                      tg().openTelegramLink(event.currentTarget.href);
+                    }
+                  }}
+                >
+                  @SbaVPNOfficial
+                </a>
+                . После подписки нажмите «Активировать».
+              </p>
+            )}
             {mini ? (
               <MiniCheckout
                 choice={choice}
@@ -1165,7 +1184,11 @@ function App() {
                   </h3>
                 )}
                 <button className="primary" disabled={sending}>
-                  {quote ? "Оформить заказ" : "Рассчитать стоимость"}
+                  {quote
+                    ? choice.trial
+                      ? "Активировать"
+                      : "Оформить заказ"
+                    : "Рассчитать стоимость"}
                 </button>
                 <a href="#terms">Условия использования</a>
               </>
